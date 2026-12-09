@@ -1,0 +1,12 @@
+# build outputs
+/build*/
+/out/
+*.pkg
+*.o
+*.a
+# never commit: Sony modules/firmware, game files, traces with game content
+*.sprx
+*.prx
+*.PUP
+/games/
+node_modules/

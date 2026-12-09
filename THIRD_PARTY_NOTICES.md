@@ -1,0 +1,38 @@
+# Third-party notices
+
+mvmz-ps4 is licensed under GPL-3.0-or-later (see `LICENSE`). It uses or will use the components
+below. Each keeps its own licence; licence texts ship with their sources (`third_party/`) and with
+release packages. "Status" says whether a component is already part of the build or still planned.
+
+| component | upstream | licence | used for | status |
+|---|---|---|---|---|
+| QuickJS-ng | https://github.com/quickjs-ng/quickjs | MIT | JavaScript engine | Phase 1 |
+| SDL2 (PacBrew PS4 port) | https://github.com/libsdl-org/SDL, PacBrew ps4 port | zlib | window, GLES2 context, audio, game controller | Phase 1 (PS4) |
+| pixman | https://gitlab.freedesktop.org/pixman/pixman | MIT | Canvas 2D compositing | planned (Phase 3) |
+| FreeType | https://freetype.org | FreeType License (FTL), chosen from its FTL/GPLv2 dual licence | glyph loading, rasterising, stroking | planned (Phase 3) |
+| HarfBuzz | https://github.com/harfbuzz/harfbuzz | MIT ("Old MIT") | text shaping, only if needed | optional |
+| libpng | http://www.libpng.org/pub/png/libpng.html | libpng License (PNG Reference Library License v2) | PNG decoding | planned (Phase 2) |
+| zlib | https://zlib.net | zlib | PNG, WOFF fonts | planned (Phase 2) |
+| libjpeg-turbo | https://libjpeg-turbo.org | IJG License + BSD-3-Clause + zlib | JPEG decoding | planned |
+| libogg, libvorbis | https://xiph.org | BSD-3-Clause | Ogg Vorbis decoding | planned (Phase 3) |
+| Effekseer (EffekseerForNative, GL renderer) | https://github.com/effekseer/Effekseer | MIT | native replacement for MZ's effekseer.wasm | planned (Phase 5) |
+| WAMR (WebAssembly Micro Runtime) | https://github.com/bytecodealliance/wasm-micro-runtime | Apache-2.0 WITH LLVM-exception | WebAssembly fallback, only if a game needs it | optional |
+| Noto Sans CJK | https://github.com/notofonts/noto-cjk | SIL Open Font License 1.1 | fallback font for CJK text | planned |
+| libwebm, libvpx | https://chromium.googlesource.com/webm | BSD-3-Clause | WebM video (after the alpha) | optional |
+
+Code reused from related projects (origin noted in the commit that adds it):
+
+| project | licence | reused for |
+|---|---|---|
+| mkxp-z (https://github.com/mkxp-z/mkxp-z) | GPL-2.0-or-later | PS4 platform code ideas, scaling, shader handling |
+| mkxp-z-ps4 (igi4474) | GPL-2.0-or-later (as mkxp-z) | PS4 musl/libkernel compatibility layer (`compat/`), picker, touchpad menu, packaging, bytecode cache design |
+| easyrpg-ps4 (igi4474) | GPL-3.0 | toolchain and dependency build scripts, packaging tools |
+
+Build and development tools (not shipped in packages): OpenOrbis PS4 toolchain, PacBrew, LLVM/Clang,
+Node.js (MIT) and Playwright (Apache-2.0) for the API tracer and differential tests, Chromium
+(BSD-3-Clause and others) as the reference browser.
+
+Not part of this repository, ever: Sony SDK files, firmware modules (including the two shader
+compiler modules users supply themselves), game files, RPG Maker RTP/assets, and fonts without a
+redistributable licence. RPG Maker MV/MZ games bring their own copies of pixi.js, Effekseer for
+WebGL, localforage, pako and other libraries; the runtime loads them from the game folder.
