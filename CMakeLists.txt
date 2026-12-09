@@ -44,7 +44,9 @@ add_library(quickjs STATIC
 target_include_directories(quickjs PUBLIC ${QJS_PATCHED} PRIVATE ${QJS_SRC})
 target_compile_definitions(quickjs PRIVATE _GNU_SOURCE QUICKJS_NG_BUILD)
 target_compile_options(quickjs PRIVATE -O2 -w)
-if(NOT PS4)
+if(PS4)
+  target_include_directories(quickjs PRIVATE src/platform/ps4/include)   # malloc_np.h shim
+else()
   target_link_libraries(quickjs PUBLIC m)
 endif()
 
@@ -57,6 +59,47 @@ add_library(mvmz_host STATIC
 target_include_directories(mvmz_host PUBLIC src)
 target_link_libraries(mvmz_host PUBLIC quickjs)
 target_compile_options(mvmz_host PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# ---------------------------------------------------------------- PS4 platform
+if(PS4)
+  file(GLOB PS4_COMPAT_SRC CONFIGURE_DEPENDS src/platform/ps4/compat/*.c)
+  # SDL2 from scripts/build-deps-ps4.sh (built with the prefix map), not the shared toolchain copy
+  set(MVMZ_PS4_DEPS ${CMAKE_SOURCE_DIR}/build-ps4-deps CACHE PATH "PS4 dependencies (scripts/build-deps-ps4.sh)")
+  if(NOT EXISTS ${MVMZ_PS4_DEPS}/lib/libSDL2.a)
+    message(FATAL_ERROR "Run scripts/build-deps-ps4.sh first (no ${MVMZ_PS4_DEPS}/lib/libSDL2.a)")
+  endif()
+  add_library(mvmz_ps4 STATIC src/platform/ps4/ps4main.c ${PS4_COMPAT_SRC})
+  target_include_directories(mvmz_ps4 PUBLIC src ${MVMZ_PS4_DEPS}/include/SDL2)
+  target_compile_definitions(mvmz_ps4 PUBLIC _REENTRANT)
+  target_compile_options(mvmz_ps4 PRIVATE -Wall)
+  # SDL2 (PacBrew) and the Sony libraries it needs, as in its sdl2.pc
+  target_link_libraries(mvmz_ps4 PUBLIC ${MVMZ_PS4_DEPS}/lib/libSDL2.a SceSystemService SceSysUtil SceSysmodule SceUserService
+                        SceAudioOut ScePad ScePigletv2VSH samplerate pthread m)
+  # Raw ld.lld flags (the PS4 link calls ld.lld directly). From mkxp-z-ps4: musl/libkernel ABI
+  # fixes in src/platform/ps4/compat are reached with --wrap; every exit path ends in
+  # LoadExec("EXIT") (ps4main.c).
+  set(MVMZ_PS4_WRAP clock_gettime clock_getres clock_settime clock_nanosleep pthread_condattr_setclock
+      pthread_condattr_getclock timer_create sigaction signal kill raise pthread_kill sigaddset sigdelset
+      sigismember sigprocmask pthread_sigmask sigaltstack sysconf getrlimit setrlimit fcntl chdir getcwd
+      realpath fstatat open stat lstat access mkdir rmdir unlink rename chmod truncate utimes
+      exit _exit _Exit)
+  foreach(s IN LISTS MVMZ_PS4_WRAP)
+    target_link_options(mvmz_ps4 INTERFACE "--wrap=${s}")
+  endforeach()
+  target_link_options(mvmz_ps4 INTERFACE -u __cxa_thread_atexit_impl)
+endif()
+
+# ---------------------------------------------------------------- GL
+if(PS4)
+  add_library(mvmz_gl STATIC src/gl/glctx_sdl.c)
+  target_link_libraries(mvmz_gl PUBLIC mvmz_host mvmz_ps4)
+else()
+  add_library(mvmz_gl STATIC src/gl/glctx_egl.c)
+  target_include_directories(mvmz_gl PUBLIC ${CMAKE_SOURCE_DIR}/third_party/khronos/include)
+  target_link_libraries(mvmz_gl PUBLIC mvmz_host ${CMAKE_DL_LIBS})
+endif()
+target_include_directories(mvmz_gl PUBLIC src)
+target_compile_options(mvmz_gl PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---------------------------------------------------------------- Phase 1 spike programs
 add_subdirectory(spike)

@@ -1,0 +1,19 @@
+#pragma once
+// GL context for the platform. PS4: SDL2 window + Piglet (fixed 1920x1080 window, never resized).
+// PC: offscreen EGL context (Mesa; used for tests and screenshot comparison).
+// Everything renders into FBOs; mvmz_gl_present() shows the frame (PS4) or just flushes (PC).
+#include <stdint.h>
+
+typedef struct {
+    int width, height;      // window / surface size
+    int vsync;
+} MvmzGlConfig;
+
+int mvmz_gl_create(const MvmzGlConfig *cfg);   // 0 = ok (errors are logged)
+void mvmz_gl_present(void);
+void mvmz_gl_destroy(void);
+const char *mvmz_gl_backend(void);
+// Hand the context to another thread: release on the creating thread, acquire on the other.
+void mvmz_gl_release_current(void);
+int mvmz_gl_make_current(void);
+int mvmz_gl_has_extension(const char *name);  // from GL_EXTENSIONS

@@ -109,7 +109,7 @@ int jsbench_run(const char *dir, int nnames, const char *const *names)
     return failed ? 1 : 0;
 }
 
-#ifndef MVMZ_PS4
+#ifndef MVMZ_SPIKE_LIB
 int main(int argc, char **argv)
 {
     if (argc < 2) {

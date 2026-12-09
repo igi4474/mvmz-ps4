@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Packs a PS4 package from build-ps4 (scripts/build-ps4.sh). Adapted from mkxp-z-ps4's
+# scripts/make-pkg.sh: same PkgTool flow; sce_module/libc.prx, libSceFios2.prx and
+# sce_sys/about/right.sprx come from the OpenOrbis piglet sample at package time (never in git).
+# usage: scripts/make-pkg.sh spike [output dir]   (default: ~/ps4/out/pkg)
+#   spike: the Phase 1 measurement app. Also packs the Octane benchmark (BSD-3-Clause, fetched
+#          outside the repo, MVMZ_OCTANE) and the headless harness (spike/headless).
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+OO="${OPENORBIS:-/opt/pacbrew/ps4/openorbis}"
+PKGTOOL="${PKGTOOL:-$HOME/ps4/tools/pkgtool/PkgTool.Core}"
+SAMPLE="${OO_SAMPLE:-$HOME/ps4/src/oo/samples/piglet}"
+FLAVOR="${1:-spike}"
+PKGOUT="${2:-$HOME/ps4/out/pkg}"
+B="$HERE/build-ps4"
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+
+case "$FLAVOR" in
+  spike)
+    TITLE="mvmz-ps4 spike"; TITLE_ID="MVMZ00090"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZSPIKE0000000"
+    EBOOT="$B/spike/eboot.bin" ;;
+  *) echo "unknown flavor $FLAVOR"; exit 1 ;;
+esac
+VERSION="01.00"
+OUT="$HOME/ps4/out/mvmz-$FLAVOR"
+
+rm -rf "$OUT" && mkdir -p "$OUT/sce_sys/about" "$OUT/sce_module"
+cp "$EBOOT" "$OUT/eboot.bin"
+if [ "$FLAVOR" = spike ]; then
+  OCT="${MVMZ_OCTANE:-$HOME/ps4/mvmz-research/bench/octane}"
+  mkdir -p "$OUT/spike/octane"
+  cp "$OCT"/{base,richards,deltablue,crypto,raytrace,earley-boyer,regexp,splay,navier-stokes,box2d}.js "$OCT/LICENSE" "$OUT/spike/octane/"
+  cp -r "$HERE/spike/headless" "$OUT/spike/headless"
+fi
+cp "$SAMPLE/sce_module/libc.prx" "$SAMPLE/sce_module/libSceFios2.prx" "$OUT/sce_module/"
+cp "$SAMPLE/sce_sys/about/right.sprx" "$OUT/sce_sys/about/"
+python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" "$FLAVOR"
+
+sfo="$OUT/sce_sys/param.sfo"
+"$PKGTOOL" sfo_new "$sfo"
+set_sfo() { "$PKGTOOL" sfo_setentry "$sfo" "$1" --type "$2" --maxsize "$3" --value "$4"; }
+set_sfo APP_TYPE Integer 4 1
+set_sfo APP_VER Utf8 8 "$VERSION"
+set_sfo ATTRIBUTE Integer 4 0
+set_sfo CATEGORY Utf8 4 gde
+set_sfo CONTENT_ID Utf8 48 "$CONTENT_ID"
+set_sfo DOWNLOAD_DATA_SIZE Integer 4 0
+set_sfo FORMAT Utf8 4 obs
+set_sfo SYSTEM_VER Integer 4 1020
+set_sfo TITLE Utf8 128 "$TITLE"
+set_sfo TITLE_ID Utf8 12 "$TITLE_ID"
+set_sfo VERSION Utf8 8 "$VERSION"
+
+(cd "$OUT" && "$OO/bin/create-gp4" -out app.gp4 --content-id "$CONTENT_ID" --path . > /dev/null)
+mkdir -p "$PKGOUT"
+(cd "$OUT" && "$PKGTOOL" pkg_build app.gp4 "$PKGOUT" > /dev/null)
+ls -la "$PKGOUT/$CONTENT_ID.pkg"

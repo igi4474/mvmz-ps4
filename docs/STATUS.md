@@ -9,6 +9,24 @@
   allowed with the origin noted in the commit; `THIRD_PARTY_NOTICES.md` kept current; `Date.now()`
   = monotonic clock anchored to the real time once at startup; all builds use
   `-ffile-prefix-map=$HOME=/build`; the MV <= 1.5 (PIXI 2.x) gap is skipped for now.
+- **Phase 1 state (2026-12-09):** PC side done. `spike_app` runs everything in one go: GL probe
+  (info, upload/draw benchmarks), Octane, then each game headless with every shader program the
+  game links compiled by the real GL. The PS4 package (`scripts/build-deps-ps4.sh`, then
+  `scripts/build-ps4.sh`, then `scripts/make-pkg.sh spike <dir>`, title ID MVMZ00090) is built and
+  waits for the first PS4 run. Games go to `/data/mvmz-ps4/games/<codename>`
+  (`tools/ps4-ftp-upload.py`). The Piglet/Shacc modules come from `/data/mvmz-ps4/modules`, else
+  `/data/mkxp-z/modules`. Log: klog + `/data/mvmz-ps4/spike-log.txt`.
+  Still to do in Phase 1: WebGL binding + a real PIXI scene on Piglet (frame time), then the gate.
+- **PC baseline (WSL2, QuickJS-ng 0.18.0 -O2):** Octane geometric mean ~2100 (9 benchmarks).
+  Headless, JS ms per frame (mean / p99):
+
+  | game | title | map | menu | battle | menu open (1 frame) |
+  |---|---|---|---|---|---|
+  | mv-yep (MV + 38 Yanfly) | 0.08 / 0.13 | 0.99 / 3.4 | 0.13 / 0.25 | 0.90 / 3.5 | ~25 |
+  | mz-visu (MZ + VisuStella) | 0.53 / 0.75 | 8.4 / 16.6 | 2.6 / 5.2 | 6.0 / 21 | ~175 |
+
+  The MZ map cost is VisuStella's per-event sprite updates plus PIXI 5's bounds calculation for the
+  filtered spriteset (profile: `MVMZ_PROFILE=1`).
 - **Outside the repo (never commit):** `$MVMZ_WORK` (default `../mvmz-research`): `games/` (test
   games, built test project), `out/` (traces with screenshots, saves, shaders; `run-all.sh`,
   `labels.json`).
@@ -28,6 +46,13 @@
 Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026-12-09).
 
 ## Log
+
+- 2026-12-09 (Phase 1): CMake build (PC + PS4), QuickJS-ng submodule + patches (Date.now hook,
+  legacy RegExp statics), host layer, Octane runner, headless MV/MZ harness, profiler, GL context
+  (EGL on PC, SDL2+Piglet on PS4), GL probe, PS4 entry point + compat layer (from mkxp-z-ps4),
+  own SDL2 build with the prefix map, packaging. Findings: RegExp.$1 missing in QuickJS (fixed),
+  IndexedDB requirement of MZ (placeholder object), fonts.ready value, WSL2 CLOCK_MONOTONIC ~10%
+  fast.
 
 - 2026-12-09: tracer built and self-tested; games approved and copied; fixed tracer/bot issues
   found by real games (CSS named properties hidden by the miss-proxy, MZ scene timing, pending

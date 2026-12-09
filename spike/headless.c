@@ -26,6 +26,7 @@
 static char g_game_dir[1024];
 static char g_harness_dir[1024];
 static double g_vnow;               // virtual performance.now(), ms
+static double g_check_ms;           // time spent in real shader compiles, excluded from frames
 static int64_t g_date_anchor;       // real time at startup, ms since 1970
 static int g_exit_requested = -1;
 
@@ -38,6 +39,12 @@ typedef struct {
 
 static Phase g_phase;
 static double g_total_script_ms;
+static int (*g_program_check)(const char *vs, const char *fs);
+
+void headless_set_program_check(int (*fn)(const char *vs, const char *fs))
+{
+    g_program_check = fn;
+}
 
 static int cmp_double(const void *a, const void *b)
 {
@@ -248,6 +255,24 @@ static JSValue h_phase(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     return JS_UNDEFINED;
 }
 
+// checkProgram(vs, fs): compile + link with the real GL (glprobe), outside the frame time.
+static JSValue h_check_program(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    if (argc < 2 || !g_program_check)
+        return JS_UNDEFINED;
+    const char *vs = JS_ToCString(ctx, argv[0]);
+    const char *fs = JS_ToCString(ctx, argv[1]);
+    int ok = 0;
+    if (vs && fs) {
+        double t0 = mvmz_mono_ms();
+        ok = g_program_check(vs, fs);
+        g_check_ms += mvmz_mono_ms() - t0;
+    }
+    JS_FreeCString(ctx, vs);
+    JS_FreeCString(ctx, fs);
+    return JS_NewBool(ctx, ok);
+}
+
 static JSValue h_exit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     int32_t code = 0;
@@ -296,6 +321,9 @@ static int call_loop(JSContext *ctx, JSValueConst loop, const char *name, double
 int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
 {
     snprintf(g_game_dir, sizeof g_game_dir, "%s", game_dir);
+    g_exit_requested = -1;            // per-run state (the spike app runs several games)
+    g_total_script_ms = 0;
+    g_phase.n = 0;
     snprintf(g_harness_dir, sizeof g_harness_dir, "%s", harness_dir);
     if (max_frames <= 0)
         max_frames = 20000;
@@ -317,6 +345,8 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     JS_SetPropertyStr(ctx, host, "evalFile", JS_NewCFunction(ctx, h_eval_file, "evalFile", 2));
     JS_SetPropertyStr(ctx, host, "phase", JS_NewCFunction(ctx, h_phase, "phase", 1));
     JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
+    if (g_program_check)
+        JS_SetPropertyStr(ctx, host, "checkProgram", JS_NewCFunction(ctx, h_check_program, "checkProgram", 2));
 #ifdef MVMZ_PS4
     JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "ps4"));
 #else
@@ -352,6 +382,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     int frame = 0;
     for (; frame < max_frames && g_exit_requested < 0; frame++) {
         double t0 = mvmz_mono_ms();
+        g_check_ms = 0;
         g_vnow += FRAME_MS;
         // tasks (timers, loads) then microtasks, repeatedly; then animation frame callbacks
         while (call_loop(ctx, loop, "runTask", g_vnow) > 0)
@@ -360,7 +391,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         call_loop(ctx, loop, "runFrame", g_vnow);
         mvmz_js_run_jobs(rt);
         double t1 = mvmz_mono_ms();
-        phase_add(t1 - t0);
+        phase_add(t1 - t0 - g_check_ms);
         // the scenario's own work (dispatching input, bookkeeping) is outside the measured time
         call_loop(ctx, loop, "afterFrame", frame);
         mvmz_js_run_jobs(rt);
@@ -379,11 +410,15 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     JS_FreeValue(ctx, loop);
     JS_FreeValue(ctx, global);
     int code = g_exit_requested < 0 ? 2 : g_exit_requested;
-    // Freeing the whole game heap is slow and pointless at exit; the OS reclaims it.
+    double tf = mvmz_mono_ms();
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    JS_SetDateNowFunc(NULL);
+    mvmz_log("headless: runtime freed in %.0f ms", mvmz_mono_ms() - tf);
     return code;
 }
 
-#ifndef MVMZ_PS4
+#ifndef MVMZ_SPIKE_LIB
 int main(int argc, char **argv)
 {
     if (argc < 3) {

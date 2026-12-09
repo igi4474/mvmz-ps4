@@ -10,3 +10,4 @@
 *.PUP
 /games/
 node_modules/
+/build-ps4-deps/

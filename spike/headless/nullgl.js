@@ -116,6 +116,7 @@
       const seen = new Set(); p._uniforms = [];
       for (const u of [...(vs ? parseDecls(vs._src, 'uniform') : []), ...(fs ? parseDecls(fs._src, 'uniform') : [])])
         if (!seen.has(u.name)) { seen.add(u.name); p._uniforms.push(u); }
+      if (vs && fs && G.__host.checkProgram) G.__host.checkProgram(vs._src, fs._src);
     }
     getProgramParameter(p, n) {
       stats.gl++;
