@@ -89,3 +89,40 @@
 - Effect: every benchmark time on WSL was ~10% too long, with scores ~10% too low.
 - Fix: the PC build times with `CLOCK_MONOTONIC_RAW` (`src/host/clock.c`). The PS4 build uses
   `CLOCK_MONOTONIC` (FreeBSD ID via the ps4compat `--wrap`).
+
+### Headless harness (`spike/headless.c` + `spike/headless/*.js`)
+- Runs the game's real scripts in QuickJS on stub browser objects: null WebGL that parses GLSL
+  declarations (PIXI reads attributes/uniforms back), no-op Canvas 2D, fake Web Audio (durations
+  read from the Ogg granule position), XHR/fetch/Image/Blob. Effekseer and vorbisdecoder.js are
+  substituted with stand-ins (the planned library substitution).
+- Virtual time: every frame advances `performance.now()`/`Date.now()` by exactly 1/60 s, so the
+  game updates once per frame however long the frame takes; loads complete within the frame.
+- Scenario (`scenario.js`, the same for MV and MZ): boot, title, New Game, map walk, menu, battle.
+  Key events go to `document`. The last log line shows state: steps, battles won, frame count.
+- `MVMZ_PROFILE=1` loads `profile.js`, which wraps game/PIXI/plugin methods (self and inclusive time
+  per function). Its overhead roughly doubles the frame time, so read the split, not the total.
+
+### Compatibility findings from the headless runs (the runtime must handle them)
+- **Legacy RegExp statics** (`RegExp.$1`-`$9`, `lastMatch`, `leftContext`, ...) are used about 1,400
+  times in 43 files of the test games: VisuStella's plugin header, Yanfly's notetag parsing
+  (`if (line.match(/<HP COST:[ ](\d+)>/i)) value = parseInt(RegExp.$1)`). QuickJS-ng does not
+  have them; notetags then parse as NaN with no error. Fixed in
+  `patches/quickjs/0002-legacy-regexp-statics.patch`: every successful built-in match (exec,
+  `test`/`match`/`replace`/`split`, the replace-with-empty fast path) records the input and
+  capture positions per realm. Getters build the substrings on demand. Test:
+  `tests/js/regexp-legacy.js`, whose expected values match V8 (Node).
+- **`error.stack` in QuickJS has no `TypeError: message` first line** (V8 has one). MV/MZ log
+  `e.stack` in places and get only frames. Plugins that parse the stack may differ; watch for it.
+- **IndexedDB:** MZ's `SceneManager.checkBrowser()` throws "Your browser does not support IndexedDB."
+  without a truthy `window.indexedDB`, in NW.js mode too. MZ's boot always calls
+  `localforage.keys()`. localforage picks its IndexedDB driver only if `IDBKeyRange` also
+  exists, otherwise it uses localStorage. So: a placeholder `indexedDB` object plus no
+  `IDBKeyRange`, and no IndexedDB implementation is needed.
+- **`document.fonts.ready` must resolve to the FontFaceSet itself.** MV keeps the resolved value and
+  calls `.check()` on it. Resolving with undefined makes MV wait for GameFont for 60 s and then throw.
+- MV's `Scene_Boot` throws "Failed to load GameFont" after 60 s of virtual time. A stuck font load
+  shows up as an error, not a hang.
+
+### Build gotcha
+- Ninja under WSL can stop with "manifest 'build.ninja' still dirty after 100 tries" after the clock
+  steps back. Delete the build dir and reconfigure.
