@@ -68,3 +68,24 @@
 - MV 1.6 writes saves to `www/save/*.rpgsave` (via `path.dirname(process.mainModule.filename)`),
   MZ to `save/*.rmmzsave` (write `*.rmmzsave_`, then `renameSync`, then `unlinkSync`).
 - MZ opens IndexedDB via localforage even in NW.js mode.
+
+## Phase 1 (2026-12-09): feasibility spike
+
+### Build
+- QuickJS-ng v0.18.0 as a submodule (`third_party/quickjs`, pristine). CMake copies `quickjs.c/.h`
+  into the build tree and applies `patches/quickjs/*.patch` there. Only the patched dir is a public
+  include path, so the unpatched `quickjs.h` can never shadow it.
+- `patches/quickjs/0001-date-now-hook.patch`: `JS_SetDateNowFunc()`, so `Date.now()` / `new Date()`
+  come from our clock (real time read once at startup + monotonic time since).
+- Every build adds `-ffile-prefix-map=$HOME=/build`. Check: `strings -a <binary> | grep -c /home/`
+  must print 0.
+- The PacBrew `libSDL2.a` in the toolchain still contains one home path (an assert's `__FILE__` in
+  `SDL_render_gles2.c`). Before shipping, rebuild SDL2 with the prefix map.
+
+### WSL2's CLOCK_MONOTONIC runs ~10% fast
+- Measured against `CLOCK_MONOTONIC_RAW`, CPU time and `time(1)`, over a 12 s busy loop:
+  MONOTONIC 13.40 s, RAW 12.19 s, process CPU 12.18 s, `time(1)` 11.89 s. `CLOCK_REALTIME` runs as
+  fast as MONOTONIC and then steps back, which is the backward Date.now step from Phase 0.
+- Effect: every benchmark time on WSL was ~10% too long, with scores ~10% too low.
+- Fix: the PC build times with `CLOCK_MONOTONIC_RAW` (`src/host/clock.c`). The PS4 build uses
+  `CLOCK_MONOTONIC` (FreeBSD ID via the ps4compat `--wrap`).

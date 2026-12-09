@@ -1,0 +1,32 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -57741,7 +57741,18 @@
+ }
+ 
+ /* OS dependent: return the UTC time in ms since 1970. */
++/* mvmz-ps4: the embedder can supply the clock (a monotonic clock anchored to the real time once
++   at startup, so Date.now() never goes backwards: MV's frame skip breaks if it does). */
++static int64_t (*js_date_now_func)(void);
++
++void JS_SetDateNowFunc(int64_t (*func)(void))
++{
++    js_date_now_func = func;
++}
++
+ static int64_t date_now(void) {
++    if (js_date_now_func)
++        return js_date_now_func();
+     return js__gettimeofday_us() / 1000;
+ }
+ 
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -514,6 +514,8 @@
+ /* use 0 to disable memory limit */
+ JS_EXTERN void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
+ JS_EXTERN void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags);
++/* mvmz-ps4: process-wide clock for Date.now() / new Date(); NULL = gettimeofday. */
++JS_EXTERN void JS_SetDateNowFunc(int64_t (*func)(void));
+ JS_EXTERN uint64_t JS_GetDumpFlags(JSRuntime *rt);
+ JS_EXTERN size_t JS_GetGCThreshold(JSRuntime *rt);
+ JS_EXTERN void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
