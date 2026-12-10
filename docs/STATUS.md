@@ -195,4 +195,4 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   Ultrareview checkpoint 1 (tell the user: /code-review ultra), then a PS4 run with mv-coffin.
 - Open: MZ per-frame GL errors 0x0501/0x0502 (outside binding calls; present/blit path?);
   MZ render share 18-31 ms (Phase 6); stb deflate ~2x zlib size (miniz if saves matter).
-- klog: one nc capture may still be running into ~/ps4/out/klog/mvmz-spike-run4-20261210.log.
+- klog: capture stopped at wrap-up; start one new nc capture for the next PS4 run.
