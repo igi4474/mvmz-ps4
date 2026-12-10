@@ -111,3 +111,53 @@ plugin-heavy MZ games realistically needs (d) or games lighter than the VisuStel
      it out.
 3. Then decide: MZ fully supported, MZ supported with a "heavy plugins may run slowly" note, or
    MZ deferred.
+
+## Follow-up: the three MZ measurements (Phase 2, PS4 run 3, 2026-12-10)
+
+Run 3 = Phase 2 binding fixes + QuickJS built with -O3 + LTO + PGO. Logs:
+`~/ps4/out/mvmz-ps4-logs/run3/` (`run3.txt` = this run's part of `spike-log.txt`, `shots/`).
+
+**1. Plain MZ** (`mz-plain`: mz-visu's MZ 1.9 engine, data and art, no plugins; two VisuStella
+move-route scripts blanked). Headless JS ms/frame, mean / p99:
+
+| game | title | map | menu | battle |
+|---|---|---|---|---|
+| mz-plain, PS4 | 2.7 / 3.4 | **12.4 / 50** | 8.9 / 15 | 15.7 / 26 |
+| mz-visu, PS4 | 4.6 / 5.2 | 80 / 156 | 23 / 47 | 56 / 196 |
+| mv-yep, PS4 | 0.75 / 1.0 | 8.0 / 16 | 1.1 / 1.7 | 7.6 / 31 |
+| mz-plain, PC | 0.32 / 0.54 | 1.5 / 5.8 | 1.2 / 1.9 | 1.9 / 3.2 |
+
+Plain MZ fits 30 fps with room to spare and is close to 60 on maps (the p99 of 50 ms is a few
+frames, to look at in Phase 6). So: **MZ is supportable; heavy plugin sets are what is slow**
+(per the user's rule: MZ supported with a "heavy plugin games may be slow" note).
+
+**2. QuickJS build flags** (clang 18, `scripts/qjs-variants.sh`; PGO trained on Octane + mz-visu):
+
+| variant | Octane PC | mz-visu map PC | mz-plain map PC | mv-yep map PC |
+|---|---|---|---|---|
+| -O2 | 2060 | 8.68 | 1.50 | 1.03 |
+| -O3 | 2029 | 8.44 | 1.50 | 1.03 |
+| -O2 + LTO | 2045 | 8.42 | 1.52 | 1.02 |
+| -O2 + PGO | 1980 | 9.13 | 1.60 | 1.07 |
+| -O3 + LTO + PGO | 1963 | 8.82 | 1.63 | 1.06 |
+
+On PC all within noise (±3%); PGO slightly worse although the profile covers the interpreter.
+On PS4, -O3 + LTO + PGO vs run 2's -O2: Octane 246 vs 240 (+2.6%), mz-visu map 80 vs 94 ms
+(-15%, the PGO training workload), mv-yep map 8.0 vs 7.8 (+3%, not trained). Only the trained
+game gained. Not worth the build complexity now; revisit with a broad training set in Phase 6.
+
+**3. Executable memory on PS4 (GoldHEN):** anonymous `mmap` RWX works, RW then `mprotect` RX works
+(0.008 ms), both executed test code (returned 42). `sceKernelJitCreateSharedMemory` is refused
+(0x80020001), not needed. So a JIT is not blocked by the system. No JIT work without the user.
+
+**MV on PS4 now runs the whole rendered scenario**, screenshots match PC (title image, map
+sprites, MZ battle hue filter too). The uniform table never differed from Shacc's own list, and
+the uniform-array probe passes on Shacc, so the run 2 bugs were not uniform reporting. The change
+that remains is the bufferSubData re-allocation: Piglet apparently gives wrong vertex data (not
+just a wait) when an in-use buffer is written. To confirm with an `MVMZ_BUFSUB=plain` pass.
+
+**Still 30 fps when rendered:** MV title, 0.75 ms of JS, takes 16.5 ms for JS + GL submission and
+16.8 ms in the swap: FRAME 33.3 ms. Likely the game's first draw into the canvas FBO waits for the
+previous frame's blit (which reads that texture and runs only at vsync). Fix: two canvas colour
+textures used in turn. The GPU timer row includes the swap wait (query placement), to fix too.
+Two GL errors (INVALID_OPERATION, INVALID_VALUE) during MZ's boot canvas set-up, PS4 only.
