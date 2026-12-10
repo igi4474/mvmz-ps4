@@ -254,8 +254,22 @@ string and can load a native implementation with the same JS API instead:
   folder and its `save/`; anything else is refused and logged), `path` (posix), `os` (minimal),
   `nw.gui`; unknown modules throw like Node (`Cannot find module`) and are logged once.
 - `process`: `platform` (`win32`, since games ship from Windows and some plugins branch on it),
-  `mainModule.filename`, `argv`, `env` (empty), `versions.node/nw` (NW.js 0.29-like), `hrtime`,
+  `mainModule.filename`, `argv`, `env`, `versions.node/nw` (NW.js 0.29-like), `hrtime`,
   `nextTick`, `on/once` (stored, `exit` fired on quit), `cwd`, `memoryUsage`.
+- **Windows user profile on drive `C:`.** Commercial games keep saves and logs under
+  `%APPDATA%` and build those paths Windows-style (some rebuild them part by part from the drive
+  letter, which only works with one). So `process.env` is a Windows environment (names read
+  without regard to case): `USERPROFILE=C:\Users\player`, `APPDATA`, `LOCALAPPDATA`, `TEMP`,
+  `os.homedir()/tmpdir()`, and `fs` maps `C:\` to the game's user folder on disk
+  (`MvmzRuntimeConfig.user_dir`; PS4: per game under `/data/mvmz-ps4/`, PC: `--user DIR`). Other
+  drive letters are empty folders inside it. Game files keep their real (posix) paths.
+- `zlib` (one-shot sync and callback forms; streams not yet) on stb's zlib coder; `crypto` hashes
+  (md5, sha1, sha2), HMAC, PBKDF2, random bytes; ciphers not yet (logged `ENOSYS`).
+- **Native addons** (`.node`) cannot load; `require` throws `ERR_DLOPEN_FAILED`. Greenworks (the
+  Steamworks addon many games ship) gets a stand-in that answers like the real addon on a PC
+  without Steam: not running, `initAPI()` false, achievements fail through their callbacks. It
+  never claims that Steam is running: a game that refuses to start without Steam (a deliberate
+  copy-protection check) does not start here either.
 - `global` = a separate object like Node's global, with `window` pointing at the window (PIXI 4
   and some plugins write to `global`).
 - `nw.Window.get()`: `on('close')`, `close`, `focus`, `title`, `showDevTools` (no-op),

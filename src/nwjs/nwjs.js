@@ -7,32 +7,37 @@
   const I = globalThis.__mvmzI, G = I.G, H = I.H;
   const INDEX_DIR = H.gameDir;                                          // index.html's folder
   const ROOT = /\/www$/.test(INDEX_DIR) ? INDEX_DIR.slice(0, -4) : INDEX_DIR;   // package.json's folder
+  const USER_FS = H.userDir || ROOT;   // the user folder on disk (drive C: of the Windows paths below)
   const MAIN = INDEX_DIR + '/index.html';
 
   // ---------------------------------------------------------------- events
-  class EventEmitter {
-    constructor() { Object.defineProperty(this, '_ev', { value: new Map(), writable: true }); this._max = 10; }
-    _list(n) { if (!this._ev) Object.defineProperty(this, '_ev', { value: new Map() }); let l = this._ev.get(n); if (!l) this._ev.set(n, l = []); return l; }
-    on(n, fn) { this._list(n).push({ fn, once: false }); return this; }
-    addListener(n, fn) { return this.on(n, fn); }
-    prependListener(n, fn) { this._list(n).unshift({ fn, once: false }); return this; }
-    once(n, fn) { this._list(n).push({ fn, once: true }); return this; }
-    off(n, fn) { const l = this._list(n), i = l.findIndex((e) => e.fn === fn); if (i >= 0) l.splice(i, 1); return this; }
-    removeListener(n, fn) { return this.off(n, fn); }
-    removeAllListeners(n) { if (n === undefined) this._ev.clear(); else this._ev.delete(n); return this; }
+  // a plain constructor, as Node's: old modules call EventEmitter.call(this) and set __proto__
+  function EventEmitter() { EventEmitter.init.call(this); }
+  EventEmitter.init = function () { if (!Object.prototype.hasOwnProperty.call(this, '_ev')) Object.defineProperty(this, '_ev', { value: new Map(), writable: true, configurable: true }); if (this._max === undefined) this._max = 10; };
+  Object.assign(EventEmitter.prototype, {
+    _list(n) { if (!Object.prototype.hasOwnProperty.call(this, '_ev')) EventEmitter.init.call(this); let l = this._ev.get(n); if (!l) this._ev.set(n, l = []); return l; },
+    on(n, fn) { this._list(n).push({ fn, once: false }); return this; },
+    addListener(n, fn) { return this.on(n, fn); },
+    prependListener(n, fn) { this._list(n).unshift({ fn, once: false }); return this; },
+    prependOnceListener(n, fn) { this._list(n).unshift({ fn, once: true }); return this; },
+    once(n, fn) { this._list(n).push({ fn, once: true }); return this; },
+    off(n, fn) { const l = this._list(n), i = l.findIndex((e) => e.fn === fn); if (i >= 0) l.splice(i, 1); return this; },
+    removeListener(n, fn) { return this.off(n, fn); },
+    removeAllListeners(n) { this._list('');  if (n === undefined) this._ev.clear(); else this._ev.delete(n); return this; },
     emit(n, ...args) {
-      const l = this._ev && this._ev.get(n);
+      const l = Object.prototype.hasOwnProperty.call(this, '_ev') && this._ev.get(n);
       if (!l || !l.length) { if (n === 'error') throw args[0] instanceof Error ? args[0] : new Error('Unhandled error. (' + args[0] + ')'); return false; }
       for (const e of l.slice()) { if (e.once) this.off(n, e.fn); e.fn.apply(this, args); }
       return true;
-    }
-    listeners(n) { return this._list(n).map((e) => e.fn); }
-    rawListeners(n) { return this.listeners(n); }
-    listenerCount(n) { return this._list(n).length; }
-    eventNames() { return [...this._ev.keys()].filter((k) => this._ev.get(k).length); }
-    setMaxListeners(n) { this._max = n; return this; }
-    getMaxListeners() { return this._max; }
-  }
+    },
+    listeners(n) { return this._list(n).map((e) => e.fn); },
+    rawListeners(n) { return this.listeners(n); },
+    listenerCount(n) { return this._list(n).length; },
+    eventNames() { this._list(''); return [...this._ev.keys()].filter((k) => this._ev.get(k).length); },
+    setMaxListeners(n) { this._max = n; return this; },
+    getMaxListeners() { return this._max === undefined ? EventEmitter.defaultMaxListeners : this._max; },
+  });
+  for (const k of Object.keys(EventEmitter.prototype)) Object.defineProperty(EventEmitter.prototype, k, { enumerable: false });
   EventEmitter.EventEmitter = EventEmitter;
   EventEmitter.defaultMaxListeners = 10;
 
@@ -166,7 +171,10 @@
     if (p instanceof G.URL || (p && typeof p === 'object' && typeof p.href === 'string')) p = I.fileOf(p.href) ? I.fileOf(p.href).abs : String(p.href);
     else if (p instanceof Uint8Array) p = utf8dec.decode(p);
     p = fixSep(p);
-    // Windows drive paths (a plugin building "C:/...") cannot name a game file here
+    // Windows drive paths: C:\ is the game's user folder (the stand-in profile, see windowsEnv);
+    // other drives are empty folders inside it. Game files keep their real paths.
+    const m = /^([a-zA-Z]):(\/|$)(.*)$/.exec(p);
+    if (m) return path.resolve(USER_FS + (m[1].toUpperCase() === 'C' ? '' : '/drive-' + m[1].toLowerCase()) + '/' + m[3]);
     return path.resolve(p);
   };
   const encOf = (o) => (typeof o === 'string' ? o : o && o.encoding ? o.encoding : null);
@@ -262,10 +270,31 @@
   };
   hrtime.bigint = () => BigInt(Math.floor(H.now() * 1e6));
   let cwd = ROOT;
+  // The game's stand-in for a Windows user profile. Games written for Windows build paths from these
+  // variables with drive letters (some rebuild them part by part, which only works from "C:"), so
+  // they are Windows paths on drive C:, and fsPath maps C:\ to the user folder on disk
+  // (MvmzRuntimeConfig.user_dir in src/js/runtime.h). Windows reads environment names without
+  // regard to case, so the object does too.
+  const USER = 'C:\\Users\\player', TEMP_DIR = USER + '\\AppData\\Local\\Temp';
+  function windowsEnv() {
+    const e = {
+      APPDATA: USER + '\\AppData\\Roaming', LOCALAPPDATA: USER + '\\AppData\\Local', USERPROFILE: USER,
+      HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\player', TEMP: TEMP_DIR, TMP: TEMP_DIR,
+      USERNAME: 'player', COMPUTERNAME: 'PS4', USERDOMAIN: 'PS4', OS: 'Windows_NT', PROCESSOR_ARCHITECTURE: 'AMD64',
+      NUMBER_OF_PROCESSORS: '8', PUBLIC: 'C:\\Users\\Public', ProgramData: 'C:\\ProgramData', ALLUSERSPROFILE: 'C:\\ProgramData',
+      PATH: 'C:\\Windows\\system32;C:\\Windows', PATHEXT: '.COM;.EXE;.BAT;.CMD', SystemDrive: 'C:', SystemRoot: 'C:\\Windows',
+      windir: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe',
+    };
+    const key = (t, k) => (typeof k === 'string' && !(k in t) ? Object.keys(t).find((n) => n.toLowerCase() === k.toLowerCase()) || k : k);
+    return new Proxy(e, {
+      get: (t, k) => t[key(t, k)], has: (t, k) => key(t, k) in t,
+      set: (t, k, v) => { t[key(t, k)] = String(v); return true; }, deleteProperty: (t, k) => delete t[key(t, k)],
+    });
+  }
   Object.assign(process, {
     platform: 'win32', arch: 'x64', pid: 1, ppid: 0, title: 'nw', execPath: ROOT + '/Game.exe', version: 'v9.11.1',
     versions: { node: '9.11.1', nw: '0.29.4', 'node-webkit': '0.29.4', chromium: '65.0.3325.146', v8: '6.5.254.41', uv: '1.19.2', modules: '59', 'nw-flavor': 'normal' },
-    release: { name: 'node' }, env: {}, argv: [ROOT + '/Game.exe'], execArgv: [], exitCode: undefined,
+    release: { name: 'node' }, env: windowsEnv(), argv: [ROOT + '/Game.exe'], execArgv: [], exitCode: undefined,
     mainModule: { filename: MAIN, id: '.', loaded: true, children: [], paths: [], exports: {} },
     features: {}, config: { variables: {} },
     stdout: { write(s) { H.log(String(s).replace(/\n$/, '')); return true; }, isTTY: false, on() {}, once() {} },
@@ -291,7 +320,7 @@
   // ---------------------------------------------------------------- os, util
   const os = {
     EOL: '\r\n', platform: () => 'win32', type: () => 'Windows_NT', release: () => '10.0.19045', arch: () => 'x64', endianness: () => 'LE',
-    hostname: () => 'ps4', homedir: () => ROOT, tmpdir: () => ROOT, userInfo: () => ({ username: 'player', homedir: ROOT, shell: null, uid: -1, gid: -1 }),
+    hostname: () => 'PS4', homedir: () => USER, tmpdir: () => TEMP_DIR, userInfo: () => ({ username: 'player', homedir: USER, shell: null, uid: -1, gid: -1 }),
     cpus: () => [{ model: 'x86-64', speed: 1600, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } }],
     totalmem: () => 8 * 1024 ** 3, freemem: () => 4 * 1024 ** 3, uptime: () => process.uptime(), loadavg: () => [0, 0, 0],
     networkInterfaces: () => ({}), constants: { signals: {}, errno: {} },
@@ -323,6 +352,149 @@
     types: { isPromise: (p) => p instanceof Promise, isDate: (d) => d instanceof Date, isRegExp: (r) => r instanceof RegExp },
     TextDecoder: G.TextDecoder, TextEncoder: G.TextEncoder,
   };
+
+  // ---------------------------------------------------------------- zlib
+  // Sync and callback forms of the one-shot functions (native coder: src/nwjs/zlib.c). Streams
+  // (createInflate and the rest) are not here yet. Input: Buffer, typed array, DataView,
+  // ArrayBuffer or string (UTF-8); output: Buffer.
+  const zlib = (() => {
+    const bytes = (v) => {
+      if (typeof v === 'string') v = Buffer.from(v);
+      if (v instanceof ArrayBuffer) return [v, 0, v.byteLength];
+      if (ArrayBuffer.isView(v)) return [v.buffer, v.byteOffset, v.byteLength];
+      throw new TypeError('The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer.');
+    };
+    const buf = (ab) => new Buffer(ab, 0, ab.byteLength);
+    const level = (o) => (o && typeof o.level === 'number' ? o.level : -1);
+    const inflate = (fmt) => (v) => buf(H.zlibInflate(...bytes(v), fmt));
+    const deflate = (fmt) => (v, o) => buf(H.zlibDeflate(...bytes(v), fmt, level(o)));
+    const z = {
+      inflateSync: inflate(0), inflateRawSync: inflate(1), gunzipSync: inflate(2), unzipSync: inflate(3),
+      deflateSync: deflate(0), deflateRawSync: deflate(1), gzipSync: deflate(2),
+      crc32: (v, c) => H.zlibCrc32(...bytes(v), c >>> 0),
+      constants: { Z_NO_FLUSH: 0, Z_PARTIAL_FLUSH: 1, Z_SYNC_FLUSH: 2, Z_FULL_FLUSH: 3, Z_FINISH: 4, Z_OK: 0, Z_STREAM_END: 1,
+        Z_NEED_DICT: 2, Z_ERRNO: -1, Z_STREAM_ERROR: -2, Z_DATA_ERROR: -3, Z_MEM_ERROR: -4, Z_BUF_ERROR: -5,
+        Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1, Z_DEFAULT_STRATEGY: 0 },
+    };
+    // callback forms (fn(buf, [opts], cb)): the result arrives on a later task, as in Node
+    for (const n of ['inflate', 'inflateRaw', 'gunzip', 'unzip', 'deflate', 'deflateRaw', 'gzip']) {
+      const sync = z[n + 'Sync'];
+      z[n] = (v, o, cb) => {
+        if (typeof o === 'function') { cb = o; o = undefined; }
+        let r, e = null;
+        try { r = sync(v, o); } catch (err) { e = err; }
+        G.setTimeout(() => cb(e, r), 0);
+      };
+    }
+    Object.assign(z, z.constants);
+    return z;
+  })();
+
+  // ---------------------------------------------------------------- crypto
+  // Hashes (native, src/nwjs/hash.c), HMAC, PBKDF2 and random bytes. Ciphers are not here yet.
+  const crypto = (() => {
+    const bytesOf = (v, enc) => {
+      if (typeof v === 'string') return Buffer.from(v, enc || 'utf8');
+      if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+      if (v instanceof ArrayBuffer) return new Uint8Array(v);
+      throw new TypeError('The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView.');
+    };
+    const algOf = (a) => String(a).toLowerCase().replace(/^rsa-/, '');
+    const raw = (alg, u8) => new Buffer(H.hashDigest(alg, u8.buffer, u8.byteOffset, u8.byteLength));
+    const out = (b, enc) => (enc && enc !== 'buffer' ? b.toString(enc) : b);
+    const blockOf = (alg) => (alg === 'sha384' || alg === 'sha512' || alg === 'sha-512' ? 128 : 64);
+    class Hash {
+      constructor(alg, parts) { this._alg = algOf(alg); raw(this._alg, new Uint8Array(0)); this._parts = parts || []; this._done = false; }
+      update(v, enc) {
+        if (this._done) { const e = new Error('Digest already called'); e.code = 'ERR_CRYPTO_HASH_FINALIZED'; throw e; }
+        this._parts.push(Buffer.from(bytesOf(v, enc))); return this;
+      }
+      digest(enc) { this._done = true; return out(raw(this._alg, Buffer.concat(this._parts)), enc); }
+      copy() { return new Hash(this._alg, this._parts.slice()); }
+    }
+    const hmacRaw = (alg, key, msg) => {
+      const bs = blockOf(alg);
+      let k = Buffer.from(bytesOf(key));
+      if (k.length > bs) k = raw(alg, k);
+      const ipad = Buffer.alloc(bs, 0x36), opad = Buffer.alloc(bs, 0x5c);
+      for (let i = 0; i < k.length; i++) { ipad[i] ^= k[i]; opad[i] ^= k[i]; }
+      return raw(alg, Buffer.concat([opad, raw(alg, Buffer.concat([ipad, msg]))]));
+    };
+    class Hmac {
+      constructor(alg, key) { this._alg = algOf(alg); raw(this._alg, new Uint8Array(0)); this._key = key; this._parts = []; }
+      update(v, enc) { this._parts.push(Buffer.from(bytesOf(v, enc))); return this; }
+      digest(enc) { return out(hmacRaw(this._alg, this._key, Buffer.concat(this._parts)), enc); }
+    }
+    const pbkdf2Sync = (pw, salt, iter, len, alg) => {
+      alg = algOf(alg || 'sha1'); pw = Buffer.from(bytesOf(pw)); salt = Buffer.from(bytesOf(salt));
+      const r = Buffer.alloc(len);
+      for (let blk = 1, off = 0; off < len; blk++) {
+        const ib = Buffer.from([blk >>> 24, (blk >>> 16) & 255, (blk >>> 8) & 255, blk & 255]);
+        let u = hmacRaw(alg, pw, Buffer.concat([salt, ib])); const t = Buffer.from(u);
+        for (let i = 1; i < iter; i++) { u = hmacRaw(alg, pw, u); for (let j = 0; j < t.length; j++) t[j] ^= u[j]; }
+        r.set(t.subarray(0, Math.min(t.length, len - off)), off); off += t.length;
+      }
+      return r;
+    };
+    const randomBytes = (n, cb) => {
+      const b = Buffer.alloc(n);
+      for (let i = 0; i < n; i += 65536) G.crypto.getRandomValues(b.subarray(i, Math.min(n, i + 65536)));
+      if (typeof cb === 'function') { G.setTimeout(() => cb(null, b), 0); return undefined; }
+      return b;
+    };
+    const no = (what) => () => { throw unsupported('crypto.' + what); };
+    return {
+      createHash: (a) => new Hash(a), createHmac: (a, k) => new Hmac(a, k), Hash, Hmac,
+      getHashes: () => ['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512'],
+      getCiphers: () => [],
+      pbkdf2Sync,
+      pbkdf2: (pw, salt, iter, len, alg, cb) => { let r, e = null; try { r = pbkdf2Sync(pw, salt, iter, len, alg); } catch (err) { e = err; } G.setTimeout(() => cb(e, r), 0); },
+      randomBytes, pseudoRandomBytes: randomBytes,
+      randomFillSync: (b) => { G.crypto.getRandomValues(new Uint8Array(b.buffer, b.byteOffset, b.byteLength)); return b; },
+      randomInt: (a, b) => { if (b === undefined) { b = a; a = 0; } return a + Math.floor(Math.random() * (b - a)); },
+      randomUUID: () => G.crypto.randomUUID(),
+      getRandomValues: (a) => G.crypto.getRandomValues(a),
+      timingSafeEqual: (a, b) => { if (a.length !== b.length) throw new RangeError('Input buffers must have the same byte length'); let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; },
+      createCipheriv: no('createCipheriv'), createDecipheriv: no('createDecipheriv'), createCipher: no('createCipher'), createDecipher: no('createDecipher'),
+      scryptSync: no('scryptSync'), generateKeyPairSync: no('generateKeyPairSync'), createSign: no('createSign'), createVerify: no('createVerify'),
+      publicEncrypt: no('publicEncrypt'), privateDecrypt: no('privateDecrypt'),
+      constants: {}, webcrypto: G.crypto,
+    };
+  })();
+
+  // ---------------------------------------------------------------- Steam (greenworks)
+  // Native Node addons (.node files) cannot load here. Greenworks' addon (the Steamworks binding
+  // many commercial games ship) gets a stand-in that reports Steam as not running, the same
+  // answer the real one gives on a PC without Steam: the game's own fallback runs, nothing
+  // pretends to be Steam. Calls the stand-in does not know return undefined (logged once each).
+  const GREENWORKS_ADDON = /^greenworks-(win|osx|linux)(32|64)(\.node)?$/i;
+  function steamStandIn() {
+    I.logOnce('greenworks', 'nwjs: greenworks (Steam) addon: stand-in loaded, Steam reported as not running');
+    const notRunning = () => new Error('Steam is not running');
+    const fail = (name) => (...a) => { const err = a.reverse().find((f) => typeof f === 'function'); if (err) G.setTimeout(() => err(notRunning()), 0); };
+    const t = {
+      _version: '0.0.0-mvmz', _steam_events: {}, Utils: {}, FileShare: {}, UGCMatchingType: {}, UGCQueryType: {}, UserUGCList: {}, UserUGCListSortOrder: {}, UGCItemState: {},
+      initAPI: () => false, isSteamRunning: () => false, restartAppIfNecessary: () => false,
+      getAppId: () => 0, getAppBuildId: () => 0,
+      getSteamId: () => ({ flags: {}, type: {}, accountId: 0, staticAccountId: '0', steamId: '0', isValid: 0, level: 0, screenName: 'Player' }),
+      getCurrentGameLanguage: () => 'english', getCurrentUILanguage: () => 'english', getCurrentGameInstallDir: () => INDEX_DIR,
+      getAchievementNames: () => [], getNumberOfAchievements: () => 0, getNumberOfPlayers: fail('getNumberOfPlayers'),
+      activateAchievement: fail('activateAchievement'), getAchievement: fail('getAchievement'), clearAchievement: fail('clearAchievement'),
+      indicateAchievementProgress: () => false, storeStats: fail('storeStats'), getStatInt: () => 0, getStatFloat: () => 0, setStat: () => false,
+      isCloudEnabled: () => false, isCloudEnabledForUser: () => false, enableCloud: () => false, getCloudQuota: fail('getCloudQuota'),
+      saveTextToFile: fail('saveTextToFile'), readTextFromFile: fail('readTextFromFile'), saveFilesToCloud: fail('saveFilesToCloud'),
+      isSubscribedApp: () => false, isAppInstalled: () => false, isDLCInstalled: () => false, getDLCCount: () => 0,
+      activateGameOverlay: () => {}, activateGameOverlayToWebPage: () => {}, isGameOverlayEnabled: () => false,
+      getFriendCount: () => 0, getFriends: () => [], runCallbacks: () => {},
+    };
+    return new Proxy(t, {
+      get(o, k, r) {
+        if (k in o || typeof k === 'symbol' || !/^[a-z][A-Za-z0-9]*$/.test(k) || k === 'then' || k === 'toJSON' || k === 'inspect') return Reflect.get(o, k, r);
+        I.logOnce('greenworks.' + k, 'nwjs: greenworks.' + k + ': Steam is not running here');
+        return () => undefined;
+      },
+    });
+  }
 
   // ---------------------------------------------------------------- nw
   const readManifest = () => { try { return JSON.parse(H.fsRead(ROOT + '/package.json', true)); } catch (_) { return {}; } };
@@ -376,7 +548,7 @@
   G.nw = nw;
 
   // ---------------------------------------------------------------- require
-  const builtins = { fs, path, os, events: EventEmitter, util, buffer: { Buffer }, process, 'nw.gui': nw, 'fs/promises': fs.promises,
+  const builtins = { fs, path, os, events: EventEmitter, util, zlib, crypto, buffer: { Buffer }, process, 'nw.gui': nw, 'fs/promises': fs.promises,
     url: { URL: G.URL, URLSearchParams: G.URLSearchParams, fileURLToPath: (u) => I.fileOf(String(u.href || u)).abs, pathToFileURL: (p) => new G.URL('file://' + p) },
     string_decoder: { StringDecoder: class StringDecoder { constructor(e) { this.e = e; } write(b) { return Buffer.from(b).toString(this.e); } end(b) { return b ? this.write(b) : ''; } } },
     timers: { setTimeout: G.setTimeout, clearTimeout: G.clearTimeout, setInterval: G.setInterval, clearInterval: G.clearInterval, setImmediate: G.setImmediate, clearImmediate: G.clearImmediate },
@@ -399,11 +571,13 @@
   }
   // local CommonJS modules (a few plugins ship helpers as node modules)
   function loadFile(f) {
-    const tries = [f, f + '.js', f + '.json', f + '/index.js'];
+    const tries = [f, f + '.js', f + '.json', f + '.node', f + '/index.js'];
     for (const t of tries) {
       if (moduleCache.has(t)) return moduleCache.get(t).exports;
       let src;
-      try { if (H.fsStat(t).kind !== 1) continue; src = H.fsRead(t, true); } catch (_) { continue; }
+      try { if (H.fsStat(t).kind !== 1) continue; } catch (_) { continue; }
+      if (t.endsWith('.node')) return nativeAddon(t);
+      try { src = H.fsRead(t, true); } catch (_) { continue; }
       const module = { exports: {}, filename: t, id: t, loaded: false, children: [], paths: [] };
       moduleCache.set(t, module);
       if (t.endsWith('.json')) { module.exports = JSON.parse(src); return module.exports; }
@@ -412,8 +586,22 @@
       module.loaded = true;
       return module.exports;
     }
+    // greenworks.js picks its addon by platform and arch; the stand-in answers whichever it asks for
+    if (GREENWORKS_ADDON.test(path.basename(f))) return nativeAddon(f.replace(/(\.node)?$/, '.node'));
     const e = new Error("Cannot find module '" + f + "'");
     e.code = 'MODULE_NOT_FOUND';
+    throw e;
+  }
+  function nativeAddon(t) {
+    if (moduleCache.has(t)) return moduleCache.get(t).exports;
+    if (GREENWORKS_ADDON.test(path.basename(t))) {
+      const module = { exports: steamStandIn(), filename: t, id: t, loaded: true, children: [], paths: [] };
+      moduleCache.set(t, module);
+      return module.exports;
+    }
+    I.logOnce('addon:' + t, 'nwjs: native addon ' + t + ' cannot load here');
+    const e = new Error(t + ': native Node addons cannot load on this system');
+    e.code = 'ERR_DLOPEN_FAILED';
     throw e;
   }
   const require = makeRequire(INDEX_DIR);

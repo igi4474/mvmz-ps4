@@ -85,6 +85,7 @@
 | mv-chasm | Escaped Chasm (free, itch.io) | MV 1.6.1, PIXI 4.5.4 | encrypted images+audio; NW.js-only plugin (Bitmap Fonts); no battles |
 | mv-chasm2 | Escaped Chasm 2 (in Escaped Chasm's Extras) | MV 1.6.1 | encrypted audio; one map |
 | mz-visu | VisuStella MZ Sample Game Project (free, itch.io) | MZ 1.9.0, PIXI 5.3.12 | 10 VisuStella plugins, Effekseer, battles |
+| mv-coffin | commercial 18+ MV game (user's own copy; codename only) | MV 1.6.x, PIXI 4.5.4 | own asset encryption and a packed loader (Buffer + zlib + sha256), saves under %APPDATA%. Dialogue-heavy: PS4 run after Phase 3 text |
 | mv-yep | local test project: MV 1.6.1 engine (Escaped Chasm 2) + mz-visu data/art + 38 Yanfly free plugins | MV 1.6.1 | assembled locally, outside the repo; KELYEP_DragonBones off (needs an external library) |
 
 Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026-12-09).
@@ -172,3 +173,11 @@ Run 5 read (PHASE1-GATE): WebGL flush() waited 12 ms per frame on Piglet -> no-o
 package (ps4-builds 21:18): same spike + one pass with MVMZ_GL_FLUSH=1 for comparison; expect
 16.7 ms frames on MV's title. Not started by the user yet. The spike still uses its own JS
 harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
+
+### 2026-12-10 ~22:30 — GitHub backup, new test game mv-coffin
+- Private repo igi4474/mvmz-ps4 created, main pushed (history checked first: no PS4 IP, home
+  paths, user names, game/plugin files, Sony modules or 18+ titles).
+- mv-coffin (copy of www/ + package.json in $MVMZ_WORK/games/mv-coffin): needed Node `zlib`,
+  `crypto` (sha256), a Windows profile with drive paths (its save code), a callable
+  EventEmitter, and a greenworks answer. All added generically (DESIGN 5.8), tests in
+  tests/api/nwjs.js.

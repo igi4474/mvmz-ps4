@@ -15,6 +15,11 @@ typedef struct {
 typedef struct {
     const char *game_dir;       // folder holding index.html (the www/ folder for MV deployments)
     const char *storage_file;   // localStorage persisted here (NULL = not kept between runs)
+    // The game's drive C: for Windows paths: process.env.USERPROFILE is C:\Users\player, APPDATA
+    // C:\Users\player\AppData\Roaming, TEMP ...\AppData\Local\Temp, and so on (src/nwjs/nwjs.js);
+    // the fs module maps them into this folder, which it may write. Created with that layout.
+    // NULL: <game folder>/mvmz-user.
+    const char *user_dir;
     const char *shot_dir;       // screenshots from the test API (NULL = refused)
     const char *test_scripts[8];   // PC tests: scripts run after the prelude, in order (__mvmzTest API)
     int virtual_clock;          // 1: the clock advances exactly 1/60 s per frame (tests)

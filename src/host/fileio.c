@@ -1,3 +1,5 @@
+#include <string.h>
+#include <errno.h>
 #include "host/fileio.h"
 
 #include <stdio.h>
@@ -43,4 +45,25 @@ int mvmz_file_exists(const char *path)
     if (stat(path, &st) != 0)
         return 0;
     return S_ISDIR(st.st_mode) ? 2 : 1;
+}
+
+int mvmz_mkdir_p(const char *path)
+{
+    char p[1024];
+    size_t n = strlen(path);
+    if (n == 0 || n >= sizeof p) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(p, path, n + 1);
+    for (char *c = p + 1; *c; c++)
+        if (*c == '/') {
+            *c = 0;
+            if (mkdir(p, 0755) != 0 && errno != EEXIST)
+                return -1;
+            *c = '/';
+        }
+    if (mkdir(p, 0755) != 0 && errno != EEXIST)
+        return -1;
+    return 0;
 }

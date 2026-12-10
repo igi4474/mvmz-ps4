@@ -7,6 +7,7 @@
 //     --storage FILE     localStorage file (default: none, nothing kept)
 //     --no-strres        do not resolve obfuscated plugin strings
 //     --log-scripts      log each game script's compile and run time
+//     --user DIR         the game's user folder (APPDATA and the rest; default <game>/mvmz-user)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +30,7 @@ static double pc_present(void)
 static int usage(const char *argv0)
 {
     fprintf(stderr, "usage: %s [--frames N] [--virtual-clock] [--test FILE.js] [--shots DIR] [--storage FILE]\n"
-                    "          [--no-strres] [--log-scripts] <game folder>\n", argv0);
+                    "          [--user DIR] [--no-strres] [--log-scripts] <game folder>\n", argv0);
     return 64;
 }
 
@@ -50,6 +51,8 @@ int main(int argc, char **argv)
             cfg.shot_dir = argv[++i];
         else if (!strcmp(a, "--storage") && i + 1 < argc)
             cfg.storage_file = argv[++i];
+        else if (!strcmp(a, "--user") && i + 1 < argc)
+            cfg.user_dir = argv[++i];
         else if (!strcmp(a, "--no-strres"))
             cfg.strres = 0;
         else if (!strcmp(a, "--log-scripts"))

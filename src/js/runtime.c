@@ -1,6 +1,7 @@
 #include "js/runtime.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,8 @@
 #include "net/files.h"
 #include "net/text.h"
 #include "nwjs/fs.h"
+#include "nwjs/hash.h"
+#include "nwjs/zlib.h"
 #include "webgl/webgl.h"
 
 #define FRAME_MS (1000.0 / 60.0)
@@ -28,6 +31,7 @@ static double g_vnow;            // virtual clock
 static int64_t g_date_anchor;    // Date.now() at start
 static int g_exit_code;          // -1 running
 static char g_index_dir[1024];
+static char g_user_dir[PATH_MAX];
 static char g_shot_pending[128];
 static JSValue g_after_frame = JS_UNDEFINED;
 static double g_script_ms;
@@ -359,11 +363,14 @@ static void install_host(JSContext *ctx, JSValue host)
     JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "pc"));
 #endif
     JS_SetPropertyStr(ctx, host, "gameDir", JS_NewString(ctx, g_index_dir));
+    JS_SetPropertyStr(ctx, host, "userDir", JS_NewString(ctx, g_user_dir));
     JS_SetPropertyStr(ctx, host, "engine", JS_NewString(ctx, JS_GetVersion()));
     mvmz_loop_init(ctx, host, rt_now);
     mvmz_text_install(ctx, host);
     mvmz_image_install(ctx, host);
     mvmz_fs_install(ctx, host);
+    mvmz_zlib_install(ctx, host);
+    mvmz_hash_install(ctx, host);
 }
 
 int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
@@ -379,6 +386,28 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     mvmz_files_init(g_index_dir);
     if (strcmp(g_index_dir, cfg->game_dir))   // www/ deployment: package.json sits one folder up
         mvmz_files_add_root(cfg->game_dir);
+    // the user folder (see MvmzRuntimeConfig.user_dir)
+    char user_want[1024];
+    if (cfg->user_dir)
+        snprintf(user_want, sizeof user_want, "%s", cfg->user_dir);
+    else
+        snprintf(user_want, sizeof user_want, "%s/mvmz-user", cfg->game_dir);
+    g_user_dir[0] = 0;
+    static const char *const user_subdirs[] = {"Users/player/AppData/Roaming", "Users/player/AppData/Local/Temp",
+                                               "Users/player/Documents", "Users/Public", "ProgramData"};
+    int user_ok = mvmz_mkdir_p(user_want) == 0;
+    for (size_t i = 0; user_ok && i < sizeof user_subdirs / sizeof user_subdirs[0]; i++) {
+        char sub[1100];
+        snprintf(sub, sizeof sub, "%s/%s", user_want, user_subdirs[i]);
+        user_ok = mvmz_mkdir_p(sub) == 0;
+    }
+    if (user_ok && realpath(user_want, g_user_dir)) {
+        if (strncmp(g_user_dir, g_index_dir, strlen(g_index_dir)) != 0)
+            mvmz_files_add_root(g_user_dir);
+    } else {
+        mvmz_log("runtime: cannot create the user folder %s: %s", user_want, strerror(errno));
+        g_user_dir[0] = 0;
+    }
 
     JSRuntime *rt = mvmz_js_new_runtime();
     g_origin = mvmz_mono_ms();

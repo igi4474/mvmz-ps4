@@ -99,4 +99,90 @@ test('require, nw, global', () => {
   eq(require('util').format('%s=%d', 'a', 3), 'a=3');
   eq(require('os').platform(), 'win32');
 });
+test('crypto hashes, HMAC, PBKDF2', () => {
+  const c = require('crypto'), h = (alg, d) => c.createHash(alg).update(d).digest('hex');
+  eq(h('md5', ''), 'd41d8cd98f00b204e9800998ecf8427e');
+  eq(h('md5', 'abc'), '900150983cd24fb0d6963f7d28e17f72');
+  eq(h('sha1', 'abc'), 'a9993e364706816aba3e25717850c26c9cd0d89d');
+  eq(h('sha224', 'abc'), '23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7');
+  eq(h('sha256', ''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  eq(h('sha256', 'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'), '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1', '56 bytes: padding spills into a second block');
+  eq(h('sha256', 'a'.repeat(1000000)), 'cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0');
+  eq(h('sha384', 'abc'), 'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7');
+  eq(h('sha512', 'abc'), 'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f');
+  eq(c.createHash('SHA256').update('a').update(Buffer.from('bc')).digest('base64'), 'ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=', 'chunks, name case, base64');
+  ok(c.createHash('sha256').update('abc').digest() instanceof Buffer);
+  throws(() => c.createHash('whirlpool'), (e) => eq(e.message, 'Digest method not supported'));
+  eq(c.createHmac('sha256', 'Jefe').update('what do ya want for nothing?').digest('hex'), '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+  eq(c.createHmac('md5', 'Jefe').update('what do ya want for nothing?').digest('hex'), '750c783e6ab0b503eaa86e310a5db738');
+  eq(c.pbkdf2Sync('password', 'salt', 1, 20, 'sha1').toString('hex'), '0c60c80f961f0e71f3a9b524af6012062fe037a6');
+  eq(c.pbkdf2Sync('password', 'salt', 2, 20, 'sha1').toString('hex'), 'ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957');
+  eq(c.randomBytes(16).length, 16);
+  throws(() => c.createCipheriv('aes-128-cbc', Buffer.alloc(16), Buffer.alloc(16)), (e) => eq(e.code, 'ENOSYS'));
+});
+test('zlib', () => {
+  const z = require('zlib');
+  // byte-exact output of Node's zlib for 'hello'
+  eq(z.inflateSync(Buffer.from('789ccb48cdc9c90700062c0215', 'hex')).toString(), 'hello');
+  eq(z.gunzipSync(Buffer.from('1f8b0800000000000003cb48cdc9c9070086a6103605000000', 'hex')).toString(), 'hello');
+  eq(z.unzipSync(Buffer.from('789ccb48cdc9c90700062c0215', 'hex')).toString(), 'hello');
+  eq(z.inflateRawSync(Buffer.from('cb48cdc9c90700', 'hex')).toString(), 'hello');
+  eq(z.crc32('hello'), 0x3610a686);
+  let big = ''; for (let i = 0; i < 20000; i++) big += i.toString(36) + ',';
+  for (const [d, i] of [['deflateSync', 'inflateSync'], ['deflateRawSync', 'inflateRawSync'], ['gzipSync', 'gunzipSync'], ['gzipSync', 'unzipSync']]) {
+    const packed = z[d](big);
+    ok(packed.length < big.length, d + ' output is smaller');
+    eq(z[i](packed).toString(), big, d + ' -> ' + i);
+  }
+  eq(z.inflateSync(z.deflateSync('')).length, 0);
+  eq(z.deflateSync('').toString('hex'), '789c030000000001', 'empty input: what Node writes');
+  eq(z.gunzipSync(z.gzipSync('')).length, 0); eq(z.inflateRawSync(z.deflateRawSync('')).length, 0);
+  ok(z.deflateSync('abc'.repeat(1000)).length < 60, 'repeats compress');
+  eq(z.gzipSync('x').slice(0, 3).toString('hex'), '1f8b08');
+  throws(() => z.inflateSync(Buffer.from('hello')), (e) => eq(e.code, 'Z_DATA_ERROR'));
+  throws(() => z.inflateSync(Buffer.from('78', 'hex')), (e) => eq(e.code, 'Z_BUF_ERROR'));
+});
+test('zlib callbacks run later', async () => {
+  const z = require('zlib');
+  let sync = true;
+  const r = await new Promise((res, rej) => { z.deflate('abc', (e, b) => (e ? rej(e) : res([sync, b]))); sync = false; });
+  eq(r[0], false); eq(z.inflateSync(r[1]).toString(), 'abc');
+});
+test('Windows user profile on drive C:', () => {
+  const os = require('os');
+  eq(process.env.USERPROFILE, 'C:\\Users\\player'); eq(os.homedir(), process.env.USERPROFILE);
+  eq(process.env.appdata, process.env.APPDATA, 'names read without regard to case');
+  eq(process.env.APPDATA, 'C:\\Users\\player\\AppData\\Roaming');
+  ok(fs.existsSync(process.env.APPDATA) && fs.existsSync(os.tmpdir()) && fs.existsSync('C:\\Users\\player\\Documents'));
+  // folders built part by part from the drive, as some Windows games do
+  const parts = (process.env.APPDATA + '\\MyGame\\Saves').split('\\');
+  for (let i = 2; i <= parts.length; i++) { const d = path.join(...parts.slice(0, i)).replace(/\//g, '\\'); if (!fs.existsSync(d)) fs.mkdirSync(d); }
+  fs.writeFileSync(process.env.APPDATA + '\\MyGame\\Saves\\file1.sav', 'data');
+  eq(fs.readFileSync('c:/users/player/appdata/roaming/mygame/saves/file1.sav', 'utf8'), 'data');
+  eq(fs.readdirSync(process.env.APPDATA + '\\MyGame'), ['Saves']);
+  ok(!fs.existsSync(DIR + '/Users'), 'nothing lands in the game folder');
+});
+test('Steam (greenworks) addon and other native addons', () => {
+  const gw = require('./greenworks/lib/greenworks-win64');
+  eq(gw.initAPI(), false); eq(gw.isSteamRunning(), false); eq(gw.getAchievementNames(), []);
+  ok(require('./greenworks/lib/greenworks-win64.node') === gw, 'cached');
+  // what greenworks.js does with it
+  const EE = require('events').EventEmitter;
+  gw.__proto__ = EE.prototype; EE.call(gw);
+  gw.Utils.move = () => 1; gw._steam_events.on = function () { gw.emit.apply(gw, arguments); };
+  let got = 0; gw.on('steam-servers-connected', () => { got++; }); gw._steam_events.on('steam-servers-connected');
+  eq(got, 1);
+  eq(gw.someFutureCall(), undefined, 'unknown calls return undefined');
+  eq(gw.then, undefined, 'not mistaken for a promise');
+  fs.writeFileSync(DIR + '/native.node', 'MZ');
+  throws(() => require('./native.node'), (e) => eq(e.code, 'ERR_DLOPEN_FAILED'));
+  throws(() => require('./native'), (e) => eq(e.code, 'ERR_DLOPEN_FAILED'));
+});
+test('EventEmitter is a plain constructor', () => {
+  const EE = require('events');
+  function Old() { EE.call(this); } Old.prototype = Object.create(EE.prototype);
+  const o = new Old(); let n = 0; o.on('a', (x) => { n += x; }); o.emit('a', 5); eq(n, 5);
+  class New extends EE {} const c = new New(); c.once('b', () => { n++; }); c.emit('b'); c.emit('b'); eq(n, 6);
+  eq(c.listenerCount('b'), 0); eq(Object.keys(c), ['_max']);
+});
 runAfterLoad();
