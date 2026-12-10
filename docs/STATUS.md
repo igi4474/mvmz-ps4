@@ -185,3 +185,14 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   the copy reaches title, intro (12 messages), map 3 and saves into %APPDATA%. Next for it: native
   substitute for stbvorbis_stream.js (Phase 3, with Web Audio).
 - GitHub: push only when the user asks.
+
+### HANDOFF 2026-12-10 ~23:00 — start here
+- State: Phase 2 runtime done on PC (MV, MZ, VisuStella, mv-coffin play to map + save/load).
+  PS4 run 6: MV 60 fps everywhere (flush no-op), plain MZ 60 fps except battle ~40, mz-visu map
+  ~23 fps (JS-bound). ctest 7/7. Latest commits local, not pushed (push only when asked).
+- Next: Phase 3. 1) Canvas 2D (text first: messages/menus), fonts. 2) Web Audio + native Ogg,
+  incl. a substitute for stbvorbis_stream.js (mv-coffin). 3) Differential tests. Then
+  Ultrareview checkpoint 1 (tell the user: /code-review ultra), then a PS4 run with mv-coffin.
+- Open: MZ per-frame GL errors 0x0501/0x0502 (outside binding calls; present/blit path?);
+  MZ render share 18-31 ms (Phase 6); stb deflate ~2x zlib size (miniz if saves matter).
+- klog: one nc capture may still be running into ~/ps4/out/klog/mvmz-spike-run4-20261210.log.
