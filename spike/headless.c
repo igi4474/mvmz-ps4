@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 
 #include "host/clock.h"
+#include "sampler.h"
 #include "host/fileio.h"
 #include "host/jshost.h"
 #include "host/log.h"
@@ -290,6 +291,7 @@ static JSValue h_shot(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
 static JSValue h_phase(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     take_shot(g_phase.name);   // the last frame of the phase that ends here
+    sampler_report(g_phase.name, g_phase.n);
     phase_flush();
     const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
     snprintf(g_phase.name, sizeof g_phase.name, "%s", s ? s : "?");
@@ -327,8 +329,11 @@ static JSValue h_exit(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+#ifndef MVMZ_QJS_BELLARD
+typedef bool mvmz_js_bool;
+#endif
 static void promise_rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason,
-                                      bool is_handled, void *opaque)
+                                      mvmz_js_bool is_handled, void *opaque)
 {
     if (is_handled)
         return;
@@ -382,7 +387,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     JS_SetDateNowFunc(headless_date_now);
     JS_SetHostPromiseRejectionTracker(rt, promise_rejection_tracker, NULL);
     JSContext *ctx = mvmz_js_new_context(rt);
-    mvmz_log("headless: QuickJS-ng %s, game %s", JS_GetVersion(), game_dir);
+    mvmz_log("headless: QuickJS %s, game %s", JS_GetVersion(), game_dir);
 
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue host = JS_NewObject(ctx);
@@ -406,6 +411,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         return 1;
     }
     JS_SetPropertyStr(ctx, global, "__host", host);
+    sampler_install(rt, ctx);
     mvmz_log("headless: %s", g_renderer ? "rendering with the WebGL binding" : "null WebGL");
 
     static const char *const null_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "scenario.js", NULL};
@@ -446,6 +452,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         prev_start = t0;
         g_check_ms = 0;
         g_vnow += FRAME_MS;
+        sampler_begin();
         // tasks (timers, loads) then microtasks, repeatedly; then animation frame callbacks
         while (call_loop(ctx, loop, "runTask", g_vnow) > 0)
             mvmz_js_run_jobs(rt);
@@ -453,6 +460,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         call_loop(ctx, loop, "runFrame", g_vnow);
         mvmz_js_run_jobs(rt);
         double t1 = mvmz_mono_ms();
+        sampler_end();
         phase_add(&g_phase, t1 - t0 - g_check_ms);
         if (g_renderer)
             phase_add(&g_gpu, g_renderer->present());
@@ -460,7 +468,9 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         call_loop(ctx, loop, "afterFrame", frame);
         mvmz_js_run_jobs(rt);
     }
+    sampler_report(g_phase.name, g_phase.n);
     phase_flush();
+    sampler_uninstall(rt);
     if (frame >= max_frames)
         mvmz_log("headless: frame limit %d reached", max_frames);
 

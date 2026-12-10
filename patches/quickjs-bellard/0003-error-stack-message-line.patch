@@ -1,0 +1,37 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -7560,6 +7560,34 @@
+         return; /* protection in the out of memory case */
+     
+     js_dbuf_init(ctx, &dbuf);
++    /* mvmz-ps4: first line "Name: message" as in V8 (built here, at construction; V8 builds it
++       on the first read of `stack`). Games print e.stack and would otherwise show only frames. */
++    {
++        /* may be called with the error pending in rt->current_exception: park it meanwhile */
++        JSValue pending = ctx->rt->current_exception;
++        JSValue nv, mv;
++        ctx->rt->current_exception = JS_UNINITIALIZED;
++        nv = JS_GetProperty(ctx, error_obj, JS_ATOM_name);
++        mv = JS_GetProperty(ctx, error_obj, JS_ATOM_message);
++        const char *ns = NULL, *ms = NULL;
++        if (!JS_IsException(nv) && !JS_IsUndefined(nv))
++            ns = JS_ToCString(ctx, nv);
++        if (!JS_IsException(mv) && !JS_IsUndefined(mv))
++            ms = JS_ToCString(ctx, mv);
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        ctx->rt->current_exception = pending;
++        dbuf_putstr(&dbuf, ns ? ns : "Error");
++        if (ms && *ms) {
++            if (!ns || *ns)
++                dbuf_putstr(&dbuf, ": ");
++            dbuf_putstr(&dbuf, ms);
++        }
++        dbuf_putc(&dbuf, '\n');
++        JS_FreeCString(ctx, ns);
++        JS_FreeCString(ctx, ms);
++        JS_FreeValue(ctx, nv);
++        JS_FreeValue(ctx, mv);
++    }
+     if (filename) {
+         dbuf_printf(&dbuf, "    at %s", filename);
+         if (line_num != -1)

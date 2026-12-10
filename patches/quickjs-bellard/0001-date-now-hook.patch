@@ -1,0 +1,22 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -55167,8 +55167,19 @@
+ }
+ 
+ /* OS dependent: return the UTC time in ms since 1970. */
++/* mvmz-ps4: the embedder can supply the clock (a monotonic clock anchored to the real time once
++   at startup, so Date.now() never goes backwards: MV's frame skip breaks if it does). */
++static int64_t (*js_date_now_func)(void);
++
++void JS_SetDateNowFunc(int64_t (*func)(void))
++{
++    js_date_now_func = func;
++}
++
+ static int64_t date_now(void) {
+     struct timeval tv;
++    if (js_date_now_func)
++        return js_date_now_func();
+     gettimeofday(&tv, NULL);
+     return (int64_t)tv.tv_sec * 1000 + (tv.tv_usec / 1000);
+ }

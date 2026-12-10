@@ -1,0 +1,32 @@
+/* Generated (cmake/quickjs-bellard-api.h.in): the runtime's view of Bellard's QuickJS. Our code
+   is written against quickjs-ng; this header maps the few calls that differ. quickjs.c itself
+   includes the real header (same directory as quickjs.c), not this one. */
+#pragma once
+#include "@QJS_BELLARD_PATCHED@/quickjs.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+/* from patches/quickjs-bellard */
+void JS_SetDateNowFunc(int64_t (*func)(void));
+int JS_GetTypedArrayType(JSValueConst obj);
+int JS_GetLength(JSContext *ctx, JSValueConst obj, int64_t *pres);
+JSValue JS_GetPropertyInt64_mvmz(JSContext *ctx, JSValueConst obj, int64_t idx);
+const char *JS_GetVersion(void);
+#define JS_GetPropertyInt64 JS_GetPropertyInt64_mvmz
+
+/* quickjs-ng passes the runtime; Bellard's class ids are global */
+static inline JSClassID mvmz_JS_NewClassID(JSRuntime *rt, JSClassID *pclass_id)
+{
+    (void)rt;
+    return (JS_NewClassID)(pclass_id);
+}
+#define JS_NewClassID(rt, p) mvmz_JS_NewClassID(rt, p)
+/* quickjs-ng: JS_IsError(v); Bellard: JS_IsError(ctx, v), ctx unused there */
+static inline bool mvmz_JS_IsError(JSValueConst v)
+{
+    return (JS_IsError)(NULL, v) != 0;
+}
+#define JS_IsError(v) mvmz_JS_IsError(v)
+/* bool parameters of callbacks are JS_BOOL (int) in Bellard's API */
+typedef JS_BOOL mvmz_js_bool;
+#define MVMZ_QJS_BELLARD 1

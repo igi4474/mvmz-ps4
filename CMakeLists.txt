@@ -21,31 +21,69 @@ else()
   add_compile_definitions(MVMZ_PC=1)
 endif()
 
-# ---------------------------------------------------------------- QuickJS-ng
-# quickjs.c/.h are copied into the build tree and patched there (patches/quickjs), so the
-# submodule stays pristine.
-set(QJS_SRC ${CMAKE_SOURCE_DIR}/third_party/quickjs)
-set(QJS_PATCHED ${CMAKE_BINARY_DIR}/qjs-patched)
-file(GLOB QJS_PATCHES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/patches/quickjs/*.patch)
+# ---------------------------------------------------------------- JS engine
+# MVMZ_JS_ENGINE=ng (default): QuickJS-ng (third_party/quickjs, patches/quickjs).
+# MVMZ_JS_ENGINE=bellard: Fabrice Bellard's QuickJS from MVMZ_BELLARD_SRC (patches/quickjs-bellard);
+# our code sees it through a generated quickjs.h that maps the few quickjs-ng calls that differ.
+# The engine sources are copied into the build tree and patched there; the originals stay pristine.
+set(MVMZ_JS_ENGINE "ng" CACHE STRING "JS engine: ng (QuickJS-ng) or bellard (QuickJS)")
+set(MVMZ_BELLARD_SRC "" CACHE PATH "Bellard QuickJS source folder (for MVMZ_JS_ENGINE=bellard)")
+if(MVMZ_JS_ENGINE STREQUAL "bellard")
+  if(NOT EXISTS "${MVMZ_BELLARD_SRC}/quickjs.c")
+    message(FATAL_ERROR "MVMZ_BELLARD_SRC must point at Bellard's QuickJS sources")
+  endif()
+  file(READ "${MVMZ_BELLARD_SRC}/VERSION" QJS_BELLARD_VERSION)
+  string(STRIP "${QJS_BELLARD_VERSION}" QJS_BELLARD_VERSION)
+  set(QJS_SRC ${MVMZ_BELLARD_SRC})
+  set(QJS_PATCHED ${CMAKE_BINARY_DIR}/qjs-bellard-patched)
+  set(QJS_PATCH_DIR ${CMAKE_SOURCE_DIR}/patches/quickjs-bellard)
+  set(QJS_BELLARD_PATCHED ${QJS_PATCHED})
+  configure_file(cmake/quickjs-bellard-api.h.in ${CMAKE_BINARY_DIR}/qjs-bellard-api/quickjs.h @ONLY)
+else()
+  set(QJS_SRC ${CMAKE_SOURCE_DIR}/third_party/quickjs)
+  set(QJS_PATCHED ${CMAKE_BINARY_DIR}/qjs-patched)
+  set(QJS_PATCH_DIR ${CMAKE_SOURCE_DIR}/patches/quickjs)
+endif()
+file(GLOB QJS_PATCHES CONFIGURE_DEPENDS ${QJS_PATCH_DIR}/*.patch)
 list(SORT QJS_PATCHES)
-set(QJS_STAMP ${QJS_PATCHED}/.stamp)
 add_custom_command(
   OUTPUT ${QJS_PATCHED}/quickjs.c ${QJS_PATCHED}/quickjs.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QJS_PATCHED}
   COMMAND ${CMAKE_COMMAND} -E copy ${QJS_SRC}/quickjs.c ${QJS_SRC}/quickjs.h ${QJS_PATCHED}/
-  COMMAND ${CMAKE_COMMAND} -DDIR=${QJS_PATCHED} -DPATCH_DIR=${CMAKE_SOURCE_DIR}/patches/quickjs -P ${CMAKE_SOURCE_DIR}/cmake/apply-patches.cmake
+  COMMAND ${CMAKE_COMMAND} -DDIR=${QJS_PATCHED} -DPATCH_DIR=${QJS_PATCH_DIR} -P ${CMAKE_SOURCE_DIR}/cmake/apply-patches.cmake
   DEPENDS ${QJS_SRC}/quickjs.c ${QJS_SRC}/quickjs.h ${QJS_PATCHES} ${CMAKE_SOURCE_DIR}/cmake/apply-patches.cmake
-  COMMENT "Patching QuickJS")
-add_library(quickjs STATIC
-  ${QJS_PATCHED}/quickjs.c
-  ${QJS_SRC}/dtoa.c
-  ${QJS_SRC}/libregexp.c
-  ${QJS_SRC}/libunicode.c)
-target_include_directories(quickjs PUBLIC ${QJS_PATCHED} PRIVATE ${QJS_SRC})
-target_compile_definitions(quickjs PRIVATE _GNU_SOURCE QUICKJS_NG_BUILD)
+  COMMENT "Patching QuickJS (${MVMZ_JS_ENGINE})")
+if(MVMZ_JS_ENGINE STREQUAL "bellard")
+  add_library(quickjs STATIC
+    ${QJS_PATCHED}/quickjs.c
+    ${QJS_SRC}/dtoa.c
+    ${QJS_SRC}/libregexp.c
+    ${QJS_SRC}/libunicode.c
+    ${QJS_SRC}/cutils.c)
+  target_include_directories(quickjs PUBLIC ${CMAKE_BINARY_DIR}/qjs-bellard-api PRIVATE ${QJS_SRC})
+  target_compile_definitions(quickjs PRIVATE _GNU_SOURCE CONFIG_VERSION="${QJS_BELLARD_VERSION}")
+else()
+  add_library(quickjs STATIC
+    ${QJS_PATCHED}/quickjs.c
+    ${QJS_SRC}/dtoa.c
+    ${QJS_SRC}/libregexp.c
+    ${QJS_SRC}/libunicode.c)
+  target_include_directories(quickjs PUBLIC ${QJS_PATCHED} PRIVATE ${QJS_SRC})
+  target_compile_definitions(quickjs PRIVATE _GNU_SOURCE QUICKJS_NG_BUILD)
+endif()
+if(PS4)
+  target_include_directories(quickjs PRIVATE src/platform/ps4/include)   # malloc_np.h shim
+else()
+  target_link_libraries(quickjs PUBLIC m)
+endif()
+
 # Optimisation of the interpreter (Phase 2 measurement, docs/PHASE1-GATE.md): level, LTO, PGO.
 # PGO: configure with MVMZ_PGO_GEN=ON (PC, clang), run the workloads, merge the .profraw files
 # with llvm-profdata, then build with MVMZ_PGO_USE=<file.profdata> (PC or PS4: same clang 18).
+option(MVMZ_QJS_PROFILE "QuickJS polls the interrupt handler on every call (sampling profiler builds only)" OFF)
+if(MVMZ_QJS_PROFILE)
+  target_compile_definitions(quickjs PRIVATE JS_INTERRUPT_COUNTER_INIT=1)
+endif()
 set(MVMZ_QJS_OPT "-O2" CACHE STRING "optimisation flags for QuickJS")
 option(MVMZ_LTO "link-time optimisation (QuickJS and the programs)" OFF)
 option(MVMZ_PGO_GEN "instrument QuickJS for profile-guided optimisation (PC)" OFF)

@@ -1,0 +1,171 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -530,6 +530,13 @@
+     JSValue function_ctor;
+     JSValue array_ctor;
+     JSValue regexp_ctor;
++    /* mvmz-ps4: legacy RegExp static properties (RegExp.$1-$9, lastMatch, ...), per realm.
++       Updated by every successful built-in RegExp match, as in V8 / the TC39 legacy RegExp
++       features proposal. Games and plugins read RegExp.$1 after String#match. */
++    JSValue regexp_legacy_input;    /* string of the last successful match, or undefined */
++    int regexp_legacy_count;        /* capture count of that match, group 0 included */
++    int32_t regexp_legacy_pos[20];  /* start/end of groups 0-9 (-1 = did not participate) */
++    int32_t regexp_legacy_last[2];  /* start/end of the last group (lastParen) */
+     JSValue promise_ctor;
+     JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];
+     JSValue iterator_ctor;
+@@ -2614,6 +2621,7 @@
+     ctx->array_ctor = JS_NULL;
+     ctx->iterator_ctor = JS_NULL;
+     ctx->regexp_ctor = JS_NULL;
++    ctx->regexp_legacy_input = JS_UNDEFINED;
+     ctx->promise_ctor = JS_NULL;
+     init_list_head(&ctx->loaded_modules);
+ 
+@@ -2743,6 +2751,7 @@
+     JS_MarkValue(rt, ctx->promise_ctor, mark_func);
+     JS_MarkValue(rt, ctx->array_ctor, mark_func);
+     JS_MarkValue(rt, ctx->regexp_ctor, mark_func);
++    JS_MarkValue(rt, ctx->regexp_legacy_input, mark_func);
+     JS_MarkValue(rt, ctx->function_ctor, mark_func);
+     JS_MarkValue(rt, ctx->function_proto, mark_func);
+ 
+@@ -2819,6 +2828,7 @@
+     JS_FreeValue(ctx, ctx->promise_ctor);
+     JS_FreeValue(ctx, ctx->array_ctor);
+     JS_FreeValue(ctx, ctx->regexp_ctor);
++    JS_FreeValue(ctx, ctx->regexp_legacy_input);
+     JS_FreeValue(ctx, ctx->function_ctor);
+     JS_FreeValue(ctx, ctx->function_proto);
+ 
+@@ -47878,6 +47888,86 @@
+     return 0;
+ }
+ 
++/* mvmz-ps4: legacy RegExp statics */
++static void js_regexp_legacy_update(JSContext *ctx, JSValueConst str_val,
++                                    uint8_t **capture, int capture_count,
++                                    const uint8_t *str_buf, int shift)
++{
++    int i;
++    JS_FreeValue(ctx, ctx->regexp_legacy_input);
++    ctx->regexp_legacy_input = JS_DupValue(ctx, str_val);
++    ctx->regexp_legacy_count = capture_count;
++    for (i = 0; i < 10; i++) {
++        if (i < capture_count && capture[2 * i] && capture[2 * i + 1]) {
++            ctx->regexp_legacy_pos[2 * i] = (capture[2 * i] - str_buf) >> shift;
++            ctx->regexp_legacy_pos[2 * i + 1] = (capture[2 * i + 1] - str_buf) >> shift;
++        } else {
++            ctx->regexp_legacy_pos[2 * i] = ctx->regexp_legacy_pos[2 * i + 1] = -1;
++        }
++    }
++    i = capture_count - 1;
++    if (i >= 1 && capture[2 * i] && capture[2 * i + 1]) {
++        ctx->regexp_legacy_last[0] = (capture[2 * i] - str_buf) >> shift;
++        ctx->regexp_legacy_last[1] = (capture[2 * i + 1] - str_buf) >> shift;
++    } else {
++        ctx->regexp_legacy_last[0] = ctx->regexp_legacy_last[1] = -1;
++    }
++}
++
++/* magic: 1-9 = $1-$9, 10 = input ($_), 11 = lastMatch ($&), 12 = lastParen ($+),
++   13 = leftContext ($`), 14 = rightContext ($') */
++static JSValue js_regexp_legacy_get(JSContext *ctx, JSValueConst this_val, int magic)
++{
++    JSValueConst in = ctx->regexp_legacy_input;
++    JSString *p;
++    int start, end;
++
++    if (!JS_IsString(in))
++        return JS_AtomToString(ctx, JS_ATOM_empty_string);
++    p = JS_VALUE_GET_STRING(in);
++    switch (magic) {
++    case 10:
++        return JS_DupValue(ctx, in);
++    case 11:
++        start = ctx->regexp_legacy_pos[0];
++        end = ctx->regexp_legacy_pos[1];
++        break;
++    case 12:
++        start = ctx->regexp_legacy_last[0];
++        end = ctx->regexp_legacy_last[1];
++        break;
++    case 13:
++        start = 0;
++        end = ctx->regexp_legacy_pos[0];
++        break;
++    case 14:
++        start = ctx->regexp_legacy_pos[1];
++        end = p->len;
++        break;
++    default:
++        start = ctx->regexp_legacy_pos[2 * magic];
++        end = ctx->regexp_legacy_pos[2 * magic + 1];
++        break;
++    }
++    if (start < 0 || end < start)
++        return JS_AtomToString(ctx, JS_ATOM_empty_string);
++    return js_sub_string(ctx, p, start, end);
++}
++
++static JSValue js_regexp_legacy_set_input(JSContext *ctx, JSValueConst this_val,
++                                          JSValueConst val, int magic)
++{
++    JSValue s = JS_ToString(ctx, val);
++    if (JS_IsException(s))
++        return s;
++    JS_FreeValue(ctx, ctx->regexp_legacy_input);
++    ctx->regexp_legacy_input = s;
++    ctx->regexp_legacy_count = 0;
++    memset(ctx->regexp_legacy_pos, 0xff, sizeof(ctx->regexp_legacy_pos));
++    ctx->regexp_legacy_last[0] = ctx->regexp_legacy_last[1] = -1;
++    return JS_UNDEFINED;
++}
++
+ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv)
+ {
+@@ -47950,6 +48040,8 @@
+     } else {
+         int prop_flags;
+         JSProperty props[4];
++
++        js_regexp_legacy_update(ctx, str_val, capture, capture_count, str_buf, shift);
+         
+         if (re_flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) {
+             if (js_regexp_set_lastIndex(ctx, this_val,
+@@ -48177,6 +48269,7 @@
+         }
+         start = (capture[0] - str_buf) >> shift;
+         end = (capture[1] - str_buf) >> shift;
++        js_regexp_legacy_update(ctx, str_val, capture, capture_count, str_buf, shift);
+         last_index = end;
+         if (next_src_pos < start) {
+             if (string_buffer_concat(b, str, next_src_pos, start))
+@@ -49002,6 +49095,26 @@
+ static const JSCFunctionListEntry js_regexp_funcs[] = {
+     JS_CFUNC_DEF("escape", 1, js_regexp_escape ),
+     JS_CGETSET_DEF("[Symbol.species]", js_get_this, NULL ),
++    /* mvmz-ps4: legacy RegExp statics (configurable, not enumerable, like V8) */
++    JS_CGETSET_MAGIC_DEF("$1", js_regexp_legacy_get, NULL, 1 ),
++    JS_CGETSET_MAGIC_DEF("$2", js_regexp_legacy_get, NULL, 2 ),
++    JS_CGETSET_MAGIC_DEF("$3", js_regexp_legacy_get, NULL, 3 ),
++    JS_CGETSET_MAGIC_DEF("$4", js_regexp_legacy_get, NULL, 4 ),
++    JS_CGETSET_MAGIC_DEF("$5", js_regexp_legacy_get, NULL, 5 ),
++    JS_CGETSET_MAGIC_DEF("$6", js_regexp_legacy_get, NULL, 6 ),
++    JS_CGETSET_MAGIC_DEF("$7", js_regexp_legacy_get, NULL, 7 ),
++    JS_CGETSET_MAGIC_DEF("$8", js_regexp_legacy_get, NULL, 8 ),
++    JS_CGETSET_MAGIC_DEF("$9", js_regexp_legacy_get, NULL, 9 ),
++    JS_CGETSET_MAGIC_DEF("input", js_regexp_legacy_get, js_regexp_legacy_set_input, 10 ),
++    JS_CGETSET_MAGIC_DEF("$_", js_regexp_legacy_get, js_regexp_legacy_set_input, 10 ),
++    JS_CGETSET_MAGIC_DEF("lastMatch", js_regexp_legacy_get, NULL, 11 ),
++    JS_CGETSET_MAGIC_DEF("$&", js_regexp_legacy_get, NULL, 11 ),
++    JS_CGETSET_MAGIC_DEF("lastParen", js_regexp_legacy_get, NULL, 12 ),
++    JS_CGETSET_MAGIC_DEF("$+", js_regexp_legacy_get, NULL, 12 ),
++    JS_CGETSET_MAGIC_DEF("leftContext", js_regexp_legacy_get, NULL, 13 ),
++    JS_CGETSET_MAGIC_DEF("$`", js_regexp_legacy_get, NULL, 13 ),
++    JS_CGETSET_MAGIC_DEF("rightContext", js_regexp_legacy_get, NULL, 14 ),
++    JS_CGETSET_MAGIC_DEF("$'", js_regexp_legacy_get, NULL, 14 ),
+ };
+ 
+ static const JSCFunctionListEntry js_regexp_proto_funcs[] = {

@@ -62,7 +62,7 @@ int jsbench_run(const char *dir, int nnames, const char *const *names)
     const char *const *list = nnames > 0 ? names : DEFAULT_SET;
     int count = 0, failed = 0;
     double logsum = 0, total_ms = 0;
-    mvmz_log("jsbench: QuickJS-ng %s, octane dir %s", JS_GetVersion(), dir);
+    mvmz_log("jsbench: QuickJS %s, octane dir %s", JS_GetVersion(), dir);
     for (int i = 0; nnames > 0 ? i < nnames : list[i] != NULL; i++) {
         const char *name = list[i];
         JSRuntime *rt = mvmz_js_new_runtime();

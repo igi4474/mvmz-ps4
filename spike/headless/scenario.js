@@ -19,6 +19,31 @@
     }
   }
 
+  // ------------------------------------------------------------ update / render split
+  // Game logic updates per frame and their cost, and the cost of rendering (scene graph to GL
+  // calls). MV: SceneManager.updateMain loops updateScene over the accumulated time, then
+  // renderScene. MZ: SceneManager.update runs updateMain (-> updateScene) determineRepeatNumber
+  // times, then Graphics._onTick calls Graphics._app.render. Wrapped once the title is up (all
+  // plugins loaded), so the wrappers sit outside every plugin alias.
+  S.updates = 0; S.updateMs = 0; S.renderMs = 0;
+  function timed(owner, key, field, count) {
+    const f = owner && owner[key];
+    if (typeof f !== 'function' || f.__split) return;
+    const w = function () {
+      const t0 = H.realNow();
+      try { return f.apply(this, arguments); }
+      finally { S[field] += H.realNow() - t0; if (count) S.updates++; }
+    };
+    w.__split = true;
+    owner[key] = w;
+  }
+  function hookSplit() {
+    if (!G.SceneManager || !SceneManager._scene) return;
+    timed(SceneManager, 'updateScene', 'updateMs', true);
+    if (Graphics._app) timed(Graphics._app, 'render', 'renderMs', false);       // MZ
+    else timed(SceneManager, 'renderScene', 'renderMs', false);                   // MV
+  }
+
   // ------------------------------------------------------------ phase bookkeeping
   let phase = 'boot', phaseStart = 0, frame = 0, snap = Object.assign({}, S);
   const summary = [];
@@ -30,6 +55,9 @@
       + (d.glMs !== undefined ? `, in GL ${(d.glMs / n).toFixed(2)} ms, GPU ${S.gpuMs < 0 ? 'n/a' : (d.gpuMs / n).toFixed(2) + ' ms'}, image decode ${(d.decodeMs / n).toFixed(2)} ms`
         + `, buffer re-allocs ${(d.reallocs / n).toFixed(1)} (${(d.reallocBytes / n / 1024).toFixed(0)} KB)` : '')
       + `; totals: xhr ${d.xhr}, images ${d.images}, scripts ${d.scripts}`);
+    if (d.updates > 0)
+      H.log(`SPLIT    ${phase.padEnd(14)} updates/frame ${(d.updates / n).toFixed(2)}, one update ${(d.updateMs / d.updates).toFixed(2)} ms,`
+        + ` render ${(d.renderMs / n).toFixed(2)} ms/frame`);
     summary.push(phase);
     if (G.__profile) { __profile.stop(phase); if (PROFILED.includes(name)) __profile.start(); }
     phase = name; phaseStart = frame; snap = Object.assign({}, S);
@@ -66,7 +94,7 @@
     if (G.__profile) __profile.frame();
     switch (step) {
       case 'boot':
-        if (active('Scene_Title')) { setPhase('title'); go('title'); }
+        if (active('Scene_Title')) { hookSplit(); setPhase('title'); go('title'); }
         else if (age() > LIMIT.boot) return fail('no title screen after ' + LIMIT.boot + ' frames (scene ' + sceneName() + ')');
         break;
       case 'title':

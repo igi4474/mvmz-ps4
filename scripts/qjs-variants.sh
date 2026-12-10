@@ -2,7 +2,8 @@
 # Builds the PC headless tools with differently optimised QuickJS builds (clang 18, the compiler the
 # PS4 build uses) and runs Octane plus the headless games with each, to pick the PS4 build flags.
 # PGO is trained on Octane + mz-visu only, so mv-yep and mz-plain show whether it carries over.
-#   scripts/qjs-variants.sh <out dir> [variant ...]     variants: o2 o3 lto pgo o3-lto-pgo
+#   scripts/qjs-variants.sh <out dir> [variant ...]     variants: o2 o3 lto pgo o3-lto-pgo bellard
+# bellard = Fabrice Bellard's QuickJS (not quickjs-ng) at -O2, sources in $MVMZ_BELLARD_SRC.
 # Needs $MVMZ_WORK (default ../mvmz-research) with bench/octane and games/{mv-yep,mz-visu,mz-plain}.
 # Results: <out dir>/<variant>/*.log and a summary on stdout.
 set -euo pipefail
@@ -39,6 +40,7 @@ for v in "${VARIANTS[@]}"; do
     lto) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_LTO=ON) ;;
     pgo) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_PGO_USE="$PROF") ;;
     o3-lto-pgo) args=(-DMVMZ_QJS_OPT=-O3 -DMVMZ_LTO=ON -DMVMZ_PGO_USE="$PROF") ;;
+    bellard) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_JS_ENGINE=bellard -DMVMZ_BELLARD_SRC="${MVMZ_BELLARD_SRC:?set MVMZ_BELLARD_SRC}") ;;
     *) echo "unknown variant $v"; exit 2 ;;
   esac
   echo "== $v"

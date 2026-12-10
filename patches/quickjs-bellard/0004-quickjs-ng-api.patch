@@ -1,0 +1,30 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -61347,3 +61347,27 @@
+     JS_FreeValue(ctx, obj);
+     return 0;
+ }
++
++/* mvmz-ps4: API that the runtime uses from quickjs-ng (same names and meanings) */
++int JS_GetTypedArrayType(JSValueConst obj)
++{
++    JSClassID cid = JS_GetClassID(obj);
++    if (cid >= JS_CLASS_UINT8C_ARRAY && cid <= JS_CLASS_FLOAT64_ARRAY)
++        return (int)(cid - JS_CLASS_UINT8C_ARRAY);
++    return -1;
++}
++
++int JS_GetLength(JSContext *ctx, JSValueConst obj, int64_t *pres)
++{
++    return js_get_length64(ctx, pres, obj);
++}
++
++JSValue JS_GetPropertyInt64_mvmz(JSContext *ctx, JSValueConst obj, int64_t idx)
++{
++    return JS_GetPropertyInt64(ctx, obj, idx);
++}
++
++const char *JS_GetVersion(void)
++{
++    return "bellard-" CONFIG_VERSION;
++}
