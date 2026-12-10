@@ -65,14 +65,20 @@ typedef struct {
     GLint loc;
 } GlLoc;
 
+#define MAX_CANVAS_BUFFERS 3
 typedef struct WglCtx {
     JSValue canvas;
     JSValue ext[8];            // getExtension results, by index into k_ext
     int lost;
     int premul, flip_y, colorspace;
     int attr_alpha, attr_depth, attr_stencil, attr_antialias, attr_premul, attr_preserve, attr_fail_caveat;
-    // default framebuffer (an FBO of the canvas size)
+    // default framebuffer (an FBO of the canvas size). Without preserveDrawingBuffer it is a ring
+    // of colour textures (one FBO each, sharing the depth/stencil renderbuffer): the frame draws
+    // into one while the screen blit of the previous frame still reads another, so drawing never
+    // waits for the flip. fbo/color_tex are the ones drawn into now; shown_i is the last finished.
     GLuint fbo, color_tex, rb_depth_stencil, rb_depth, rb_stencil;
+    GLuint ring_fbo[MAX_CANVAS_BUFFERS], ring_tex[MAX_CANVAS_BUFFERS];
+    int nring, draw_i, shown_i, drawn;
     int fb_w, fb_h;
     // shadow of the bindings scripts can read back; JS_NULL = none / default
     JSValue fb, array_buf, elem_buf, rb, program, vao;
@@ -91,6 +97,7 @@ static size_t g_scratch_cap;
 static uint64_t g_draw_serial;   // counts draw calls
 static int g_bufsub_plain;       // MVMZ_BUFSUB=plain: bufferSubData always as is (for comparison)
 static int g_gl_debug;           // MVMZ_GL_DEBUG=1: log GL errors after uniform calls and draws
+static int g_canvas_buffers = MAX_CANVAS_BUFFERS;   // MVMZ_CANVAS_BUFFERS=n (1 = a single buffer)
 static int g_gl_errors_logged;
 
 static void gl_check(const char *what)
@@ -147,10 +154,12 @@ static void plain_finalizer(JSRuntime *rt, JSValue val)
 
 static void ctx_free_gl(WglCtx *c)
 {
-    if (c->fbo)
-        glDeleteFramebuffers(1, &c->fbo);
-    if (c->color_tex)
-        glDeleteTextures(1, &c->color_tex);
+    for (int i = 0; i < c->nring; i++) {
+        glDeleteFramebuffers(1, &c->ring_fbo[i]);
+        glDeleteTextures(1, &c->ring_tex[i]);
+        c->ring_fbo[i] = c->ring_tex[i] = 0;
+    }
+    c->nring = c->draw_i = c->shown_i = c->drawn = 0;
     GLuint rbs[3] = {c->rb_depth_stencil, c->rb_depth, c->rb_stencil};
     for (int i = 0; i < 3; i++)
         if (rbs[i])
@@ -322,41 +331,54 @@ static void ensure_default_fb(JSContext *ctx, WglCtx *c)
     ctx_free_gl(c);
     c->fb_w = w;
     c->fb_h = h;
-    glGenTextures(1, &c->color_tex);
-    glBindTexture(GL_TEXTURE_2D, c->color_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glGenFramebuffers(1, &c->fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->color_tex, 0);
     // PIXI masks need a stencil buffer (it asks for stencil:true); depth is part of the default
     // context attributes.
     if (g_has_packed_ds) {
         glGenRenderbuffers(1, &c->rb_depth_stencil);
         glBindRenderbuffer(GL_RENDERBUFFER, c->rb_depth_stencil);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, w, h);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, c->rb_depth_stencil);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->rb_depth_stencil);
     } else {
         glGenRenderbuffers(1, &c->rb_stencil);
         glBindRenderbuffer(GL_RENDERBUFFER, c->rb_stencil);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, w, h);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->rb_stencil);
     }
-    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    c->nring = c->attr_preserve ? 1 : g_canvas_buffers;
+    GLenum st = GL_FRAMEBUFFER_COMPLETE;
+    for (int i = 0; i < c->nring; i++) {
+        glGenTextures(1, &c->ring_tex[i]);
+        glBindTexture(GL_TEXTURE_2D, c->ring_tex[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glGenFramebuffers(1, &c->ring_fbo[i]);
+        glBindFramebuffer(GL_FRAMEBUFFER, c->ring_fbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->ring_tex[i], 0);
+        if (g_has_packed_ds) {
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, c->rb_depth_stencil);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->rb_depth_stencil);
+        } else {
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->rb_stencil);
+        }
+        GLenum sti = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (sti != GL_FRAMEBUFFER_COMPLETE)
+            st = sti;
+        // the color buffer starts transparent black, as a new WebGL canvas does
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, 0);
+        glClearStencil(0);
+        glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | (g_has_packed_ds ? GL_DEPTH_BUFFER_BIT : 0));
+    }
+    c->draw_i = c->shown_i = 0;
+    c->drawn = 0;
+    c->fbo = c->ring_fbo[0];
+    c->color_tex = c->ring_tex[0];
     if (st != GL_FRAMEBUFFER_COMPLETE)
         mvmz_log("webgl: default framebuffer %dx%d incomplete (0x%x)", w, h, st);
     else
-        mvmz_log("webgl: default framebuffer %dx%d (%s)", w, h,
-                 g_has_packed_ds ? "depth24+stencil8" : "stencil8, no depth");
-    // the color buffer starts transparent black, as a new WebGL canvas does
-    glDisable(GL_SCISSOR_TEST);
-    glClearColor(0, 0, 0, 0);
-    glClearStencil(0);
-    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | (g_has_packed_ds ? GL_DEPTH_BUFFER_BIT : 0));
+        mvmz_log("webgl: default framebuffer %dx%d (%s, %d colour buffer%s)", w, h,
+                 g_has_packed_ds ? "depth24+stencil8" : "stencil8, no depth", c->nring, c->nring > 1 ? "s" : "");
     // put back what the script had (clear color/scissor are restored by the caller's next calls
     // in practice: PIXI sets both before every clear; keep it exact anyway)
     glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
@@ -465,16 +487,20 @@ static inline void note_draw(WglCtx *c)
 {
     mvmz_webgl_stats.draws++;
     g_draw_serial++;
-    if (JS_IsNull(c->fb))
+    if (JS_IsNull(c->fb)) {
         g_main = c;
+        c->drawn = 1;
+    }
 }
 
 FN(clear)
 {
     CTX;
     TIMED(glClear(U(ctx, argv[0])));
-    if (JS_IsNull(c->fb))
+    if (JS_IsNull(c->fb)) {
         g_main = c;
+        c->drawn = 1;
+    }
     return JS_UNDEFINED;
 }
 
@@ -2315,6 +2341,9 @@ int mvmz_webgl_init(JSContext *ctx)
     g_has_minmax = mvmz_gl_has_extension("GL_EXT_blend_minmax");
     g_bufsub_plain = getenv("MVMZ_BUFSUB") && !strcmp(getenv("MVMZ_BUFSUB"), "plain");
     g_gl_debug = getenv("MVMZ_GL_DEBUG") && atoi(getenv("MVMZ_GL_DEBUG")) > 0;
+    g_canvas_buffers = getenv("MVMZ_CANVAS_BUFFERS") ? atoi(getenv("MVMZ_CANVAS_BUFFERS")) : MAX_CANVAS_BUFFERS;
+    if (g_canvas_buffers < 1 || g_canvas_buffers > MAX_CANVAS_BUFFERS)
+        g_canvas_buffers = MAX_CANVAS_BUFFERS;
     g_gl_errors_logged = 0;
     g_has_vao = 0;
     if (mvmz_gl_has_extension("GL_OES_vertex_array_object") && !getenv("MVMZ_NO_VAO")) {
@@ -2425,6 +2454,20 @@ void mvmz_webgl_present(int sw, int sh)
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
 
+    // the frame that drew since the last present is the one to show; the next draws go to the
+    // next buffer of the ring. A frame that drew nothing (MV skips rendering on slow frames)
+    // shows the last one again.
+    if (c->drawn) {
+        c->shown_i = c->draw_i;
+        c->drawn = 0;
+        if (c->nring > 1) {
+            c->draw_i = (c->draw_i + 1) % c->nring;
+            c->fbo = c->ring_fbo[c->draw_i];
+            c->color_tex = c->ring_tex[c->draw_i];
+            if ((GLuint)fb == c->ring_fbo[c->shown_i])
+                fb = (GLint)c->fbo;   // the script had the default framebuffer bound
+        }
+    }
     if (blit_init()) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, sw, sh);
@@ -2441,7 +2484,7 @@ void mvmz_webgl_present(int sw, int sh)
         double w = c->fb_w * s / sw * 2, h = c->fb_h * s / sh * 2;
         glUseProgram(g_blit_prog);
         glUniform4f(g_blit_rect, (GLfloat)(-w / 2), (GLfloat)(-h / 2), (GLfloat)w, (GLfloat)h);
-        glBindTexture(GL_TEXTURE_2D, c->color_tex);
+        glBindTexture(GL_TEXTURE_2D, c->ring_tex[c->shown_i]);
         glBindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
@@ -2495,7 +2538,7 @@ uint8_t *mvmz_webgl_read_frame(int *w, int *h)
     GLint fb, pack;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
     glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
-    glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, c->ring_fbo[c->drawn ? c->draw_i : c->shown_i]);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, c->fb_w, c->fb_h, GL_RGBA, GL_UNSIGNED_BYTE, px);
     glPixelStorei(GL_PACK_ALIGNMENT, pack);

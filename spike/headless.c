@@ -43,6 +43,12 @@ static double g_total_script_ms;
 static int (*g_program_check)(const char *vs, const char *fs);
 static const HeadlessRenderer *g_renderer;
 static int g_shot_seq;
+static char g_shot_tag[32];
+
+void headless_set_shot_tag(const char *tag)
+{
+    snprintf(g_shot_tag, sizeof g_shot_tag, "%s", tag ? tag : "");
+}
 
 void headless_set_program_check(int (*fn)(const char *vs, const char *fs))
 {
@@ -275,7 +281,8 @@ static void take_shot(const char *tag)
         base = name;
     }
     char path[1400];
-    snprintf(path, sizeof path, "%s/%s-%02d-%s.png", g_renderer->shot_dir, base, ++g_shot_seq, tag);
+    snprintf(path, sizeof path, "%s/%s%s%s-%02d-%s.png", g_renderer->shot_dir, base, g_shot_tag[0] ? "-" : "",
+             g_shot_tag, ++g_shot_seq, tag);
     g_renderer->shot(path);
 }
 

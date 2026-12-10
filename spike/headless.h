@@ -15,3 +15,5 @@ typedef struct {
     const char *shot_dir;                        // NULL: no screenshots
 } HeadlessRenderer;
 void headless_set_renderer(const HeadlessRenderer *r);   // NULL = null WebGL again
+// Added to screenshot names (<game>-<tag>-NN-<phase>.png) so extra passes keep their own; NULL = none.
+void headless_set_shot_tag(const char *tag);

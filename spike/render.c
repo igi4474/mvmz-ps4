@@ -61,12 +61,15 @@ static void timer_init(void)
 }
 
 // Ends the running query (the frame just submitted), collects finished ones, starts the next.
-static void timer_frame(void)
+// The query covers one frame's GPU work, the game's draws and the blit, but not the swap (which
+// waits for the flip): it ends after the blit and the next one begins after the swap.
+static void timer_end(void)
 {
     if (!g_q_have)
         return;
     if (g_q_active) {
         q_end(Q_TIME_ELAPSED);
+        g_q_active = 0;
         g_q_pending[g_q_next] = 1;
         g_q_next = (g_q_next + 1) % NQ;
     }
@@ -85,6 +88,12 @@ static void timer_frame(void)
         if (!disjoint)
             g_gpu_ms += ns / 1e6;
     }
+}
+
+static void timer_begin(void)
+{
+    if (!g_q_have)
+        return;
     if (g_q_pending[g_q_next]) {   // all queries in flight: skip this frame rather than wait
         g_q_active = 0;
         return;
@@ -166,8 +175,9 @@ static double r_present(void)
     int sw, sh;
     mvmz_gl_screen_size(&sw, &sh);
     mvmz_webgl_present(sw, sh);
-    timer_frame();
+    timer_end();
     mvmz_gl_present();
+    timer_begin();
     return mvmz_mono_ms() - t0;
 }
 

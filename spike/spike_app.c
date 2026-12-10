@@ -41,6 +41,43 @@ static void show(float r, float g, float b)
     mvmz_gl_present();
 }
 
+static int game_has(const char *game, const char *rel)
+{
+    char p[1200];
+    snprintf(p, sizeof p, "%s/%s", game, rel);
+    FILE *f = fopen(p, "rb");
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+
+// Extra rendered passes after the measured ones (their timings are not comparable): the first MV
+// game with bufferSubData passed through as is (does the re-allocation fix MV's PS4 rendering?),
+// and the first MZ game's boot and title with a GL error check after every call. They do not
+// count as failures; they are read from the log and the screenshots (tagged in their names).
+static void diagnostic_passes(int ngames, char **games, const char *harness)
+{
+    for (int i = 0; i < ngames; i++)
+        if (game_has(games[i], "js/rpg_core.js")) {
+            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_BUFSUB=plain ===", games[i]);
+            setenv("MVMZ_BUFSUB", "plain", 1);
+            headless_set_shot_tag("bufsub-plain");
+            mvmz_log("spike: diagnostic bufsub-plain %s -> %d", games[i], headless_run(games[i], harness, 0));
+            unsetenv("MVMZ_BUFSUB");
+            break;
+        }
+    for (int i = 0; i < ngames; i++)
+        if (game_has(games[i], "js/rmmz_core.js")) {
+            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_GL_DEBUG=1, 900 frames ===", games[i]);
+            setenv("MVMZ_GL_DEBUG", "1", 1);
+            headless_set_shot_tag("gldebug");
+            mvmz_log("spike: diagnostic gldebug %s -> %d", games[i], headless_run(games[i], harness, 900));
+            unsetenv("MVMZ_GL_DEBUG");
+            break;
+        }
+    headless_set_shot_tag(NULL);
+}
+
 // have_gl: a context was created on this thread or handed to it
 static int run_all(const char *octane, const char *harness, int ngames, char **games, int have_gl, const char *shots)
 {
@@ -81,6 +118,7 @@ static int run_all(const char *octane, const char *harness, int ngames, char **g
             if (rc != 0)
                 failures++;
         }
+        diagnostic_passes(ngames, games, harness);
         headless_set_renderer(NULL);
     }
     mvmz_log("spike: done in %.1f s, %d failure(s)", (mvmz_mono_ms() - t0) / 1000.0, failures);
