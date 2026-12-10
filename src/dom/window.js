@@ -97,8 +97,10 @@
   // here; plugins keep settings here.
   class Storage {
     constructor(persist) {
-      Object.defineProperty(this, '_m', { value: new Map() });
-      Object.defineProperty(this, '_persist', { value: persist });
+      // configurable: the Proxy below may leave them out of ownKeys
+      Object.defineProperty(this, '_m', { value: new Map(), configurable: true });
+      Object.defineProperty(this, '_persist', { value: persist, configurable: true });
+      Object.defineProperty(this, '_timer', { value: 0, writable: true, configurable: true });
     }
     get length() { return this._m.size; }
     key(i) { return [...this._m.keys()][i] ?? null; }

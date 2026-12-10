@@ -45,24 +45,27 @@
   G.HTMLScriptElement = HTMLScriptElement;
   I.TAGS.script = HTMLScriptElement;
 
-  // Runs one script in the global scope with document.currentScript set. Returns true on success.
+  // Runs one script in the global scope with document.currentScript set. Returns false only if
+  // the script could not be fetched: one that throws has loaded (its error is reported).
   function execute(el, url, inline) {
     const prev = doc.currentScript;
     doc.currentScript = el;
     try {
-      if (inline !== undefined) return H.evalSource(inline, 'index.html (inline script)');
+      if (inline !== undefined) { H.evalSource(inline, 'index.html (inline script)'); return true; }
       const name = url.split(/[?#]/)[0].split('/').pop().toLowerCase();
       if (SUBSTITUTES[name]) { SUBSTITUTES[name](); return true; }
       const f = I.fileOf(url);
       if (!f || f.rel === null) {
         if (url.startsWith('blob:') || url.startsWith('data:')) {
           const bytes = I.readBytes(url);
-          return bytes ? H.evalSource(I.utf8(bytes), url) : false;
+          if (!bytes) return false;
+          H.evalSource(I.utf8(bytes), url);
+          return true;
         }
         I.log('script outside the game folder not loaded: ' + url);
         return false;
       }
-      return H.evalScript(f.rel);
+      return H.evalScript(f.rel) !== 1;
     } finally {
       doc.currentScript = prev;
     }

@@ -151,7 +151,8 @@ static int run_source(JSContext *ctx, const char *src, size_t len, const char *n
     return r;
 }
 
-// evalScript(relPath) -> true, or false if missing or it threw (the error is reported)
+// evalScript(relPath) -> 0 ran, 1 missing, 2 threw (the error is reported). A script that
+// throws still counts as loaded for its element's load event, as in a browser.
 static JSValue h_eval_script(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     const char *rel = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
@@ -164,12 +165,12 @@ static JSValue h_eval_script(JSContext *ctx, JSValueConst this_val, int argc, JS
     if (!src) {
         mvmz_log("script not found: %s", rel);
         JS_FreeCString(ctx, rel);
-        return JS_FALSE;
+        return JS_NewInt32(ctx, 1);
     }
     int r = run_source(ctx, (const char *)src, len, rel, 1);
     free(src);
     JS_FreeCString(ctx, rel);
-    return JS_NewBool(ctx, r == 0);
+    return JS_NewInt32(ctx, r == 0 ? 0 : 2);
 }
 
 // evalSource(source, name) -> true | false (inline <script> elements)
@@ -376,6 +377,8 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         return 1;
     }
     mvmz_files_init(g_index_dir);
+    if (strcmp(g_index_dir, cfg->game_dir))   // www/ deployment: package.json sits one folder up
+        mvmz_files_add_root(cfg->game_dir);
 
     JSRuntime *rt = mvmz_js_new_runtime();
     g_origin = mvmz_mono_ms();
@@ -406,11 +409,13 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         }
     }
     mvmz_log("runtime: prelude ready in %.1f ms", mvmz_mono_ms() - tp);
-    if (cfg->test_script && mvmz_js_eval_file(ctx, cfg->test_script) != 0) {
-        mvmz_log("runtime: test script %s failed", cfg->test_script);
-        JS_FreeValue(ctx, global);
-        g_exit_code = 1;
-        goto out;
+    for (int i = 0; i < 8 && cfg->test_scripts[i]; i++) {
+        if (mvmz_js_eval_file(ctx, cfg->test_scripts[i]) != 0) {
+            mvmz_log("runtime: test script %s failed", cfg->test_scripts[i]);
+            JS_FreeValue(ctx, global);
+            g_exit_code = 1;
+            goto out;
+        }
     }
     JSValue boot = JS_GetPropertyStr(ctx, global, "__mvmzBoot");
     JS_FreeValue(ctx, global);

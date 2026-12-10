@@ -151,6 +151,59 @@
     Object.defineProperty(G, k, { value: EventTarget.prototype[k], writable: true, configurable: true });
   }
 
+  // ---------------------------------------------------------------- console
+  // Chrome-style formatting (%s %d %i %f %o %O %c; %c styles are dropped) and readable objects,
+  // printed on one log line per call.
+  const show = (v, depth) => {
+    if (typeof v === 'string') return depth ? JSON.stringify(v) : v;
+    if (typeof v === 'function') return 'ƒ ' + (v.name || 'anonymous') + '()';
+    if (typeof v === 'symbol' || typeof v === 'bigint') return String(v);
+    if (v === null || typeof v !== 'object') return String(v);
+    if (v instanceof Error) return v.stack && String(v.stack).indexOf(String(v.message)) >= 0 ? String(v.stack) : v.name + ': ' + v.message + (v.stack ? '\n' + v.stack : '');
+    if (depth > 1) return Array.isArray(v) ? '[…]' : '{…}';
+    try {
+      if (Array.isArray(v)) return '[' + v.slice(0, 20).map((x) => show(x, depth + 1)).join(', ') + (v.length > 20 ? ', …' : '') + ']';
+      if (ArrayBuffer.isView(v)) return v.constructor.name + '(' + v.length + ')';
+      const name = v.constructor && v.constructor !== Object ? v.constructor.name + ' ' : '';
+      const keys = Object.keys(v);
+      return name + '{' + keys.slice(0, 12).map((k) => k + ': ' + show(v[k], depth + 1)).join(', ') + (keys.length > 12 ? ', …' : '') + '}';
+    } catch (_) { return String(v); }
+  };
+  const format = (args) => {
+    let i = 0, head = '';
+    if (typeof args[0] === 'string' && args[0].indexOf('%') >= 0) {
+      i = 1;
+      head = args[0].replace(/%[sdifoOc%]/g, (m) => {
+        if (m === '%%') return '%';
+        if (i >= args.length) return m;
+        const v = args[i++];
+        if (m === '%c') return '';
+        if (m === '%d' || m === '%i') return String(parseInt(v, 10));
+        if (m === '%f') return String(parseFloat(v));
+        if (m === '%s') return typeof v === 'string' ? v : show(v, 1);
+        return show(v, 1);
+      });
+    }
+    const rest = args.slice(i).map((v) => show(v, 0));
+    return (i ? [head.trim(), ...rest] : rest).join(' ');
+  };
+  const C = G.console, nativeLog = C.log, nativeWarn = C.warn, nativeError = C.error;
+  const counts = new Map(), timers = new Map();
+  Object.assign(C, {
+    log: (...a) => nativeLog(format(a)), info: (...a) => nativeLog(format(a)), debug: (...a) => nativeLog(format(a)),
+    warn: (...a) => nativeWarn(format(a)), error: (...a) => nativeError(format(a)),
+    trace: (...a) => nativeLog(format(a) + '\n' + new Error().stack.split('\n').slice(1).join('\n')),
+    assert: (c, ...a) => { if (!c) nativeError('Assertion failed' + (a.length ? ': ' + format(a) : '')); },
+    dir: (v) => nativeLog(show(v, 0)), dirxml: (v) => nativeLog(show(v, 0)), table: (v) => nativeLog(show(v, 0)),
+    group: (...a) => { if (a.length) nativeLog(format(a)); }, groupCollapsed: (...a) => { if (a.length) nativeLog(format(a)); }, groupEnd() {},
+    count: (l = 'default') => { const n = (counts.get(l) || 0) + 1; counts.set(l, n); nativeLog(l + ': ' + n); },
+    countReset: (l = 'default') => counts.delete(l),
+    time: (l = 'default') => timers.set(l, H.now()),
+    timeLog: (l = 'default', ...a) => nativeLog(l + ': ' + (H.now() - (timers.get(l) || H.now())).toFixed(3) + ' ms' + (a.length ? ' ' + format(a) : '')),
+    timeEnd: (l = 'default') => { nativeLog(l + ': ' + (H.now() - (timers.get(l) || H.now())).toFixed(3) + ' ms'); timers.delete(l); },
+    clear() {}, profile() {}, profileEnd() {}, timeStamp() {},
+  });
+
   // ---------------------------------------------------------------- errors
   // Uncaught exceptions (from tasks, timers, frames, scripts): window 'error' event as in Chrome,
   // then the log (with the stack, which Chrome's console shows too).

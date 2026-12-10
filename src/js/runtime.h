@@ -16,7 +16,7 @@ typedef struct {
     const char *game_dir;       // folder holding index.html (the www/ folder for MV deployments)
     const char *storage_file;   // localStorage persisted here (NULL = not kept between runs)
     const char *shot_dir;       // screenshots from the test API (NULL = refused)
-    const char *test_script;    // PC tests: a script run after the prelude (__mvmzTest API)
+    const char *test_scripts[8];   // PC tests: scripts run after the prelude, in order (__mvmzTest API)
     int virtual_clock;          // 1: the clock advances exactly 1/60 s per frame (tests)
     int max_frames;             // 0 = no limit
     int strres;                 // obfuscator.io string resolver (default on)

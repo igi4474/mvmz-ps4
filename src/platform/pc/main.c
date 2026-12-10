@@ -2,7 +2,7 @@
 //   mvmz [options] <game folder>
 //     --frames N         stop after N frames (exit code 2)
 //     --virtual-clock    the clock advances exactly 1/60 s per frame, no pacing (tests)
-//     --test FILE.js     a test script run before index.html (window.__mvmzTest)
+//     --test FILE.js     a test script run before index.html (window.__mvmzTest); repeatable
 //     --shots DIR        where __mvmzTest.shot(name) writes PNGs
 //     --storage FILE     localStorage file (default: none, nothing kept)
 //     --no-strres        do not resolve obfuscated plugin strings
@@ -36,6 +36,7 @@ static int usage(const char *argv0)
 int main(int argc, char **argv)
 {
     MvmzRuntimeConfig cfg = {0};
+    int ntest = 0;
     cfg.strres = 1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -43,8 +44,8 @@ int main(int argc, char **argv)
             cfg.max_frames = atoi(argv[++i]);
         else if (!strcmp(a, "--virtual-clock"))
             cfg.virtual_clock = 1;
-        else if (!strcmp(a, "--test") && i + 1 < argc)
-            cfg.test_script = argv[++i];
+        else if (!strcmp(a, "--test") && i + 1 < argc && ntest < 8)
+            cfg.test_scripts[ntest++] = argv[++i];
         else if (!strcmp(a, "--shots") && i + 1 < argc)
             cfg.shot_dir = argv[++i];
         else if (!strcmp(a, "--storage") && i + 1 < argc)

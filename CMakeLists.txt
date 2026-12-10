@@ -208,6 +208,17 @@ if(NOT PS4)
     add_test(NAME js_${n} COMMAND jsrun ${t})
     set_tests_properties(js_${n} PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL")
   endforeach()
+  # API tests: each tests/api/*.js (but lib.js) runs in the runtime against a copy of the fixture
+  # game (the fs tests write into it)
+  file(GLOB API_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/api/*.js)
+  list(FILTER API_TESTS EXCLUDE REGEX "/lib\\.js$")
+  foreach(t IN LISTS API_TESTS)
+    get_filename_component(n ${t} NAME_WE)
+    add_test(NAME api_${n}
+      COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+              sh -c "rm -rf api-${n} && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture api-${n} && $<TARGET_FILE:mvmz> --virtual-clock --frames 20000 --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${t} api-${n}")
+    set_tests_properties(api_${n} PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
+  endforeach()
   add_executable(strres_test tests/c/strres_test.c)
   target_link_libraries(strres_test PRIVATE mvmz_host quickjs m)
   add_test(NAME c_strres COMMAND strres_test)
