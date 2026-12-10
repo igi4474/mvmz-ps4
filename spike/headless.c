@@ -17,6 +17,7 @@
 
 #include "host/clock.h"
 #include "sampler.h"
+#include "js/strres.h"
 #include "host/fileio.h"
 #include "host/jshost.h"
 #include "host/log.h"
@@ -237,6 +238,23 @@ static JSValue h_eval_file(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     if (!src) {
         JS_FreeCString(ctx, rel);
         return JS_FALSE;
+    }
+    // obfuscator.io string arrays resolved in memory (default on; MVMZ_STRRES=0 = off, standing in
+    // for the per-game menu toggle until the menu exists)
+    const char *sr_env = getenv("MVMZ_STRRES");
+    if (!harness && !(sr_env && !strcmp(sr_env, "0"))) {
+        MvmzStrresInfo si;
+        size_t rlen = 0;
+        char *res = mvmz_strres_resolve((const char *)src, len, &rlen, &si);
+        if (res) {
+            mvmz_log("strres: %s: %d calls resolved (decoder %s, %d names) in %.1f ms", rel, si.resolved, si.decoder,
+                     si.aliases, si.ms);
+            free(src);
+            src = (uint8_t *)res;
+            len = rlen;
+        } else if (si.found) {
+            mvmz_log("strres: %s: kept as is: %s (%.1f ms)", rel, si.why, si.ms);
+        }
     }
     double t0 = mvmz_mono_ms();
     JSValue fn = JS_Eval(ctx, (const char *)src, len, rel, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);

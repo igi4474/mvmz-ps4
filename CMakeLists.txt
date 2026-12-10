@@ -116,7 +116,8 @@ add_library(mvmz_host STATIC
   src/host/clock.c
   src/host/log.c
   src/host/fileio.c
-  src/host/jshost.c)
+  src/host/jshost.c
+  src/js/strres.c)
 target_include_directories(mvmz_host PUBLIC src)
 target_link_libraries(mvmz_host PUBLIC quickjs)
 target_compile_options(mvmz_host PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -180,4 +181,8 @@ if(NOT PS4)
     add_test(NAME js_${n} COMMAND jsrun ${t})
     set_tests_properties(js_${n} PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL")
   endforeach()
+  add_executable(strres_test tests/c/strres_test.c)
+  target_link_libraries(strres_test PRIVATE mvmz_host quickjs m)
+  add_test(NAME c_strres COMMAND strres_test)
+  set_tests_properties(c_strres PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL")
 endif()
