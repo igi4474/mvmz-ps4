@@ -9,14 +9,31 @@
   allowed with the origin noted in the commit; `THIRD_PARTY_NOTICES.md` kept current; `Date.now()`
   = monotonic clock anchored to the real time once at startup; all builds use
   `-ffile-prefix-map=$HOME=/build`; the MV <= 1.5 (PIXI 2.x) gap is skipped for now.
-- **Phase 1 state (2026-12-09):** PC side done. `spike_app` runs everything in one go: GL probe
-  (info, upload/draw benchmarks), Octane, then each game headless with every shader program the
-  game links compiled by the real GL. The PS4 package (`scripts/build-deps-ps4.sh`, then
-  `scripts/build-ps4.sh`, then `scripts/make-pkg.sh spike <dir>`, title ID MVMZ00090) is built and
-  waits for the first PS4 run. Games go to `/data/mvmz-ps4/games/<codename>`
-  (`tools/ps4-ftp-upload.py`). The Piglet/Shacc modules come from `/data/mvmz-ps4/modules`, else
-  `/data/mkxp-z/modules`. Log: klog + `/data/mvmz-ps4/spike-log.txt`.
-  Still to do in Phase 1: WebGL binding + a real PIXI scene on Piglet (frame time), then the gate.
+- **Phase 1 state (2026-12-10):** PC side done, including the WebGL binding. `spike_app` runs
+  everything in one go: GL probe (info, upload/draw benchmarks), Octane, each game headless with
+  null WebGL (every shader program also compiled by the real GL), then **each game again rendered
+  through the native WebGL binding** (`src/webgl`, frames on screen, per-phase `GPU` line = present
+  + glFinish, `in GL` ms per frame in the COUNTERS line, screenshot per phase into
+  `/data/mvmz-ps4/shots`). PS4 package rebuilt 2026-12-10 (`scripts/build-deps-ps4.sh`,
+  `scripts/build-ps4.sh`, `scripts/make-pkg.sh spike <dir>`, title ID MVMZ00090, copied to the
+  Desktop `ps4-builds`); **first PS4 run still pending**. Upload only `mv-yep` and `mz-visu` to
+  `/data/mvmz-ps4/games/<codename>` (`tools/ps4-ftp-upload.py`): the two Escaped Chasm games need
+  NW.js `require('fs')` (Bitmap Fonts plugin), which the spike harness lacks, so they fail at boot.
+  The Piglet/Shacc modules come from `/data/mvmz-ps4/modules`, else `/data/mkxp-z/modules`. Log:
+  klog + `/data/mvmz-ps4/spike-log.txt`. After the PS4 run: write the Phase 1 gate report (≥30 fps
+  realistic? DESIGN §7.1 options otherwise) and stop for the user's go.
+- **WebGL binding (2026-12-10):** all WebGL 1 methods except `compressedTexSubImage2D`; default
+  framebuffer = FBO of the canvas size (packed depth/stencil if the GL has it, else stencil only),
+  presented scaled to the screen with the GL state restored. Extensions advertised only when the
+  GL has them (`MVMZ_NO_VAO=1` hides VAOs). Element sources read through `__rgba/__w/__h/__premul`
+  (see the top of `src/webgl/webgl.c`). PC check: `build-pc/spike/headless_gl <game> spike/headless
+  <shot dir>`: MV title/map/battlers and MZ title/battlers render correctly; canvas-backed bitmaps
+  (windows, text, menu background, empty battlebacks) are blank until Canvas 2D (Phase 3).
+  **Mesa llvmpipe quirk:** MZ's tilemap samples its mipmapped atlas inside an if/else chain and gets
+  a too-high LOD there, so ground tiles (atlas 0) come out black on PC; a -1 LOD bias fixes it, so it
+  is the driver (derivatives in non-uniform control flow), not the binding. Check on PS4 screenshots.
+  On PC most of the rendered frame time is llvmpipe itself (MZ map: 10.5 of 20 ms inside GL calls;
+  binding overhead ~1 ms), so PC rendered numbers say nothing about the PS4.
 - **PC baseline (WSL2, QuickJS-ng 0.18.0 -O2):** Octane geometric mean ~2100 (9 benchmarks).
   Headless, JS ms per frame (mean / p99):
 
@@ -46,6 +63,11 @@
 Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026-12-09).
 
 ## Log
+
+- 2026-12-10 (Phase 1): native WebGL 1 binding (`src/webgl`), stb_image/stb_image_write added
+  (`third_party/stb`), headless render mode + `headless_gl` tool, spike_app rendered pass, PS4
+  package rebuilt. Findings: MV/MZ run their full scenario on the binding; llvmpipe mip-LOD quirk
+  in MZ's tilemap (PC only); Escaped Chasm games cannot run in the spike harness (no `require`).
 
 - 2026-12-09 (Phase 1): CMake build (PC + PS4), QuickJS-ng submodule + patches (Date.now hook,
   legacy RegExp statics), host layer, Octane runner, headless MV/MZ harness, profiler, GL context

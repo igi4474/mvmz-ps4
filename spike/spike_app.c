@@ -3,14 +3,17 @@
 //   2. Octane under QuickJS
 //   3. each game headless (boot/title/map/menu/battle), with every shader program the game links
 //      compiled by the real GL
+//   4. each game again, rendered through the WebGL binding (frames on screen, GPU time per frame,
+//      a screenshot per phase)
 // PS4: paths are fixed (/app0/spike/..., /data/mvmz-ps4/games/<name>), the log also goes to
 // /data/mvmz-ps4/spike-log.txt, and the screen shows the result colour at the end
 // (green = all passed, red = something failed) until a button is pressed.
-// PC:  spike_app <octane dir> <harness dir> <game dir>...
+// PC:  spike_app <octane dir> <harness dir> <game dir>...   (screenshots: $MVMZ_SHOTS if set)
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "gl/gl.h"
 #include "gl/glctx.h"
@@ -19,6 +22,7 @@
 #include "spike/glprobe.h"
 #include "spike/headless.h"
 #include "spike/jsbench.h"
+#include "spike/render.h"
 
 #ifdef MVMZ_PS4
 #include <SDL.h>
@@ -35,7 +39,7 @@ static void show(float r, float g, float b)
 }
 
 // have_gl: a context was created on this thread or handed to it
-static int run_all(const char *octane, const char *harness, int ngames, char **games, int have_gl)
+static int run_all(const char *octane, const char *harness, int ngames, char **games, int have_gl, const char *shots)
 {
     int failures = 0;
     double t0 = mvmz_mono_ms();
@@ -64,6 +68,17 @@ static int run_all(const char *octane, const char *harness, int ngames, char **g
     if (have_gl)
         mvmz_log("spike: shader programs compiled by the GL: %d ok, %d failed", glprobe_programs_ok, glprobe_programs_failed);
     failures += glprobe_programs_failed;
+    if (have_gl) {
+        headless_set_renderer(render_renderer(shots));
+        for (int i = 0; i < ngames; i++) {
+            mvmz_log("spike: === rendered %s ===", games[i]);
+            int rc = headless_run(games[i], harness, 0);
+            mvmz_log("spike: rendered %s -> %d", games[i], rc);
+            if (rc != 0)
+                failures++;
+        }
+        headless_set_renderer(NULL);
+    }
     mvmz_log("spike: done in %.1f s, %d failure(s)", (mvmz_mono_ms() - t0) / 1000.0, failures);
     if (have_gl)
         show(failures ? 0.6f : 0.1f, failures ? 0.1f : 0.6f, 0.1f);
@@ -79,7 +94,8 @@ static struct {
 static int worker(void *arg)
 {
     int have_gl = g_job.have_gl && mvmz_gl_make_current() == 0;
-    int rc = run_all("/app0/spike/octane", "/app0/spike/headless", g_job.n, g_job.games, have_gl);
+    mkdir(MVMZ_PS4_DATA "/shots", 0777);
+    int rc = run_all("/app0/spike/octane", "/app0/spike/headless", g_job.n, g_job.games, have_gl, MVMZ_PS4_DATA "/shots");
     if (have_gl)
         mvmz_gl_release_current();
     return rc;
@@ -161,7 +177,7 @@ int main(int argc, char **argv)
     }
     MvmzGlConfig cfg = {1920, 1080, 0};
     int have_gl = mvmz_gl_create(&cfg) == 0;
-    int rc = run_all(argv[1], argv[2], argc - 3, argv + 3, have_gl);
+    int rc = run_all(argv[1], argv[2], argc - 3, argv + 3, have_gl, getenv("MVMZ_SHOTS"));
     mvmz_gl_destroy();
     return rc;
 }
