@@ -9,15 +9,18 @@
   allowed with the origin noted in the commit; `THIRD_PARTY_NOTICES.md` kept current; `Date.now()`
   = monotonic clock anchored to the real time once at startup; all builds use
   `-ffile-prefix-map=$HOME=/build`; the MV <= 1.5 (PIXI 2.x) gap is skipped for now.
-- **Phase 1 state (2026-12-10, end of session):** PS4 run 1 done (two launches), fixes built.
-  **Next: PS4 run 2** with the package built at 15:34 (in `ps4-builds` on the Desktop, title ID
-  MVMZ00090, same version: the user deletes the installed app first). Games already on the PS4:
-  `/data/mvmz-ps4/games/mv-yep` and `mz-visu` (do not upload the Escaped Chasm games: no `require`
-  in the spike harness). Start one klog capture (`nc YOUR_PS4_IP 3232 >> ~/ps4/out/klog/<name>.log`,
-  never probe the port first; if it stays at 0 bytes ask for a PS4 reboot), then the user launches.
-  The app also writes `/data/mvmz-ps4/spike-log.txt` (klog dropped lines in run 1: download it
-  read-only over FTP when the user agrees; run 1 copy: `~/ps4/out/mvmz-ps4-logs/`). After run 2:
-  write the Phase 1 gate report (≥30 fps realistic? DESIGN §7.1 options) and STOP for the go.
+- **Phase 1 state (2026-12-10): PS4 run 2 done, gate report written: `docs/PHASE1-GATE.md`.
+  STOPPED at the Phase 1 gate: wait for the user's go.** Short version: MV fits ≥30 fps (JS 7.8 ms
+  on maps); MZ + VisuStella map 94 ms of JS (~10 fps), spread over the whole engine. Recommended:
+  Phase 2 with MV first, plus three cheap MZ measurements (plain MZ, engine build tuning, JIT
+  feasibility on PS4) before the MZ decision. Run 2 logs: klog
+  `~/ps4/out/klog/mvmz-spike-run2-20261210.log`, file log + 16 screenshots in
+  `~/ps4/out/mvmz-ps4-logs/run2/` (the PS4 `spike-log.txt` appends every run: run 2 = line 801 on).
+  Run 2 found (fixes for Phase 2, details in the gate report): glFinish before the swap waits a
+  whole flip (33.3 ms frames); `bufferSubData` into an in-use buffer stalls (use orphan/ring);
+  MV/PIXI 4 on Shacc: `syncUniforms` crash (a filter uniform missing from the active uniforms),
+  black title after frame 1, garbled character sprites; QuickJS `error.stack` lacks the message.
+  PS4 still has the run 2 package installed and both games in `/data/mvmz-ps4/games/`.
 - **PS4 run 1 results (2026-12-10):**
   - Launch 1: no GL, eboot lacked the Piglet `--authinfo` (fixed in `scripts/build-ps4.sh`).
   - Piglet: OpenGL ES 2.0, MAX_TEXTURE_SIZE 4096, 16 texture units, depth 16 / stencil 8, no VAO,
@@ -77,6 +80,10 @@
 Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026-12-09).
 
 ## Log
+
+- 2026-12-10 (Phase 1, PS4 run 2): MZ rendered full scenario on PS4 (screens match PC), MV
+  rendered title then hit PIXI 4/Shacc bugs; present/bufferSubData stalls measured; Phase 1 gate
+  report `docs/PHASE1-GATE.md`. Stopped for the go.
 
 - 2026-12-10 (Phase 1, PS4 run 1): authinfo fix, Piglet/Octane/headless numbers above, shader
   `sample` rename, present order fix, buffer-strategy benchmark. Package for run 2 built.
