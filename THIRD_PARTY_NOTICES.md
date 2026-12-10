@@ -12,6 +12,7 @@ release packages. "Status" says whether a component is already part of the build
 | pixman | https://gitlab.freedesktop.org/pixman/pixman | MIT | Canvas 2D compositing | planned (Phase 3) |
 | FreeType | https://freetype.org | FreeType License (FTL), chosen from its FTL/GPLv2 dual licence | glyph loading, rasterising, stroking | planned (Phase 3) |
 | HarfBuzz | https://github.com/harfbuzz/harfbuzz | MIT ("Old MIT") | text shaping, only if needed | optional |
+| stb_image, stb_image_write | https://github.com/nothings/stb | MIT or public domain (Unlicense), chosen: MIT | PNG/JPEG decoding and PNG screenshots in the Phase 1 spike (`third_party/stb`, pinned commit in its README) | Phase 1 |
 | libpng | http://www.libpng.org/pub/png/libpng.html | libpng License (PNG Reference Library License v2) | PNG decoding | planned (Phase 2) |
 | zlib | https://zlib.net | zlib | PNG, WOFF fonts | planned (Phase 2) |
 | libjpeg-turbo | https://libjpeg-turbo.org | IJG License + BSD-3-Clause + zlib | JPEG decoding | planned |
