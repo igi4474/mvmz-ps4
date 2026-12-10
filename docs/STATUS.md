@@ -114,3 +114,34 @@ Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026
   found by real games (CSS named properties hidden by the miss-proxy, MZ scene timing, pending
   choices, missing animation files, MV/MZ caught errors invisible, WSL clock steps freezing MV);
   WebGL2 disabled in traces (PS4 = WebGL1); inventory + design written.
+
+### HANDOFF addendum 2026-12-10 (evening) — user's run-4 additions, state when the session stopped
+Done (commits ccb8bd5 and the one after it):
+- PS4 IP scrubbed from the whole history (filter-branch; HEAD tree identical; no object holds it).
+- Bellard QuickJS 2026-06-04 variant (`-DMVMZ_JS_ENGINE=bellard -DMVMZ_BELLARD_SRC=~/ps4/mvmz-research/src/dl-quickjs-2026-06-04/quickjs-2026-06-04`).
+  PC -O2: Octane 2351 vs 2082 ng (+13%); map ms mv-yep 0.94/1.01, mz-visu 7.73/8.65, mz-plain 1.43/1.54
+  (results ~/ps4/mvmz-research/out/qjs-bellard-20261210). All 3 scenarios complete. Gaps: no
+  Error.captureStackTrace (no game here uses it); stack header is built at construction (4 of 13
+  error-stack checks differ: name set after construction). build-ps4 is NOW configured as Bellard -O2
+  (no LTO/PGO) and builds; run 4 headless numbers compare with run 2 (ng -O2).
+- Catch-up: harness = virtual clock, measured 1.00 updates/frame (SPLIT rows). PC mz-visu map: one
+  update 7.0 ms, render 1.8 ms. Real hardware: MZ runs round(smoothed dt) updates, max 2, so frames
+  slower than ~25 ms cost 2 updates + render.
+- Plugin profile (spike/sampler.c, MVMZ_SAMPLE=0.25, build with -DMVMZ_QJS_PROFILE=ON): mz-visu map,
+  EventsMoveCore 49% self / 68% incl, MessageCore 24% incl; obfuscator string decoders ~28%.
+- Targeted-patch experiment: resolving obfuscator.io decoder calls to literals (scratch tool
+  deob-strings.js, copy games/mz-visu-deob, NOT uploaded) -> PC map 8.89 -> 4.61 ms, update 7.03 ->
+  2.97, battle 6.26 -> 3.47; same scenario result. NEEDS USER DECISION (plugin terms of use) before
+  becoming a runtime feature. After it, EventsMoveCore is 28% self / 54% incl, spread over per-event
+  work (Game_Event.update override 4%, isSpriteVS8dir, getEventIconData, shadows, labels).
+Not done yet (next):
+1. Canvas FBO ring in src/webgl/webgl.c (design: K=3 color textures + FBOs sharing one depth/stencil
+   RB; rotate in mvmz_webgl_present only if the frame drew into the default FB (flag set in note_draw
+   / clear when c->fb is null); blit the last drawn one; K=1 if preserveDrawingBuffer or
+   MVMZ_CANVAS_BUFFERS=1; fix the restore of GL_FRAMEBUFFER_BINDING when it was the old fbo;
+   mvmz_webgl_read_frame and ctx_free_gl must use/free the ring).
+2. Timer query span in spike/render.c: end before the blit, begin after the swap.
+3. spike_app diagnostic passes after the measured ones: MV rendered with MVMZ_BUFSUB=plain, one MZ
+   game with MVMZ_GL_DEBUG=1 (max ~600 frames); give their screenshots a tag (take_shot names).
+4. Optionally upload mz-visu-deob for a PS4 A/B (only if the user agrees on the decoder approach).
+5. Package run 4, update PHASE1-GATE/NOTES with all of the above.

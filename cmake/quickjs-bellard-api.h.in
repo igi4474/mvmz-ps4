@@ -27,6 +27,32 @@ static inline bool mvmz_JS_IsError(JSValueConst v)
     return (JS_IsError)(NULL, v) != 0;
 }
 #define JS_IsError(v) mvmz_JS_IsError(v)
+/* quickjs-ng 0.18: JS_NewArrayBuffer(ctx, buf, len, max_len, realloc_func, opaque, shared), where
+   realloc_func(rt, opaque, ptr, 0) frees; Bellard: (ctx, buf, len, free_func, opaque, shared).
+   Only fixed-size buffers (max_len 0) are used by the runtime. */
+#include <stdlib.h>
+typedef void *mvmz_realloc_ab_func(JSRuntime *rt, void *opaque, void *ptr, size_t size);
+typedef struct { mvmz_realloc_ab_func *fn; void *opaque; } mvmz_ab_free_ctx;
+static inline void mvmz_ab_free(JSRuntime *rt, void *opaque, void *ptr)
+{
+    mvmz_ab_free_ctx *c = (mvmz_ab_free_ctx *)opaque;
+    if (c->fn)
+        c->fn(rt, c->opaque, ptr, 0);
+    free(c);
+}
+static inline JSValue mvmz_JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len, size_t max_len,
+                                             mvmz_realloc_ab_func *fn, void *opaque, bool shared)
+{
+    (void)max_len;
+    mvmz_ab_free_ctx *c = (mvmz_ab_free_ctx *)malloc(sizeof *c);
+    if (!c)
+        return JS_ThrowOutOfMemory(ctx);
+    c->fn = fn;
+    c->opaque = opaque;
+    return (JS_NewArrayBuffer)(ctx, buf, len, mvmz_ab_free, c, shared);
+}
+#define JS_NewArrayBuffer(ctx, buf, len, max_len, fn, opaque, shared) \
+    mvmz_JS_NewArrayBuffer(ctx, buf, len, max_len, fn, opaque, shared)
 /* bool parameters of callbacks are JS_BOOL (int) in Bellard's API */
 typedef JS_BOOL mvmz_js_bool;
 #define MVMZ_QJS_BELLARD 1
