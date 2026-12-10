@@ -9,19 +9,33 @@
   allowed with the origin noted in the commit; `THIRD_PARTY_NOTICES.md` kept current; `Date.now()`
   = monotonic clock anchored to the real time once at startup; all builds use
   `-ffile-prefix-map=$HOME=/build`; the MV <= 1.5 (PIXI 2.x) gap is skipped for now.
-- **Phase 1 state (2026-12-10):** PC side done, including the WebGL binding. `spike_app` runs
-  everything in one go: GL probe (info, upload/draw benchmarks), Octane, each game headless with
-  null WebGL (every shader program also compiled by the real GL), then **each game again rendered
-  through the native WebGL binding** (`src/webgl`, frames on screen, per-phase `GPU` line = present
-  + glFinish, `in GL` ms per frame in the COUNTERS line, screenshot per phase into
-  `/data/mvmz-ps4/shots`). PS4 package rebuilt 2026-12-10 (`scripts/build-deps-ps4.sh`,
-  `scripts/build-ps4.sh`, `scripts/make-pkg.sh spike <dir>`, title ID MVMZ00090, copied to the
-  Desktop `ps4-builds`); **first PS4 run still pending**. Upload only `mv-yep` and `mz-visu` to
-  `/data/mvmz-ps4/games/<codename>` (`tools/ps4-ftp-upload.py`): the two Escaped Chasm games need
-  NW.js `require('fs')` (Bitmap Fonts plugin), which the spike harness lacks, so they fail at boot.
-  The Piglet/Shacc modules come from `/data/mvmz-ps4/modules`, else `/data/mkxp-z/modules`. Log:
-  klog + `/data/mvmz-ps4/spike-log.txt`. After the PS4 run: write the Phase 1 gate report (≥30 fps
-  realistic? DESIGN §7.1 options otherwise) and stop for the user's go.
+- **Phase 1 state (2026-12-10, end of session):** PS4 run 1 done (two launches), fixes built.
+  **Next: PS4 run 2** with the package built at 15:34 (in `ps4-builds` on the Desktop, title ID
+  MVMZ00090, same version: the user deletes the installed app first). Games already on the PS4:
+  `/data/mvmz-ps4/games/mv-yep` and `mz-visu` (do not upload the Escaped Chasm games: no `require`
+  in the spike harness). Start one klog capture (`nc YOUR_PS4_IP 3232 >> ~/ps4/out/klog/<name>.log`,
+  never probe the port first; if it stays at 0 bytes ask for a PS4 reboot), then the user launches.
+  The app also writes `/data/mvmz-ps4/spike-log.txt` (klog dropped lines in run 1: download it
+  read-only over FTP when the user agrees; run 1 copy: `~/ps4/out/mvmz-ps4-logs/`). After run 2:
+  write the Phase 1 gate report (≥30 fps realistic? DESIGN §7.1 options) and STOP for the go.
+- **PS4 run 1 results (2026-12-10):**
+  - Launch 1: no GL, eboot lacked the Piglet `--authinfo` (fixed in `scripts/build-ps4.sh`).
+  - Piglet: OpenGL ES 2.0, MAX_TEXTURE_SIZE 4096, 16 texture units, depth 16 / stencil 8, no VAO,
+    no packed depth/stencil, no blend minmax; highp float in fragment shaders.
+  - Octane geometric mean **244** (PC ~2100, ~8.6x slower).
+  - Headless JS ms/frame (mean / p99), PS4: mv-yep title 0.72, map 7.8/15.6, menu 1.1, battle
+    7.6/32; mz-visu title 4.7, **map 92.5/176**, menu 25/51, battle 65/246. MV fits 60 fps on JS;
+    MZ map is ~11x PC and the main problem (VisuStella per-event sprite updates + PIXI 5 bounds,
+    see the PC profile).
+  - Shader compile+link on Shacc 87-255 ms per program (program binary cache needed).
+  - Uploads: 1024x1024 texSubImage2D+finish 16.6 ms (242 MB/s).
+  - Draw bench: small glBufferSubData into a buffer still in use stalls ~3.4 ms each (60 batches x
+    30 quads: 203 ms/frame; 200 x 10: 684 ms) but 20 x 2000 quads: 1.9 ms submit. Run 2 compares
+    subdata / bufferData / ring / offsets to pick the binding's strategy.
+  - Rendered pass died at once in both games: Shacc rejects `sample` as an identifier (PIXI 4/5,
+    MZ ColorFilter). Fixed: the binding renames later-GLSL keywords (`k_reserved` in webgl.c) and
+    maps uniform/attribute names. Present did glFinish after the blit = 33.3 ms per frame; fixed
+    (finish, then blit + swap; `GPU finish` now in COUNTERS).
 - **WebGL binding (2026-12-10):** all WebGL 1 methods except `compressedTexSubImage2D`; default
   framebuffer = FBO of the canvas size (packed depth/stencil if the GL has it, else stencil only),
   presented scaled to the screen with the GL state restored. Extensions advertised only when the
@@ -63,6 +77,9 @@
 Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026-12-09).
 
 ## Log
+
+- 2026-12-10 (Phase 1, PS4 run 1): authinfo fix, Piglet/Octane/headless numbers above, shader
+  `sample` rename, present order fix, buffer-strategy benchmark. Package for run 2 built.
 
 - 2026-12-10 (Phase 1): native WebGL 1 binding (`src/webgl`), stb_image/stb_image_write added
   (`third_party/stb`), headless render mode + `headless_gl` tool, spike_app rendered pass, PS4
