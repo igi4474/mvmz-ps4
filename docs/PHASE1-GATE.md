@@ -161,3 +161,53 @@ just a wait) when an in-use buffer is written. To confirm with an `MVMZ_BUFSUB=p
 previous frame's blit (which reads that texture and runs only at vsync). Fix: two canvas colour
 textures used in turn. The GPU timer row includes the swap wait (query placement), to fix too.
 Two GL errors (INVALID_OPERATION, INVALID_VALUE) during MZ's boot canvas set-up, PS4 only.
+
+## Run 4 (2026-12-10 evening): Bellard's QuickJS, string resolver, real-play estimate
+
+Logs: `~/ps4/out/mvmz-ps4-logs/run4/` (`run4.txt`, `shots/`). Build: Bellard QuickJS 2026-06-04,
+-O2, no LTO/PGO; canvas buffer ring; GPU timer without the swap. 0 failures.
+
+**Engine.** Bellard vs quickjs-ng, same -O2 (run 2): Octane 277 vs 240 (+15%), headless map mv-yep
+6.57 vs 7.77 ms, mz-visu 77.5 vs 94 ms (-18%), mz-plain 10.25 ms (ng+PGO run 3: 12.4). Now the default.
+
+**String resolver** (`mz-visu-deob` = mz-visu with the decoder calls resolved; the runtime now does
+this in memory, `src/js/strres.c`). PS4 headless with Bellard, ms per frame (one update per frame):
+
+| mz-visu | map | one map update | battle | one battle update | menu |
+|---|---|---|---|---|---|
+| as shipped | 77.5 | 64.0 | 56 (ng) | 40.5 (ng) | 23 |
+| resolved | **36.0** | **24.5** | **27.4** | **15.5** | 14.6 |
+
+**Real-play estimate for mz-visu (resolver + Bellard).** In real play MZ runs
+`round(smoothed frame time / 16.7 ms)` updates per rendered frame, at most 2, so any frame slower
+than ~25 ms costs 2 updates + 1 render, and the frame ends on a vsync. Measured on the PS4 (rendered
+pass, one update per frame): map update U = 25.1 ms, render R = 18.0 ms (JS + GL), present P = 8.6 ms;
+battle U = 15.6, R = 25.4, P = 13.7 (battle varies a lot: p90 frame 67 ms).
+
+| | frame with 2 updates | on vsync | fps | game speed |
+|---|---|---|---|---|
+| map, binding as now | 2x25.1 + 18.0 + 8.6 = 77 ms | 83 ms | 12 | **40%** of real time |
+| map, vsync stall fixed (R ~12, P ~2) | 64 ms | 67 ms | 15 | **50%** |
+| battle, binding as now | 2x15.6 + 25.4 + 13.7 = 70 ms | 83 ms | 12 | **40%** |
+| battle, vsync stall fixed | 45 ms | 50 ms | 20 | **67%** (heavy turns less) |
+| map without the resolver (Bellard) | 2x64 + ~20 + ~9 = 157 ms | 167 ms | 6 | 20% |
+
+So for this plugin set the resolver doubles real-play speed, but maps still run at about half speed,
+and battles at 40-67%: "heavy plugin games may be slow" means visibly slow motion for VisuStella-heavy
+MZ games. Plain MZ (mz-plain: map update 4.0 ms, render ~8 ms without the stall) runs at full speed
+and could reach 60 fps once the stall is gone.
+
+**Rendering findings.**
+- The 33.3 ms frame (2 vsyncs) remains with the canvas buffer ring: on MV's title, 0.07 ms of game
+  update and 0.08 ms in the timed GL calls, but 16.3 ms in "render", then 16.8 ms in the swap. An
+  untimed GL call blocks for one vsync inside the frame. GPU time (query now without the swap) still
+  reads ~16.8 ms, i.e. the GPU is paced by the flip, not busy. Next: name the blocking call (log any
+  binding call over 2 ms) and a pass with swap interval 0.
+- `MVMZ_BUFSUB=plain` (bufferSubData passed through): MV renders correctly and as fast as with the
+  re-allocation. So the re-allocation is not what fixed run 2's MV bugs; they disappeared between run
+  2 and run 3 (changes then: uniform table and `name[0]` location retry, glFinish removed, present
+  order, error checks). Not isolated; MV is correct on the PS4 in runs 3 and 4. The re-allocation stays
+  (the run 2 benchmark showed a 204 ms stall for heavy bufferSubData streaming).
+- The two GL errors (0x0502, 0x0501) appear in every MZ boot and once in MV's second pass, after
+  the plugin scripts load. The GL-debug pass (checks after draws and uniform calls) did not catch them,
+  so they come from another call. Next: check after every call.
