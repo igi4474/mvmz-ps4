@@ -144,3 +144,17 @@ mv-yep, mz-visu, mz-plain (mz-visu-deob not uploaded: waits for the user's decis
 FRAME rows (30 fps cap gone?), COUNTERS GPU ms, SPLIT rows, Octane/headless vs run 2 (ng -O2),
 the two diagnostic passes and their tagged screenshots.
 Next after run 4: PHASE1-GATE/NOTES update, engine decision (ng vs Bellard), then Phase 2 runtime.
+
+### HANDOFF 2026-12-10 ~21:00 — run 4 read, user decisions applied, run 5 packaged
+User decisions (evening): Bellard QuickJS default (done, vendored third_party/quickjs-bellard, ng via
+-DMVMZ_JS_ENGINE=ng); string resolver as runtime feature with strict rules (done: src/js/strres.c,
+tests/c/strres_test.c, README section; per-game menu toggle = MVMZ_STRRES=0 until the menu exists);
+FPS note corrected (DESIGN 5.12); real-play estimate written (PHASE1-GATE run 4 section: mz-visu
+maps ~40% game speed now, ~50% once the vsync stall is fixed; battle 40-67%). JIT parked until after
+the MV/MZ release. Then: Phase 2, MV first.
+Run 4 read (PHASE1-GATE): buffer ring did not remove the 2-vsync frame; bufsub-plain MV renders fine
+(re-allocation is not what fixed run 2's MV bugs); GL-debug pass did not catch the boot errors.
+Run 5 package (ps4-builds 20:49): same games as run 4 (mz-visu is now resolved in memory, so it
+should match mz-visu-deob); diagnostic passes: MZ and MV with MVMZ_GL_TRACE=4 (logs every binding
+call over 4 ms and every GL error with its call), MV with swap interval 0 (screenshots tagged
+gltrace / novsync). Not started by the user yet.

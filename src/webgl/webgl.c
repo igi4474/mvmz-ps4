@@ -98,6 +98,9 @@ static uint64_t g_draw_serial;   // counts draw calls
 static int g_bufsub_plain;       // MVMZ_BUFSUB=plain: bufferSubData always as is (for comparison)
 static int g_gl_debug;           // MVMZ_GL_DEBUG=1: log GL errors after uniform calls and draws
 static int g_canvas_buffers = MAX_CANVAS_BUFFERS;   // MVMZ_CANVAS_BUFFERS=n (1 = a single buffer)
+static double g_gl_trace_ms;     // MVMZ_GL_TRACE=ms: wrap every method; log calls slower than ms
+                                 // and every GL error with the method that raised it
+static int g_trace_slow_logged, g_trace_err_logged;
 static int g_gl_errors_logged;
 
 static void gl_check(const char *what)
@@ -2294,6 +2297,46 @@ static JSValue illegal_constructor(JSContext *ctx, JSValueConst new_target, int 
     return JS_ThrowTypeError(ctx, "Illegal constructor");
 }
 
+// MVMZ_GL_TRACE: data[0] = the method, data[1] = its name
+static JSValue trace_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                          JSValue *data)
+{
+    double t0 = mvmz_mono_ms();
+    JSValue r = JS_Call(ctx, data[0], this_val, argc, argv);
+    double dt = mvmz_mono_ms() - t0;
+    const char *name = JS_ToCString(ctx, data[1]);
+    if (name && strcmp(name, "getError")) {
+        GLenum e = glGetError();
+        if (e != GL_NO_ERROR && g_trace_err_logged < 60) {
+            g_trace_err_logged++;
+            mvmz_log("webgl trace: GL error 0x%04x after %s(%d args)", e, name, argc);
+        }
+    }
+    if (dt > g_gl_trace_ms && g_trace_slow_logged < 300) {
+        g_trace_slow_logged++;
+        mvmz_log("webgl trace: %s took %.2f ms (draw %llu)", name ? name : "?", dt,
+                 (unsigned long long)g_draw_serial);
+    }
+    JS_FreeCString(ctx, name);
+    return r;
+}
+
+static void trace_wrap(JSContext *ctx, JSValue proto, const JSCFunctionListEntry *list, int nlist)
+{
+    int n = 0;
+    for (int i = 0; i < nlist; i++) {
+        if (list[i].def_type != JS_DEF_CFUNC)
+            continue;
+        JSValue data[2] = {JS_GetPropertyStr(ctx, proto, list[i].name), JS_NewString(ctx, list[i].name)};
+        JSValue w = JS_NewCFunctionData(ctx, trace_call, list[i].u.func.length, 0, 2, data);
+        JS_FreeValue(ctx, data[0]);
+        JS_FreeValue(ctx, data[1]);
+        JS_SetPropertyStr(ctx, proto, list[i].name, w);
+        n++;
+    }
+    mvmz_log("webgl: trace on (%d methods, slow > %.1f ms)", n, g_gl_trace_ms);
+}
+
 // A global constructor function for class_id with an empty prototype (instanceof works).
 static void define_class(JSContext *ctx, JSValue global, const char *name, JSClassID id, JSCFunction *ctor,
                          const JSCFunctionListEntry *list, int nlist)
@@ -2301,6 +2344,8 @@ static void define_class(JSContext *ctx, JSValue global, const char *name, JSCla
     JSValue proto = JS_NewObject(ctx);
     if (list)
         JS_SetPropertyFunctionList(ctx, proto, list, nlist);
+    if (list && id == g_ctx_class && g_gl_trace_ms > 0)
+        trace_wrap(ctx, proto, list, nlist);
     JSValue fn = JS_NewCFunction2(ctx, ctor, name, ctor == ctx_constructor ? 2 : 0, JS_CFUNC_constructor, 0);
     JS_SetConstructor(ctx, fn, proto);
     JS_SetClassProto(ctx, id, proto);
@@ -2342,6 +2387,8 @@ int mvmz_webgl_init(JSContext *ctx)
     g_bufsub_plain = getenv("MVMZ_BUFSUB") && !strcmp(getenv("MVMZ_BUFSUB"), "plain");
     g_gl_debug = getenv("MVMZ_GL_DEBUG") && atoi(getenv("MVMZ_GL_DEBUG")) > 0;
     g_canvas_buffers = getenv("MVMZ_CANVAS_BUFFERS") ? atoi(getenv("MVMZ_CANVAS_BUFFERS")) : MAX_CANVAS_BUFFERS;
+    g_gl_trace_ms = getenv("MVMZ_GL_TRACE") ? atof(getenv("MVMZ_GL_TRACE")) : 0;
+    g_trace_slow_logged = g_trace_err_logged = 0;
     if (g_canvas_buffers < 1 || g_canvas_buffers > MAX_CANVAS_BUFFERS)
         g_canvas_buffers = MAX_CANVAS_BUFFERS;
     g_gl_errors_logged = 0;

@@ -122,6 +122,11 @@ void mvmz_gl_present(void)
     glFlush();
 }
 
+void mvmz_gl_set_swap_interval(int n)
+{
+    (void)n;   // offscreen: nothing to wait for
+}
+
 void mvmz_gl_destroy(void)
 {
     if (g_dpy == EGL_NO_DISPLAY)

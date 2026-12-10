@@ -76,6 +76,12 @@ void mvmz_gl_present(void)
     SDL_GL_SwapWindow(g_win);
 }
 
+void mvmz_gl_set_swap_interval(int n)
+{
+    int rc = SDL_GL_SetSwapInterval(n);
+    mvmz_log("gl: swap interval %d%s", n, rc ? " refused" : "");
+}
+
 void mvmz_gl_destroy(void)
 {
     // Release the context before the process ends (mkxp-z-ps4 patch 0004: Piglet keeps it otherwise).

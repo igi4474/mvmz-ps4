@@ -66,13 +66,30 @@ static void diagnostic_passes(int ngames, char **games, const char *harness)
             unsetenv("MVMZ_BUFSUB");
             break;
         }
+    // every binding call timed (logged over 4 ms) and checked for GL errors: which call waits for
+    // the vsync inside the frame, and which ones raise MZ's boot errors
     for (int i = 0; i < ngames; i++)
         if (game_has(games[i], "js/rmmz_core.js")) {
-            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_GL_DEBUG=1, 900 frames ===", games[i]);
-            setenv("MVMZ_GL_DEBUG", "1", 1);
-            headless_set_shot_tag("gldebug");
-            mvmz_log("spike: diagnostic gldebug %s -> %d", games[i], headless_run(games[i], harness, 900));
-            unsetenv("MVMZ_GL_DEBUG");
+            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_GL_TRACE=4, 900 frames ===", games[i]);
+            setenv("MVMZ_GL_TRACE", "4", 1);
+            headless_set_shot_tag("gltrace");
+            mvmz_log("spike: diagnostic gltrace %s -> %d", games[i], headless_run(games[i], harness, 900));
+            unsetenv("MVMZ_GL_TRACE");
+            break;
+        }
+    // MV with the trace too, and then MV without waiting for vsync at the swap
+    for (int i = 0; i < ngames; i++)
+        if (game_has(games[i], "js/rpg_core.js")) {
+            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_GL_TRACE=4, 900 frames ===", games[i]);
+            setenv("MVMZ_GL_TRACE", "4", 1);
+            headless_set_shot_tag("gltrace");
+            mvmz_log("spike: diagnostic gltrace %s -> %d", games[i], headless_run(games[i], harness, 900));
+            unsetenv("MVMZ_GL_TRACE");
+            mvmz_log("spike: === diagnostic: %s rendered with swap interval 0 ===", games[i]);
+            mvmz_gl_set_swap_interval(0);
+            headless_set_shot_tag("novsync");
+            mvmz_log("spike: diagnostic novsync %s -> %d", games[i], headless_run(games[i], harness, 0));
+            mvmz_gl_set_swap_interval(1);
             break;
         }
     headless_set_shot_tag(NULL);
