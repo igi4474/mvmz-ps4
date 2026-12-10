@@ -20,6 +20,7 @@ static void *g_lib;
 static EGLDisplay g_dpy = EGL_NO_DISPLAY;
 static EGLContext g_ctx = EGL_NO_CONTEXT;
 static EGLSurface g_surf = EGL_NO_SURFACE;
+static int g_pb_w, g_pb_h;
 static const char *g_backend = "none";
 
 #define EGLFN(name) static __typeof__(&name) p_##name
@@ -89,6 +90,8 @@ int mvmz_gl_create(const MvmzGlConfig *cfg)
     if (!surfaceless) {
         const EGLint pb_attr[] = {EGL_WIDTH, cfg->width, EGL_HEIGHT, cfg->height, EGL_NONE};
         g_surf = p_eglCreatePbufferSurface(g_dpy, conf, pb_attr);
+        g_pb_w = cfg->width;
+        g_pb_h = cfg->height;
         if (g_surf == EGL_NO_SURFACE) {
             mvmz_log("gl: eglCreatePbufferSurface failed (0x%x)", p_eglGetError());
             return -1;
@@ -159,4 +162,16 @@ int mvmz_gl_has_extension(const char *name)
         if ((p == ext || p[-1] == ' ') && (p[n] == ' ' || p[n] == 0))
             return 1;
     return 0;
+}
+
+void *mvmz_gl_proc(const char *name)
+{
+    return p_eglGetProcAddress ? (void *)p_eglGetProcAddress(name) : NULL;
+}
+
+void mvmz_gl_screen_size(int *w, int *h)
+{
+    // surfaceless: no default framebuffer; pbuffer: the size it was created with
+    *w = g_surf == EGL_NO_SURFACE ? 0 : g_pb_w;
+    *h = g_surf == EGL_NO_SURFACE ? 0 : g_pb_h;
 }

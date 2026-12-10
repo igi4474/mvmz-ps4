@@ -1,0 +1,2030 @@
+// WebGL 1 on OpenGL ES 2.0 for QuickJS. See webgl.h.
+//
+// Measured use (docs/API-INVENTORY.md): ~80 WebGL 1 entry points, uploads always RGBA /
+// UNSIGNED_BYTE from images or canvases with UNPACK_PREMULTIPLY_ALPHA_WEBGL, flip-Y never set.
+// WebGL objects are JS objects holding a GL name; the bindings WebGL lets scripts read back
+// (getParameter of *_BINDING, CURRENT_PROGRAM) come from a shadow kept here.
+//
+// Element sources for texImage2D/texSubImage2D (image, canvas, ImageData, video) are read through
+// a small protocol, so the DOM layer can be JS (spike) or native (later):
+//   source.__rgba  ArrayBuffer, tightly packed RGBA, source.__w x source.__h pixels
+//   source.__premul  true if __rgba is premultiplied already (canvas backing stores)
+//   else source.data (ImageData: Uint8ClampedArray, straight alpha) with width/height
+//   else transparent black of the source's size (a canvas or video without pixels yet).
+#include "webgl/webgl.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gl/gl.h"
+#include "gl/glctx.h"
+#include "host/clock.h"
+#include "host/log.h"
+
+#define WEBGL_UNPACK_FLIP_Y 0x9240
+#define WEBGL_UNPACK_PREMULTIPLY_ALPHA 0x9241
+#define WEBGL_CONTEXT_LOST 0x9242
+#define WEBGL_UNPACK_COLORSPACE_CONVERSION 0x9243
+#define WEBGL_BROWSER_DEFAULT 0x9244
+#define WEBGL_DEPTH_STENCIL 0x84F9
+#define WEBGL_DEPTH_STENCIL_ATTACHMENT 0x821A
+#define MAX_UNITS 32
+
+MvmzWebglStats mvmz_webgl_stats;
+
+// ------------------------------------------------------------------ classes
+enum { K_BUFFER, K_TEXTURE, K_FRAMEBUFFER, K_RENDERBUFFER, K_SHADER, K_PROGRAM, K_VAO, K_COUNT };
+static const char *const k_class_names[K_COUNT] = {"WebGLBuffer",  "WebGLTexture", "WebGLFramebuffer",
+                                                   "WebGLRenderbuffer", "WebGLShader",  "WebGLProgram",
+                                                   "WebGLVertexArrayObjectOES"};
+static JSClassID k_class_id[K_COUNT];
+static JSClassID g_ctx_class, g_loc_class, g_info_class, g_prec_class;
+
+typedef struct {
+    GLuint name;
+    int kind;
+    int deleted;
+} GlObj;
+
+typedef struct {
+    GLint loc;
+} GlLoc;
+
+typedef struct WglCtx {
+    JSValue canvas;
+    JSValue ext[8];            // getExtension results, by index into k_ext
+    int lost;
+    int premul, flip_y, colorspace;
+    int attr_alpha, attr_depth, attr_stencil, attr_antialias, attr_premul, attr_preserve, attr_fail_caveat;
+    // default framebuffer (an FBO of the canvas size)
+    GLuint fbo, color_tex, rb_depth_stencil, rb_depth, rb_stencil;
+    int fb_w, fb_h;
+    // shadow of the bindings scripts can read back; JS_NULL = none / default
+    JSValue fb, array_buf, elem_buf, rb, program, vao;
+    JSValue tex2d[MAX_UNITS], cube[MAX_UNITS];
+    int unit;
+} WglCtx;
+
+static WglCtx *g_cur;      // context whose state is in the GL right now
+static WglCtx *g_main;     // last context that drew into its default framebuffer
+static int g_has_packed_ds, g_has_vao, g_has_uint, g_has_deriv, g_has_minmax;
+static PFNGLGENVERTEXARRAYSOESPROC p_glGenVertexArraysOES;
+static PFNGLDELETEVERTEXARRAYSOESPROC p_glDeleteVertexArraysOES;
+static PFNGLBINDVERTEXARRAYOESPROC p_glBindVertexArrayOES;
+static uint8_t *g_scratch;
+static size_t g_scratch_cap;
+
+static void *scratch(size_t n)
+{
+    if (n > g_scratch_cap) {
+        free(g_scratch);
+        g_scratch_cap = n + n / 4;
+        g_scratch = malloc(g_scratch_cap);
+        if (!g_scratch)
+            g_scratch_cap = 0;
+    }
+    return g_scratch;
+}
+
+static void obj_finalizer(JSRuntime *rt, JSValue val)
+{
+    JSClassID cid;
+    GlObj *o = JS_GetAnyOpaque(val, &cid);
+    if (!o)
+        return;
+    if (!o->deleted && o->name) {
+        GLuint n = o->name;
+        switch (o->kind) {
+        case K_BUFFER: glDeleteBuffers(1, &n); break;
+        case K_TEXTURE: glDeleteTextures(1, &n); break;
+        case K_FRAMEBUFFER: glDeleteFramebuffers(1, &n); break;
+        case K_RENDERBUFFER: glDeleteRenderbuffers(1, &n); break;
+        case K_SHADER: glDeleteShader(n); break;
+        case K_PROGRAM: glDeleteProgram(n); break;
+        case K_VAO: if (p_glDeleteVertexArraysOES) p_glDeleteVertexArraysOES(1, &n); break;
+        }
+    }
+    free(o);
+}
+
+static void plain_finalizer(JSRuntime *rt, JSValue val)
+{
+    JSClassID cid;
+    free(JS_GetAnyOpaque(val, &cid));
+}
+
+static void ctx_free_gl(WglCtx *c)
+{
+    if (c->fbo)
+        glDeleteFramebuffers(1, &c->fbo);
+    if (c->color_tex)
+        glDeleteTextures(1, &c->color_tex);
+    GLuint rbs[3] = {c->rb_depth_stencil, c->rb_depth, c->rb_stencil};
+    for (int i = 0; i < 3; i++)
+        if (rbs[i])
+            glDeleteRenderbuffers(1, &rbs[i]);
+    c->fbo = c->color_tex = c->rb_depth_stencil = c->rb_depth = c->rb_stencil = 0;
+    c->fb_w = c->fb_h = 0;
+}
+
+#define CTX_VALUES(X)            \
+    X(canvas) X(fb) X(array_buf) \
+    X(elem_buf) X(rb) X(program) X(vao)
+
+static void ctx_finalizer(JSRuntime *rt, JSValue val)
+{
+    WglCtx *c = JS_GetOpaque(val, g_ctx_class);
+    if (!c)
+        return;
+#define FREEV(f) JS_FreeValueRT(rt, c->f);
+    CTX_VALUES(FREEV)
+#undef FREEV
+    for (int i = 0; i < 8; i++)
+        JS_FreeValueRT(rt, c->ext[i]);
+    for (int i = 0; i < MAX_UNITS; i++) {
+        JS_FreeValueRT(rt, c->tex2d[i]);
+        JS_FreeValueRT(rt, c->cube[i]);
+    }
+    ctx_free_gl(c);
+    if (g_cur == c)
+        g_cur = NULL;
+    if (g_main == c)
+        g_main = NULL;
+    free(c);
+}
+
+static void ctx_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark)
+{
+    WglCtx *c = JS_GetOpaque(val, g_ctx_class);
+    if (!c)
+        return;
+#define MARKV(f) JS_MarkValue(rt, c->f, mark);
+    CTX_VALUES(MARKV)
+#undef MARKV
+    for (int i = 0; i < 8; i++)
+        JS_MarkValue(rt, c->ext[i], mark);
+    for (int i = 0; i < MAX_UNITS; i++) {
+        JS_MarkValue(rt, c->tex2d[i], mark);
+        JS_MarkValue(rt, c->cube[i], mark);
+    }
+}
+
+static void set_shadow(JSContext *ctx, JSValue *slot, JSValueConst v)
+{
+    JSValue old = *slot;
+    *slot = JS_IsObject(v) ? JS_DupValue(ctx, v) : JS_NULL;
+    JS_FreeValue(ctx, old);
+}
+
+// ------------------------------------------------------------------ argument helpers
+// WebGL converts arguments with WebIDL rules; numbers are by far the common case.
+static inline int32_t I(JSContext *ctx, JSValueConst v)
+{
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_INT)
+        return JS_VALUE_GET_INT(v);
+    int32_t r = 0;
+    if (JS_ToInt32(ctx, &r, v))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    return r;
+}
+static inline uint32_t U(JSContext *ctx, JSValueConst v)
+{
+    return (uint32_t)I(ctx, v);
+}
+static inline double F(JSContext *ctx, JSValueConst v)
+{
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_INT)
+        return JS_VALUE_GET_INT(v);
+    double r = 0;
+    if (JS_ToFloat64(ctx, &r, v))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    return r;
+}
+static inline int B(JSContext *ctx, JSValueConst v)
+{
+    return JS_ToBool(ctx, v) > 0;
+}
+
+// Bytes of an ArrayBuffer or ArrayBufferView. 0 = ok.
+static int get_bytes(JSContext *ctx, JSValueConst v, uint8_t **p, size_t *len)
+{
+    size_t n;
+    uint8_t *ab = JS_GetArrayBuffer(ctx, &n, v);
+    if (ab) {
+        *p = ab;
+        *len = n;
+        return 0;
+    }
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    size_t off = 0, bpe = 0;
+    JSValue buf = JS_GetTypedArrayBuffer(ctx, v, &off, &n, &bpe);
+    if (JS_IsException(buf)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    size_t total;
+    ab = JS_GetArrayBuffer(ctx, &total, buf);
+    JS_FreeValue(ctx, buf);   // the view keeps the buffer alive
+    if (!ab)
+        return -1;
+    *p = ab + off;
+    *len = n;
+    return 0;
+}
+
+// GL name of a WebGL object argument of class `kind`; null/undefined -> 0. -1 = wrong type.
+static int obj_arg(JSContext *ctx, JSValueConst v, int kind, GLuint *out)
+{
+    if (JS_IsNull(v) || JS_IsUndefined(v)) {
+        *out = 0;
+        return 0;
+    }
+    GlObj *o = JS_GetOpaque(v, k_class_id[kind]);
+    if (!o)
+        return -1;
+    *out = o->deleted ? 0 : o->name;
+    return 0;
+}
+
+static JSValue new_obj(JSContext *ctx, int kind, GLuint name)
+{
+    GlObj *o = calloc(1, sizeof *o);
+    if (!o)
+        return JS_ThrowOutOfMemory(ctx);
+    o->name = name;
+    o->kind = kind;
+    JSValue v = JS_NewObjectClass(ctx, k_class_id[kind]);
+    if (JS_IsException(v)) {
+        free(o);
+        return v;
+    }
+    JS_SetOpaque(v, o);
+    return v;
+}
+
+// ------------------------------------------------------------------ default framebuffer
+static void canvas_size(JSContext *ctx, WglCtx *c, int *w, int *h)
+{
+    JSValue vw = JS_GetPropertyStr(ctx, c->canvas, "width");
+    JSValue vh = JS_GetPropertyStr(ctx, c->canvas, "height");
+    *w = I(ctx, vw);
+    *h = I(ctx, vh);
+    JS_FreeValue(ctx, vw);
+    JS_FreeValue(ctx, vh);
+    if (*w < 1)
+        *w = 1;
+    if (*h < 1)
+        *h = 1;
+}
+
+static void ensure_default_fb(JSContext *ctx, WglCtx *c)
+{
+    int w, h;
+    canvas_size(ctx, c, &w, &h);
+    if (c->fbo && w == c->fb_w && h == c->fb_h)
+        return;
+    GLint prev_tex = 0, prev_rb = 0, prev_fb = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
+    ctx_free_gl(c);
+    c->fb_w = w;
+    c->fb_h = h;
+    glGenTextures(1, &c->color_tex);
+    glBindTexture(GL_TEXTURE_2D, c->color_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &c->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->color_tex, 0);
+    // PIXI masks need a stencil buffer (it asks for stencil:true); depth is part of the default
+    // context attributes.
+    if (g_has_packed_ds) {
+        glGenRenderbuffers(1, &c->rb_depth_stencil);
+        glBindRenderbuffer(GL_RENDERBUFFER, c->rb_depth_stencil);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, c->rb_depth_stencil);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->rb_depth_stencil);
+    } else {
+        glGenRenderbuffers(1, &c->rb_stencil);
+        glBindRenderbuffer(GL_RENDERBUFFER, c->rb_stencil);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, c->rb_stencil);
+    }
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (st != GL_FRAMEBUFFER_COMPLETE)
+        mvmz_log("webgl: default framebuffer %dx%d incomplete (0x%x)", w, h, st);
+    else
+        mvmz_log("webgl: default framebuffer %dx%d (%s)", w, h,
+                 g_has_packed_ds ? "depth24+stencil8" : "stencil8, no depth");
+    // the color buffer starts transparent black, as a new WebGL canvas does
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 0);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | (g_has_packed_ds ? GL_DEPTH_BUFFER_BIT : 0));
+    // put back what the script had (clear color/scissor are restored by the caller's next calls
+    // in practice: PIXI sets both before every clear; keep it exact anyway)
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+}
+
+// Puts c's framebuffer binding into the GL (contexts share the one GL context).
+static void bind_current_fb(JSContext *ctx, WglCtx *c)
+{
+    if (JS_IsNull(c->fb)) {
+        ensure_default_fb(ctx, c);
+        glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
+    } else {
+        GLuint n = 0;
+        obj_arg(ctx, c->fb, K_FRAMEBUFFER, &n);
+        glBindFramebuffer(GL_FRAMEBUFFER, n);
+    }
+}
+
+// time spent in the GL by the heavy calls (driver work, not binding overhead)
+#define TIMED(call)                                              \
+    do {                                                         \
+        uint64_t t0_ = mvmz_mono_ns();                           \
+        call;                                                    \
+        mvmz_webgl_stats.heavy_ns += mvmz_mono_ns() - t0_;       \
+    } while (0)
+
+static inline WglCtx *get_ctx(JSContext *ctx, JSValueConst this_val)
+{
+    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    if (!c)
+        return NULL;
+    mvmz_webgl_stats.calls++;
+    if (c != g_cur) {
+        g_cur = c;
+        bind_current_fb(ctx, c);
+    }
+    return c;
+}
+
+#define FN(name) static JSValue wgl_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+#define CTX                                 \
+    WglCtx *c = get_ctx(ctx, this_val);     \
+    if (!c)                                 \
+        return JS_EXCEPTION;                \
+    (void)c;
+#define TYPE_ERR() JS_ThrowTypeError(ctx, "WebGL: argument is not of the expected type")
+
+// ------------------------------------------------------------------ simple state calls
+#define SIMPLE1(name, call) FN(name) { CTX; call; return JS_UNDEFINED; }
+SIMPLE1(blendEquation, glBlendEquation(U(ctx, argv[0])))
+SIMPLE1(clearDepth, glClearDepthf((GLfloat)F(ctx, argv[0])))
+SIMPLE1(clearStencil, glClearStencil(I(ctx, argv[0])))
+SIMPLE1(cullFace, glCullFace(U(ctx, argv[0])))
+SIMPLE1(depthFunc, glDepthFunc(U(ctx, argv[0])))
+SIMPLE1(depthMask, glDepthMask((GLboolean)B(ctx, argv[0])))
+SIMPLE1(disable, glDisable(U(ctx, argv[0])))
+SIMPLE1(enable, glEnable(U(ctx, argv[0])))
+SIMPLE1(frontFace, glFrontFace(U(ctx, argv[0])))
+SIMPLE1(generateMipmap, TIMED(glGenerateMipmap(U(ctx, argv[0]))))
+SIMPLE1(lineWidth, glLineWidth((GLfloat)F(ctx, argv[0])))
+SIMPLE1(stencilMask, glStencilMask(U(ctx, argv[0])))
+SIMPLE1(enableVertexAttribArray, glEnableVertexAttribArray(U(ctx, argv[0])))
+SIMPLE1(disableVertexAttribArray, glDisableVertexAttribArray(U(ctx, argv[0])))
+SIMPLE1(finish, glFinish())
+SIMPLE1(flush, glFlush())
+SIMPLE1(hint, glHint(U(ctx, argv[0]), U(ctx, argv[1])))
+SIMPLE1(blendFunc, glBlendFunc(U(ctx, argv[0]), U(ctx, argv[1])))
+SIMPLE1(blendEquationSeparate, glBlendEquationSeparate(U(ctx, argv[0]), U(ctx, argv[1])))
+SIMPLE1(depthRange, glDepthRangef((GLfloat)F(ctx, argv[0]), (GLfloat)F(ctx, argv[1])))
+SIMPLE1(polygonOffset, glPolygonOffset((GLfloat)F(ctx, argv[0]), (GLfloat)F(ctx, argv[1])))
+SIMPLE1(sampleCoverage, glSampleCoverage((GLfloat)F(ctx, argv[0]), (GLboolean)B(ctx, argv[1])))
+SIMPLE1(stencilMaskSeparate, glStencilMaskSeparate(U(ctx, argv[0]), U(ctx, argv[1])))
+SIMPLE1(blendColor, glBlendColor((GLfloat)F(ctx, argv[0]), (GLfloat)F(ctx, argv[1]), (GLfloat)F(ctx, argv[2]), (GLfloat)F(ctx, argv[3])))
+SIMPLE1(clearColor, glClearColor((GLfloat)F(ctx, argv[0]), (GLfloat)F(ctx, argv[1]), (GLfloat)F(ctx, argv[2]), (GLfloat)F(ctx, argv[3])))
+SIMPLE1(colorMask, glColorMask((GLboolean)B(ctx, argv[0]), (GLboolean)B(ctx, argv[1]), (GLboolean)B(ctx, argv[2]), (GLboolean)B(ctx, argv[3])))
+SIMPLE1(scissor, glScissor(I(ctx, argv[0]), I(ctx, argv[1]), I(ctx, argv[2]), I(ctx, argv[3])))
+SIMPLE1(viewport, glViewport(I(ctx, argv[0]), I(ctx, argv[1]), I(ctx, argv[2]), I(ctx, argv[3])))
+SIMPLE1(blendFuncSeparate, glBlendFuncSeparate(U(ctx, argv[0]), U(ctx, argv[1]), U(ctx, argv[2]), U(ctx, argv[3])))
+SIMPLE1(stencilFunc, glStencilFunc(U(ctx, argv[0]), I(ctx, argv[1]), U(ctx, argv[2])))
+SIMPLE1(stencilOp, glStencilOp(U(ctx, argv[0]), U(ctx, argv[1]), U(ctx, argv[2])))
+SIMPLE1(stencilFuncSeparate, glStencilFuncSeparate(U(ctx, argv[0]), U(ctx, argv[1]), I(ctx, argv[2]), U(ctx, argv[3])))
+SIMPLE1(stencilOpSeparate, glStencilOpSeparate(U(ctx, argv[0]), U(ctx, argv[1]), U(ctx, argv[2]), U(ctx, argv[3])))
+SIMPLE1(texParameteri, glTexParameteri(U(ctx, argv[0]), U(ctx, argv[1]), I(ctx, argv[2])))
+SIMPLE1(texParameterf, glTexParameterf(U(ctx, argv[0]), U(ctx, argv[1]), (GLfloat)F(ctx, argv[2])))
+SIMPLE1(vertexAttrib1f, glVertexAttrib1f(U(ctx, argv[0]), (GLfloat)F(ctx, argv[1])))
+SIMPLE1(vertexAttrib2f, glVertexAttrib2f(U(ctx, argv[0]), (GLfloat)F(ctx, argv[1]), (GLfloat)F(ctx, argv[2])))
+SIMPLE1(vertexAttrib3f, glVertexAttrib3f(U(ctx, argv[0]), (GLfloat)F(ctx, argv[1]), (GLfloat)F(ctx, argv[2]), (GLfloat)F(ctx, argv[3])))
+SIMPLE1(vertexAttrib4f, glVertexAttrib4f(U(ctx, argv[0]), (GLfloat)F(ctx, argv[1]), (GLfloat)F(ctx, argv[2]), (GLfloat)F(ctx, argv[3]), (GLfloat)F(ctx, argv[4])))
+SIMPLE1(vertexAttribPointer, glVertexAttribPointer(U(ctx, argv[0]), I(ctx, argv[1]), U(ctx, argv[2]), (GLboolean)B(ctx, argv[3]), I(ctx, argv[4]), (const void *)(intptr_t)F(ctx, argv[5])))
+SIMPLE1(copyTexImage2D, glCopyTexImage2D(U(ctx, argv[0]), I(ctx, argv[1]), U(ctx, argv[2]), I(ctx, argv[3]), I(ctx, argv[4]), I(ctx, argv[5]), I(ctx, argv[6]), I(ctx, argv[7])))
+SIMPLE1(copyTexSubImage2D, glCopyTexSubImage2D(U(ctx, argv[0]), I(ctx, argv[1]), I(ctx, argv[2]), I(ctx, argv[3]), I(ctx, argv[4]), I(ctx, argv[5]), I(ctx, argv[6]), I(ctx, argv[7])))
+
+FN(activeTexture)
+{
+    CTX;
+    uint32_t t = U(ctx, argv[0]);
+    if (t >= GL_TEXTURE0 && t < GL_TEXTURE0 + MAX_UNITS)
+        c->unit = (int)(t - GL_TEXTURE0);
+    glActiveTexture(t);
+    return JS_UNDEFINED;
+}
+
+static inline void note_draw(WglCtx *c)
+{
+    mvmz_webgl_stats.draws++;
+    if (JS_IsNull(c->fb))
+        g_main = c;
+}
+
+FN(clear)
+{
+    CTX;
+    TIMED(glClear(U(ctx, argv[0])));
+    if (JS_IsNull(c->fb))
+        g_main = c;
+    return JS_UNDEFINED;
+}
+
+FN(drawArrays)
+{
+    CTX;
+    TIMED(glDrawArrays(U(ctx, argv[0]), I(ctx, argv[1]), I(ctx, argv[2])));
+    note_draw(c);
+    return JS_UNDEFINED;
+}
+
+FN(drawElements)
+{
+    CTX;
+    TIMED(glDrawElements(U(ctx, argv[0]), I(ctx, argv[1]), U(ctx, argv[2]), (const void *)(intptr_t)F(ctx, argv[3])));
+    note_draw(c);
+    return JS_UNDEFINED;
+}
+
+FN(getError)
+{
+    CTX;
+    return JS_NewUint32(ctx, glGetError());
+}
+
+FN(isEnabled)
+{
+    CTX;
+    return JS_NewBool(ctx, glIsEnabled(U(ctx, argv[0])));
+}
+
+FN(isContextLost)
+{
+    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    if (!c)
+        return JS_EXCEPTION;
+    return JS_NewBool(ctx, c->lost);
+}
+
+FN(pixelStorei)
+{
+    CTX;
+    uint32_t p = U(ctx, argv[0]);
+    int32_t v = I(ctx, argv[1]);
+    switch (p) {
+    case WEBGL_UNPACK_FLIP_Y: c->flip_y = v != 0; break;
+    case WEBGL_UNPACK_PREMULTIPLY_ALPHA: c->premul = v != 0; break;
+    case WEBGL_UNPACK_COLORSPACE_CONVERSION: c->colorspace = v; break;
+    default: glPixelStorei(p, v);
+    }
+    return JS_UNDEFINED;
+}
+
+// ------------------------------------------------------------------ objects
+#define CREATE(fname, kind, gen)                \
+    FN(fname)                                   \
+    {                                           \
+        CTX;                                    \
+        GLuint n = 0;                           \
+        gen;                                    \
+        return new_obj(ctx, kind, n);           \
+    }
+CREATE(createBuffer, K_BUFFER, glGenBuffers(1, &n))
+CREATE(createTexture, K_TEXTURE, glGenTextures(1, &n))
+CREATE(createFramebuffer, K_FRAMEBUFFER, glGenFramebuffers(1, &n))
+CREATE(createRenderbuffer, K_RENDERBUFFER, glGenRenderbuffers(1, &n))
+CREATE(createProgram, K_PROGRAM, n = glCreateProgram())
+
+FN(createShader)
+{
+    CTX;
+    GLuint n = glCreateShader(U(ctx, argv[0]));
+    return n ? new_obj(ctx, K_SHADER, n) : JS_NULL;
+}
+
+// clear every shadow slot that holds `v`
+static void unshadow(JSContext *ctx, WglCtx *c, JSValueConst v)
+{
+    JSValue *slots[] = {&c->fb, &c->array_buf, &c->elem_buf, &c->rb, &c->program, &c->vao};
+    for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++)
+        if (JS_IsObject(*slots[i]) && JS_VALUE_GET_PTR(*slots[i]) == JS_VALUE_GET_PTR(v)) {
+            JS_FreeValue(ctx, *slots[i]);
+            *slots[i] = JS_NULL;
+        }
+    for (int i = 0; i < MAX_UNITS; i++) {
+        if (JS_IsObject(c->tex2d[i]) && JS_VALUE_GET_PTR(c->tex2d[i]) == JS_VALUE_GET_PTR(v)) {
+            JS_FreeValue(ctx, c->tex2d[i]);
+            c->tex2d[i] = JS_NULL;
+        }
+        if (JS_IsObject(c->cube[i]) && JS_VALUE_GET_PTR(c->cube[i]) == JS_VALUE_GET_PTR(v)) {
+            JS_FreeValue(ctx, c->cube[i]);
+            c->cube[i] = JS_NULL;
+        }
+    }
+}
+
+static JSValue delete_obj(JSContext *ctx, JSValueConst this_val, JSValueConst v, int kind)
+{
+    CTX;
+    if (JS_IsNull(v) || JS_IsUndefined(v))
+        return JS_UNDEFINED;
+    GlObj *o = JS_GetOpaque(v, k_class_id[kind]);
+    if (!o)
+        return TYPE_ERR();
+    if (o->deleted)
+        return JS_UNDEFINED;
+    o->deleted = 1;
+    GLuint n = o->name;
+    int was_fb = kind == K_FRAMEBUFFER && JS_IsObject(c->fb) && JS_VALUE_GET_PTR(c->fb) == JS_VALUE_GET_PTR(v);
+    unshadow(ctx, c, v);
+    switch (kind) {
+    case K_BUFFER: glDeleteBuffers(1, &n); break;
+    case K_TEXTURE: glDeleteTextures(1, &n); break;
+    case K_FRAMEBUFFER:
+        glDeleteFramebuffers(1, &n);
+        if (was_fb)   // deleting the bound framebuffer reverts to the default one
+            bind_current_fb(ctx, c);
+        break;
+    case K_RENDERBUFFER: glDeleteRenderbuffers(1, &n); break;
+    case K_SHADER: glDeleteShader(n); break;
+    case K_PROGRAM: glDeleteProgram(n); break;
+    case K_VAO: if (p_glDeleteVertexArraysOES) p_glDeleteVertexArraysOES(1, &n); break;
+    }
+    return JS_UNDEFINED;
+}
+FN(deleteBuffer) { return delete_obj(ctx, this_val, argv[0], K_BUFFER); }
+FN(deleteTexture) { return delete_obj(ctx, this_val, argv[0], K_TEXTURE); }
+FN(deleteFramebuffer) { return delete_obj(ctx, this_val, argv[0], K_FRAMEBUFFER); }
+FN(deleteRenderbuffer) { return delete_obj(ctx, this_val, argv[0], K_RENDERBUFFER); }
+FN(deleteShader) { return delete_obj(ctx, this_val, argv[0], K_SHADER); }
+FN(deleteProgram) { return delete_obj(ctx, this_val, argv[0], K_PROGRAM); }
+
+static JSValue is_obj(JSContext *ctx, JSValueConst this_val, JSValueConst v, int kind)
+{
+    CTX;
+    GlObj *o = JS_GetOpaque(v, k_class_id[kind]);
+    return JS_NewBool(ctx, o && !o->deleted && o->name);
+}
+FN(isBuffer) { return is_obj(ctx, this_val, argv[0], K_BUFFER); }
+FN(isTexture) { return is_obj(ctx, this_val, argv[0], K_TEXTURE); }
+FN(isFramebuffer) { return is_obj(ctx, this_val, argv[0], K_FRAMEBUFFER); }
+FN(isRenderbuffer) { return is_obj(ctx, this_val, argv[0], K_RENDERBUFFER); }
+FN(isShader) { return is_obj(ctx, this_val, argv[0], K_SHADER); }
+FN(isProgram) { return is_obj(ctx, this_val, argv[0], K_PROGRAM); }
+
+FN(bindBuffer)
+{
+    CTX;
+    uint32_t target = U(ctx, argv[0]);
+    GLuint n;
+    if (obj_arg(ctx, argv[1], K_BUFFER, &n))
+        return TYPE_ERR();
+    glBindBuffer(target, n);
+    set_shadow(ctx, target == GL_ELEMENT_ARRAY_BUFFER ? &c->elem_buf : &c->array_buf, argv[1]);
+    return JS_UNDEFINED;
+}
+
+FN(bindTexture)
+{
+    CTX;
+    uint32_t target = U(ctx, argv[0]);
+    GLuint n;
+    if (obj_arg(ctx, argv[1], K_TEXTURE, &n))
+        return TYPE_ERR();
+    glBindTexture(target, n);
+    set_shadow(ctx, target == GL_TEXTURE_CUBE_MAP ? &c->cube[c->unit] : &c->tex2d[c->unit], argv[1]);
+    return JS_UNDEFINED;
+}
+
+FN(bindFramebuffer)
+{
+    CTX;
+    GLuint n;
+    if (obj_arg(ctx, argv[1], K_FRAMEBUFFER, &n))
+        return TYPE_ERR();
+    set_shadow(ctx, &c->fb, argv[1]);
+    if (!n) {
+        ensure_default_fb(ctx, c);
+        n = c->fbo;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, n);
+    return JS_UNDEFINED;
+}
+
+FN(bindRenderbuffer)
+{
+    CTX;
+    GLuint n;
+    if (obj_arg(ctx, argv[1], K_RENDERBUFFER, &n))
+        return TYPE_ERR();
+    glBindRenderbuffer(GL_RENDERBUFFER, n);
+    set_shadow(ctx, &c->rb, argv[1]);
+    return JS_UNDEFINED;
+}
+
+FN(bufferData)
+{
+    CTX;
+    uint32_t target = U(ctx, argv[0]), usage = U(ctx, argv[2]);
+    if (JS_IsNumber(argv[1])) {
+        double n = F(ctx, argv[1]);
+        if (n < 0)
+            n = 0;
+        // WebGL zero-fills a buffer created by size
+        void *z = calloc(1, (size_t)n ? (size_t)n : 1);
+        TIMED(glBufferData(target, (GLsizeiptr)n, z, usage));
+        free(z);
+        return JS_UNDEFINED;
+    }
+    uint8_t *p;
+    size_t len;
+    if (get_bytes(ctx, argv[1], &p, &len))
+        return TYPE_ERR();
+    TIMED(glBufferData(target, (GLsizeiptr)len, p, usage));
+    return JS_UNDEFINED;
+}
+
+FN(bufferSubData)
+{
+    CTX;
+    uint8_t *p;
+    size_t len;
+    if (get_bytes(ctx, argv[2], &p, &len))
+        return TYPE_ERR();
+    TIMED(glBufferSubData(U(ctx, argv[0]), (GLintptr)F(ctx, argv[1]), (GLsizeiptr)len, p));
+    return JS_UNDEFINED;
+}
+
+FN(getBufferParameter)
+{
+    CTX;
+    GLint v = 0;
+    glGetBufferParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), &v);
+    return JS_NewInt32(ctx, v);
+}
+
+FN(getTexParameter)
+{
+    CTX;
+    GLint v = 0;
+    glGetTexParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), &v);
+    return JS_NewInt32(ctx, v);
+}
+
+FN(framebufferTexture2D)
+{
+    CTX;
+    GLuint n;
+    if (obj_arg(ctx, argv[3], K_TEXTURE, &n))
+        return TYPE_ERR();
+    glFramebufferTexture2D(U(ctx, argv[0]), U(ctx, argv[1]), U(ctx, argv[2]), n, I(ctx, argv[4]));
+    return JS_UNDEFINED;
+}
+
+FN(framebufferRenderbuffer)
+{
+    CTX;
+    GLuint n;
+    if (obj_arg(ctx, argv[3], K_RENDERBUFFER, &n))
+        return TYPE_ERR();
+    uint32_t target = U(ctx, argv[0]), att = U(ctx, argv[1]), rbt = U(ctx, argv[2]);
+    if (att == WEBGL_DEPTH_STENCIL_ATTACHMENT) {
+        if (g_has_packed_ds)
+            glFramebufferRenderbuffer(target, GL_DEPTH_ATTACHMENT, rbt, n);
+        glFramebufferRenderbuffer(target, GL_STENCIL_ATTACHMENT, rbt, n);
+    } else {
+        glFramebufferRenderbuffer(target, att, rbt, n);
+    }
+    return JS_UNDEFINED;
+}
+
+FN(renderbufferStorage)
+{
+    CTX;
+    uint32_t fmt = U(ctx, argv[1]);
+    if (fmt == WEBGL_DEPTH_STENCIL)
+        fmt = g_has_packed_ds ? GL_DEPTH24_STENCIL8_OES : GL_STENCIL_INDEX8;
+    glRenderbufferStorage(U(ctx, argv[0]), fmt, I(ctx, argv[2]), I(ctx, argv[3]));
+    return JS_UNDEFINED;
+}
+
+FN(getRenderbufferParameter)
+{
+    CTX;
+    GLint v = 0;
+    glGetRenderbufferParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), &v);
+    return JS_NewInt32(ctx, v);
+}
+
+FN(checkFramebufferStatus)
+{
+    CTX;
+    return JS_NewUint32(ctx, glCheckFramebufferStatus(U(ctx, argv[0])));
+}
+
+FN(getFramebufferAttachmentParameter)
+{
+    CTX;
+    GLint v = 0;
+    glGetFramebufferAttachmentParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), U(ctx, argv[2]), &v);
+    return JS_NewInt32(ctx, v);
+}
+
+// ------------------------------------------------------------------ shaders and programs
+static GLuint shader_arg(JSContext *ctx, JSValueConst v, int kind, int *bad)
+{
+    GLuint n = 0;
+    *bad = obj_arg(ctx, v, kind, &n) != 0 || JS_IsNull(v) || JS_IsUndefined(v);
+    return n;
+}
+
+FN(shaderSource)
+{
+    CTX;
+    int bad;
+    GLuint s = shader_arg(ctx, argv[0], K_SHADER, &bad);
+    if (bad)
+        return TYPE_ERR();
+    size_t len;
+    const char *src = JS_ToCStringLen(ctx, &len, argv[1]);
+    if (!src)
+        return JS_EXCEPTION;
+    // WebGL GLSL ES 1.00 goes to GLES2 as is (both are GLSL ES 1.00)
+    const GLchar *srcs[1] = {src};
+    GLint lens[1] = {(GLint)len};
+    glShaderSource(s, 1, srcs, lens);
+    JS_FreeCString(ctx, src);
+    return JS_UNDEFINED;
+}
+
+FN(getShaderSource)
+{
+    CTX;
+    int bad;
+    GLuint s = shader_arg(ctx, argv[0], K_SHADER, &bad);
+    if (bad)
+        return TYPE_ERR();
+    GLint len = 0;
+    glGetShaderiv(s, GL_SHADER_SOURCE_LENGTH, &len);
+    char *buf = malloc((size_t)len + 1);
+    if (!buf)
+        return JS_ThrowOutOfMemory(ctx);
+    buf[0] = 0;
+    glGetShaderSource(s, len + 1, NULL, buf);
+    JSValue r = JS_NewString(ctx, buf);
+    free(buf);
+    return r;
+}
+
+FN(compileShader)
+{
+    CTX;
+    int bad;
+    GLuint s = shader_arg(ctx, argv[0], K_SHADER, &bad);
+    if (bad)
+        return TYPE_ERR();
+    TIMED(glCompileShader(s));
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024] = "";
+        glGetShaderInfoLog(s, sizeof log, NULL, log);
+        mvmz_log("webgl: shader compile failed: %s", log);
+    }
+    return JS_UNDEFINED;
+}
+
+FN(getShaderParameter)
+{
+    CTX;
+    int bad;
+    GLuint s = shader_arg(ctx, argv[0], K_SHADER, &bad);
+    if (bad)
+        return TYPE_ERR();
+    uint32_t p = U(ctx, argv[1]);
+    GLint v = 0;
+    glGetShaderiv(s, p, &v);
+    if (p == GL_COMPILE_STATUS || p == GL_DELETE_STATUS)
+        return JS_NewBool(ctx, v);
+    return JS_NewInt32(ctx, v);
+}
+
+static JSValue info_log(JSContext *ctx, GLuint n, int program)
+{
+    GLint len = 0;
+    if (program)
+        glGetProgramiv(n, GL_INFO_LOG_LENGTH, &len);
+    else
+        glGetShaderiv(n, GL_INFO_LOG_LENGTH, &len);
+    char *buf = malloc((size_t)len + 1);
+    if (!buf)
+        return JS_ThrowOutOfMemory(ctx);
+    buf[0] = 0;
+    if (program)
+        glGetProgramInfoLog(n, len + 1, NULL, buf);
+    else
+        glGetShaderInfoLog(n, len + 1, NULL, buf);
+    JSValue r = JS_NewString(ctx, buf);
+    free(buf);
+    return r;
+}
+
+FN(getShaderInfoLog)
+{
+    CTX;
+    int bad;
+    GLuint s = shader_arg(ctx, argv[0], K_SHADER, &bad);
+    return bad ? TYPE_ERR() : info_log(ctx, s, 0);
+}
+
+FN(getProgramInfoLog)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    return bad ? TYPE_ERR() : info_log(ctx, p, 1);
+}
+
+FN(attachShader)
+{
+    CTX;
+    int b1, b2;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &b1), s = shader_arg(ctx, argv[1], K_SHADER, &b2);
+    if (b1 || b2)
+        return TYPE_ERR();
+    glAttachShader(p, s);
+    return JS_UNDEFINED;
+}
+
+FN(detachShader)
+{
+    CTX;
+    int b1, b2;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &b1), s = shader_arg(ctx, argv[1], K_SHADER, &b2);
+    if (b1 || b2)
+        return TYPE_ERR();
+    glDetachShader(p, s);
+    return JS_UNDEFINED;
+}
+
+FN(getAttachedShaders)
+{
+    CTX;
+    return JS_NewArray(ctx);   // not used by the measured games
+}
+
+FN(linkProgram)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    if (bad)
+        return TYPE_ERR();
+    TIMED(glLinkProgram(p));
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024] = "";
+        glGetProgramInfoLog(p, sizeof log, NULL, log);
+        mvmz_log("webgl: program link failed: %s", log);
+    }
+    return JS_UNDEFINED;
+}
+
+FN(validateProgram)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    if (bad)
+        return TYPE_ERR();
+    glValidateProgram(p);
+    return JS_UNDEFINED;
+}
+
+FN(getProgramParameter)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    if (bad)
+        return TYPE_ERR();
+    uint32_t n = U(ctx, argv[1]);
+    GLint v = 0;
+    glGetProgramiv(p, n, &v);
+    if (n == GL_LINK_STATUS || n == GL_DELETE_STATUS || n == GL_VALIDATE_STATUS)
+        return JS_NewBool(ctx, v);
+    return JS_NewInt32(ctx, v);
+}
+
+FN(useProgram)
+{
+    CTX;
+    GLuint n;
+    if (obj_arg(ctx, argv[0], K_PROGRAM, &n))
+        return TYPE_ERR();
+    glUseProgram(n);
+    set_shadow(ctx, &c->program, argv[0]);
+    return JS_UNDEFINED;
+}
+
+FN(bindAttribLocation)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    if (bad)
+        return TYPE_ERR();
+    const char *name = JS_ToCString(ctx, argv[2]);
+    if (!name)
+        return JS_EXCEPTION;
+    glBindAttribLocation(p, U(ctx, argv[1]), name);
+    JS_FreeCString(ctx, name);
+    return JS_UNDEFINED;
+}
+
+FN(getAttribLocation)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    if (bad)
+        return TYPE_ERR();
+    const char *name = JS_ToCString(ctx, argv[1]);
+    if (!name)
+        return JS_EXCEPTION;
+    GLint l = glGetAttribLocation(p, name);
+    JS_FreeCString(ctx, name);
+    return JS_NewInt32(ctx, l);
+}
+
+FN(getUniformLocation)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    if (bad)
+        return TYPE_ERR();
+    const char *name = JS_ToCString(ctx, argv[1]);
+    if (!name)
+        return JS_EXCEPTION;
+    GLint l = glGetUniformLocation(p, name);
+    JS_FreeCString(ctx, name);
+    if (l < 0)
+        return JS_NULL;
+    GlLoc *o = malloc(sizeof *o);
+    if (!o)
+        return JS_ThrowOutOfMemory(ctx);
+    o->loc = l;
+    JSValue v = JS_NewObjectClass(ctx, g_loc_class);
+    if (JS_IsException(v)) {
+        free(o);
+        return v;
+    }
+    JS_SetOpaque(v, o);
+    return v;
+}
+
+static JSValue active_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int uniform)
+{
+    CTX;
+    int bad;
+    GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
+    if (bad)
+        return TYPE_ERR();
+    char name[256] = "";
+    GLsizei len = 0;
+    GLint size = 0;
+    GLenum type = 0;
+    if (uniform)
+        glGetActiveUniform(p, U(ctx, argv[1]), sizeof name - 4, &len, &size, &type, name);
+    else
+        glGetActiveAttrib(p, U(ctx, argv[1]), sizeof name - 4, &len, &size, &type, name);
+    if (!len)
+        return JS_NULL;
+    // WebGL: array uniforms are reported as "name[0]" (some GL drivers leave the suffix out)
+    if (uniform && size > 1 && name[len - 1] != ']')
+        strcat(name, "[0]");
+    JSValue o = JS_NewObjectClass(ctx, g_info_class);
+    if (JS_IsException(o))
+        return o;
+    JS_DefinePropertyValueStr(ctx, o, "name", JS_NewString(ctx, name), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(ctx, o, "size", JS_NewInt32(ctx, size), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(ctx, o, "type", JS_NewUint32(ctx, type), JS_PROP_ENUMERABLE);
+    return o;
+}
+FN(getActiveAttrib) { return active_info(ctx, this_val, argc, argv, 0); }
+FN(getActiveUniform) { return active_info(ctx, this_val, argc, argv, 1); }
+
+FN(getShaderPrecisionFormat)
+{
+    CTX;
+    GLint range[2] = {0, 0}, prec = 0;
+    glGetShaderPrecisionFormat(U(ctx, argv[0]), U(ctx, argv[1]), range, &prec);
+    JSValue o = JS_NewObjectClass(ctx, g_prec_class);
+    if (JS_IsException(o))
+        return o;
+    JS_DefinePropertyValueStr(ctx, o, "rangeMin", JS_NewInt32(ctx, range[0]), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(ctx, o, "rangeMax", JS_NewInt32(ctx, range[1]), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(ctx, o, "precision", JS_NewInt32(ctx, prec), JS_PROP_ENUMERABLE);
+    return o;
+}
+
+FN(getUniform)
+{
+    CTX;
+    return JS_NULL;   // not used by the measured games
+}
+
+FN(getVertexAttrib)
+{
+    CTX;
+    return JS_NULL;   // not used by the measured games
+}
+
+FN(getVertexAttribOffset)
+{
+    CTX;
+    void *p = NULL;
+    glGetVertexAttribPointerv(U(ctx, argv[0]), U(ctx, argv[1]), &p);
+    return JS_NewInt64(ctx, (int64_t)(intptr_t)p);
+}
+
+// ------------------------------------------------------------------ uniforms
+static inline int loc_arg(JSValueConst v, GLint *loc)
+{
+    GlLoc *l = JS_GetOpaque(v, g_loc_class);
+    if (!l)
+        return -1;   // null location: the call is a no-op in WebGL
+    *loc = l->loc;
+    return 0;
+}
+
+#define UNIFORM_F(n, ...)                                      \
+    FN(uniform##n##f)                                          \
+    {                                                          \
+        CTX;                                                   \
+        GLint l;                                               \
+        if (loc_arg(argv[0], &l))                              \
+            return JS_UNDEFINED;                               \
+        glUniform##n##f(l, __VA_ARGS__);                       \
+        return JS_UNDEFINED;                                   \
+    }
+#define UNIFORM_I(n, ...)                                      \
+    FN(uniform##n##i)                                          \
+    {                                                          \
+        CTX;                                                   \
+        GLint l;                                               \
+        if (loc_arg(argv[0], &l))                              \
+            return JS_UNDEFINED;                               \
+        glUniform##n##i(l, __VA_ARGS__);                       \
+        return JS_UNDEFINED;                                   \
+    }
+#define AF(i) (GLfloat)F(ctx, argv[i])
+#define AI(i) I(ctx, argv[i])
+UNIFORM_F(1, AF(1))
+UNIFORM_F(2, AF(1), AF(2))
+UNIFORM_F(3, AF(1), AF(2), AF(3))
+UNIFORM_F(4, AF(1), AF(2), AF(3), AF(4))
+UNIFORM_I(1, AI(1))
+UNIFORM_I(2, AI(1), AI(2))
+UNIFORM_I(3, AI(1), AI(2), AI(3))
+UNIFORM_I(4, AI(1), AI(2), AI(3), AI(4))
+
+// Float32Array / Int32Array (direct) or a plain array (converted). Returns the element count.
+static int get_floats(JSContext *ctx, JSValueConst v, const GLfloat **out)
+{
+    if (JS_GetTypedArrayType(v) == JS_TYPED_ARRAY_FLOAT32) {
+        uint8_t *p;
+        size_t len;
+        if (get_bytes(ctx, v, &p, &len))
+            return -1;
+        *out = (const GLfloat *)p;
+        return (int)(len / 4);
+    }
+    int64_t n = 0;
+    if (JS_GetLength(ctx, v, &n) || n < 0) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    GLfloat *f = scratch((size_t)n * sizeof(GLfloat) + 4);
+    for (int64_t i = 0; i < n; i++) {
+        JSValue e = JS_GetPropertyInt64(ctx, v, i);
+        f[i] = (GLfloat)F(ctx, e);
+        JS_FreeValue(ctx, e);
+    }
+    *out = f;
+    return (int)n;
+}
+
+static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
+{
+    if (JS_GetTypedArrayType(v) == JS_TYPED_ARRAY_INT32) {
+        uint8_t *p;
+        size_t len;
+        if (get_bytes(ctx, v, &p, &len))
+            return -1;
+        *out = (const GLint *)p;
+        return (int)(len / 4);
+    }
+    int64_t n = 0;
+    if (JS_GetLength(ctx, v, &n) || n < 0) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    GLint *f = scratch((size_t)n * sizeof(GLint) + 4);
+    for (int64_t i = 0; i < n; i++) {
+        JSValue e = JS_GetPropertyInt64(ctx, v, i);
+        f[i] = I(ctx, e);
+        JS_FreeValue(ctx, e);
+    }
+    *out = f;
+    return (int)n;
+}
+
+#define UNIFORM_FV(n)                                          \
+    FN(uniform##n##fv)                                         \
+    {                                                          \
+        CTX;                                                   \
+        GLint l;                                               \
+        if (loc_arg(argv[0], &l))                              \
+            return JS_UNDEFINED;                               \
+        const GLfloat *d;                                      \
+        int cnt = get_floats(ctx, argv[1], &d);                \
+        if (cnt < 0)                                           \
+            return TYPE_ERR();                                 \
+        if (cnt >= n)                                          \
+            glUniform##n##fv(l, cnt / n, d);                   \
+        return JS_UNDEFINED;                                   \
+    }
+#define UNIFORM_IV(n)                                          \
+    FN(uniform##n##iv)                                         \
+    {                                                          \
+        CTX;                                                   \
+        GLint l;                                               \
+        if (loc_arg(argv[0], &l))                              \
+            return JS_UNDEFINED;                               \
+        const GLint *d;                                        \
+        int cnt = get_ints(ctx, argv[1], &d);                  \
+        if (cnt < 0)                                           \
+            return TYPE_ERR();                                 \
+        if (cnt >= n)                                          \
+            glUniform##n##iv(l, cnt / n, d);                   \
+        return JS_UNDEFINED;                                   \
+    }
+#define UNIFORM_MAT(n)                                         \
+    FN(uniformMatrix##n##fv)                                   \
+    {                                                          \
+        CTX;                                                   \
+        GLint l;                                               \
+        if (loc_arg(argv[0], &l))                              \
+            return JS_UNDEFINED;                               \
+        const GLfloat *d;                                      \
+        int cnt = get_floats(ctx, argv[2], &d);                \
+        if (cnt < 0)                                           \
+            return TYPE_ERR();                                 \
+        if (cnt >= n * n)                                      \
+            glUniformMatrix##n##fv(l, cnt / (n * n), GL_FALSE, d); \
+        return JS_UNDEFINED;                                   \
+    }
+UNIFORM_FV(1) UNIFORM_FV(2) UNIFORM_FV(3) UNIFORM_FV(4)
+UNIFORM_IV(1) UNIFORM_IV(2) UNIFORM_IV(3) UNIFORM_IV(4)
+UNIFORM_MAT(2) UNIFORM_MAT(3) UNIFORM_MAT(4)
+
+#define VATTRIB_FV(n)                                          \
+    FN(vertexAttrib##n##fv)                                    \
+    {                                                          \
+        CTX;                                                   \
+        const GLfloat *d;                                      \
+        int cnt = get_floats(ctx, argv[1], &d);                \
+        if (cnt < n)                                           \
+            return TYPE_ERR();                                 \
+        glVertexAttrib##n##fv(U(ctx, argv[0]), d);             \
+        return JS_UNDEFINED;                                   \
+    }
+VATTRIB_FV(1) VATTRIB_FV(2) VATTRIB_FV(3) VATTRIB_FV(4)
+
+// ------------------------------------------------------------------ textures
+static JSValue get_prop(JSContext *ctx, JSValueConst o, const char *name)
+{
+    return JS_GetPropertyStr(ctx, o, name);
+}
+
+static int get_int_prop(JSContext *ctx, JSValueConst o, const char *name)
+{
+    JSValue v = get_prop(ctx, o, name);
+    int r = JS_IsUndefined(v) || JS_IsNull(v) ? 0 : I(ctx, v);
+    JS_FreeValue(ctx, v);
+    return r;
+}
+
+// Pixels of a DOM source, converted for upload (premultiplied if asked, flipped if asked).
+// Returns a pointer valid until the next scratch use; NULL with *w,*h = 0 for an empty source.
+static const uint8_t *source_pixels(JSContext *ctx, WglCtx *c, JSValueConst src, int *w, int *h)
+{
+    *w = *h = 0;
+    if (!JS_IsObject(src))
+        return NULL;
+    const uint8_t *px = NULL;
+    size_t len = 0;
+    int premul_src = 0;
+    JSValue rgba = get_prop(ctx, src, "__rgba");
+    JSValue keep = JS_UNDEFINED;
+    if (JS_IsObject(rgba)) {
+        *w = get_int_prop(ctx, src, "__w");
+        *h = get_int_prop(ctx, src, "__h");
+        JSValue pm = get_prop(ctx, src, "__premul");
+        premul_src = JS_ToBool(ctx, pm) > 0;
+        JS_FreeValue(ctx, pm);
+        uint8_t *p;
+        keep = rgba;
+        if (!get_bytes(ctx, rgba, &p, &len))
+            px = p;
+    } else {
+        JSValue data = get_prop(ctx, src, "data");
+        if (JS_GetTypedArrayType(data) >= 0) {
+            uint8_t *p;
+            if (!get_bytes(ctx, data, &p, &len)) {
+                px = p;
+                keep = JS_DupValue(ctx, data);
+            }
+        }
+        JS_FreeValue(ctx, data);
+        *w = get_int_prop(ctx, src, "naturalWidth");
+        *h = get_int_prop(ctx, src, "naturalHeight");
+        if (!*w || !*h) {
+            *w = get_int_prop(ctx, src, "videoWidth");
+            *h = get_int_prop(ctx, src, "videoHeight");
+        }
+        if (!*w || !*h) {
+            *w = get_int_prop(ctx, src, "width");
+            *h = get_int_prop(ctx, src, "height");
+        }
+        JS_FreeValue(ctx, rgba);
+    }
+    if (*w <= 0 || *h <= 0) {
+        *w = *h = 0;
+        JS_FreeValue(ctx, keep);
+        return NULL;
+    }
+    size_t n = (size_t)*w * (size_t)*h * 4;
+    uint8_t *out = scratch(n);
+    if (!out) {
+        *w = *h = 0;
+        JS_FreeValue(ctx, keep);
+        return NULL;
+    }
+    if (!px || len < n) {
+        memset(out, 0, n);   // no pixels yet: transparent black
+    } else if (c->premul && !premul_src) {
+        for (size_t i = 0; i < n; i += 4) {
+            unsigned a = px[i + 3];
+            out[i] = (uint8_t)((px[i] * a + 127) / 255);
+            out[i + 1] = (uint8_t)((px[i + 1] * a + 127) / 255);
+            out[i + 2] = (uint8_t)((px[i + 2] * a + 127) / 255);
+            out[i + 3] = (uint8_t)a;
+        }
+    } else if (!c->premul && premul_src) {
+        for (size_t i = 0; i < n; i += 4) {
+            unsigned a = px[i + 3];
+            if (a == 0) {
+                out[i] = out[i + 1] = out[i + 2] = 0;
+            } else {
+                unsigned r = (px[i] * 255 + a / 2) / a, g = (px[i + 1] * 255 + a / 2) / a, b = (px[i + 2] * 255 + a / 2) / a;
+                out[i] = (uint8_t)(r > 255 ? 255 : r);
+                out[i + 1] = (uint8_t)(g > 255 ? 255 : g);
+                out[i + 2] = (uint8_t)(b > 255 ? 255 : b);
+            }
+            out[i + 3] = (uint8_t)a;
+        }
+    } else {
+        memcpy(out, px, n);
+    }
+    JS_FreeValue(ctx, keep);
+    if (c->flip_y) {
+        size_t row = (size_t)*w * 4;
+        uint8_t tmp[4096 * 4];
+        for (int y = 0; y < *h / 2 && row <= sizeof tmp; y++) {
+            uint8_t *a = out + (size_t)y * row, *b = out + (size_t)(*h - 1 - y) * row;
+            memcpy(tmp, a, row);
+            memcpy(a, b, row);
+            memcpy(b, tmp, row);
+        }
+    }
+    return out;
+}
+
+// Raw ArrayBufferView data: premultiplied/flipped as the pixel store asks (RGBA/UNSIGNED_BYTE).
+static const uint8_t *view_pixels(JSContext *ctx, WglCtx *c, JSValueConst view, int w, int h, uint32_t fmt,
+                                  uint32_t type, int *bad)
+{
+    *bad = 0;
+    if (JS_IsNull(view) || JS_IsUndefined(view))
+        return NULL;
+    uint8_t *p;
+    size_t len;
+    if (get_bytes(ctx, view, &p, &len)) {
+        *bad = 1;
+        return NULL;
+    }
+    if (!(c->premul || c->flip_y) || fmt != GL_RGBA || type != GL_UNSIGNED_BYTE)
+        return p;
+    size_t n = (size_t)w * (size_t)h * 4;
+    if (len < n) {
+        *bad = 1;
+        return NULL;
+    }
+    uint8_t *out = scratch(n);
+    if (!out)
+        return p;
+    if (c->premul) {
+        for (size_t i = 0; i < n; i += 4) {
+            unsigned a = p[i + 3];
+            out[i] = (uint8_t)((p[i] * a + 127) / 255);
+            out[i + 1] = (uint8_t)((p[i + 1] * a + 127) / 255);
+            out[i + 2] = (uint8_t)((p[i + 2] * a + 127) / 255);
+            out[i + 3] = (uint8_t)a;
+        }
+    } else {
+        memcpy(out, p, n);
+    }
+    if (c->flip_y) {
+        size_t row = (size_t)w * 4;
+        uint8_t tmp[4096 * 4];
+        for (int y = 0; y < h / 2 && row <= sizeof tmp; y++) {
+            uint8_t *a = out + (size_t)y * row, *b = out + (size_t)(h - 1 - y) * row;
+            memcpy(tmp, a, row);
+            memcpy(a, b, row);
+            memcpy(b, tmp, row);
+        }
+    }
+    return out;
+}
+
+static int g_warned_format;
+
+FN(texImage2D)
+{
+    CTX;
+    uint32_t target = U(ctx, argv[0]);
+    int32_t level = I(ctx, argv[1]);
+    uint32_t ifmt = U(ctx, argv[2]);
+    if (argc >= 9) {
+        int32_t w = I(ctx, argv[3]), h = I(ctx, argv[4]), border = I(ctx, argv[5]);
+        uint32_t fmt = U(ctx, argv[6]), type = U(ctx, argv[7]);
+        int bad;
+        const uint8_t *px = view_pixels(ctx, c, argv[8], w, h, fmt, type, &bad);
+        if (bad)
+            return TYPE_ERR();
+        if (!px && w > 0 && h > 0) {
+            // WebGL: a null source means zero-filled texels, not undefined ones
+            size_t bpp = fmt == GL_RGBA ? 4 : fmt == GL_RGB ? 3 : fmt == GL_LUMINANCE_ALPHA ? 2 : 1;
+            if (type != GL_UNSIGNED_BYTE)
+                bpp = type == GL_FLOAT ? bpp * 4 : 2;
+            size_t n = (size_t)w * (size_t)h * bpp;
+            uint8_t *z = scratch(n);
+            if (z) {
+                memset(z, 0, n);
+                px = z;
+            }
+        }
+        TIMED(glTexImage2D(target, level, (GLint)ifmt, w, h, border, fmt, type, px));
+        if (px)
+            mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
+        return JS_UNDEFINED;
+    }
+    uint32_t fmt = U(ctx, argv[3]), type = U(ctx, argv[4]);
+    if ((fmt != GL_RGBA || type != GL_UNSIGNED_BYTE) && !g_warned_format) {
+        g_warned_format = 1;
+        mvmz_log("webgl: texImage2D from an element with format 0x%x type 0x%x: uploading RGBA", fmt, type);
+    }
+    int w, h;
+    const uint8_t *px = source_pixels(ctx, c, argv[5], &w, &h);
+    TIMED(glTexImage2D(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px));
+    mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
+    return JS_UNDEFINED;
+}
+
+FN(texSubImage2D)
+{
+    CTX;
+    uint32_t target = U(ctx, argv[0]);
+    int32_t level = I(ctx, argv[1]), x = I(ctx, argv[2]), y = I(ctx, argv[3]);
+    if (argc >= 9) {
+        int32_t w = I(ctx, argv[4]), h = I(ctx, argv[5]);
+        uint32_t fmt = U(ctx, argv[6]), type = U(ctx, argv[7]);
+        int bad;
+        const uint8_t *px = view_pixels(ctx, c, argv[8], w, h, fmt, type, &bad);
+        if (bad || !px)
+            return TYPE_ERR();
+        TIMED(glTexSubImage2D(target, level, x, y, w, h, fmt, type, px));
+        mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
+        return JS_UNDEFINED;
+    }
+    int w, h;
+    const uint8_t *px = source_pixels(ctx, c, argv[6], &w, &h);
+    if (px)
+        TIMED(glTexSubImage2D(target, level, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px));
+    mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
+    return JS_UNDEFINED;
+}
+
+FN(compressedTexImage2D)
+{
+    CTX;
+    return JS_UNDEFINED;   // no compressed formats are advertised
+}
+
+FN(readPixels)
+{
+    CTX;
+    uint8_t *p;
+    size_t len;
+    if (get_bytes(ctx, argv[6], &p, &len))
+        return TYPE_ERR();
+    int32_t w = I(ctx, argv[2]), h = I(ctx, argv[3]);
+    if (w <= 0 || h <= 0 || len < (size_t)w * (size_t)h * 4)
+        return JS_UNDEFINED;
+    glReadPixels(I(ctx, argv[0]), I(ctx, argv[1]), w, h, U(ctx, argv[4]), U(ctx, argv[5]), p);
+    return JS_UNDEFINED;
+}
+
+// ------------------------------------------------------------------ queries
+static JSValue typed_from(JSContext *ctx, JSTypedArrayEnum t, const void *data, size_t bytes)
+{
+    JSValue ab = JS_NewArrayBufferCopy(ctx, data, bytes);
+    if (JS_IsException(ab))
+        return ab;
+    JSValue r = JS_NewTypedArray(ctx, 1, &ab, t);
+    JS_FreeValue(ctx, ab);
+    return r;
+}
+
+FN(getParameter)
+{
+    CTX;
+    uint32_t p = U(ctx, argv[0]);
+    switch (p) {
+    case GL_BLEND: case GL_CULL_FACE: case GL_DEPTH_TEST: case GL_DEPTH_WRITEMASK: case GL_DITHER:
+    case GL_POLYGON_OFFSET_FILL: case GL_SAMPLE_ALPHA_TO_COVERAGE: case GL_SAMPLE_COVERAGE:
+    case GL_SAMPLE_COVERAGE_INVERT: case GL_SCISSOR_TEST: case GL_STENCIL_TEST: {
+        GLboolean b = 0;
+        glGetBooleanv(p, &b);
+        return JS_NewBool(ctx, b);
+    }
+    case GL_COLOR_WRITEMASK: {
+        GLboolean b[4] = {0};
+        glGetBooleanv(p, b);
+        JSValue a = JS_NewArray(ctx);
+        for (int i = 0; i < 4; i++)
+            JS_SetPropertyUint32(ctx, a, (uint32_t)i, JS_NewBool(ctx, b[i]));
+        return a;
+    }
+    case GL_DEPTH_CLEAR_VALUE: case GL_LINE_WIDTH: case GL_POLYGON_OFFSET_FACTOR: case GL_POLYGON_OFFSET_UNITS:
+    case GL_SAMPLE_COVERAGE_VALUE: {
+        GLfloat f = 0;
+        glGetFloatv(p, &f);
+        return JS_NewFloat64(ctx, f);
+    }
+    case GL_ALIASED_LINE_WIDTH_RANGE: case GL_ALIASED_POINT_SIZE_RANGE: case GL_DEPTH_RANGE: {
+        GLfloat f[2] = {0, 0};
+        glGetFloatv(p, f);
+        return typed_from(ctx, JS_TYPED_ARRAY_FLOAT32, f, sizeof f);
+    }
+    case GL_BLEND_COLOR: case GL_COLOR_CLEAR_VALUE: {
+        GLfloat f[4] = {0};
+        glGetFloatv(p, f);
+        return typed_from(ctx, JS_TYPED_ARRAY_FLOAT32, f, sizeof f);
+    }
+    case GL_MAX_VIEWPORT_DIMS: {
+        GLint v[2] = {0, 0};
+        glGetIntegerv(p, v);
+        return typed_from(ctx, JS_TYPED_ARRAY_INT32, v, sizeof v);
+    }
+    case GL_SCISSOR_BOX: case GL_VIEWPORT: {
+        GLint v[4] = {0};
+        glGetIntegerv(p, v);
+        return typed_from(ctx, JS_TYPED_ARRAY_INT32, v, sizeof v);
+    }
+    case GL_COMPRESSED_TEXTURE_FORMATS:
+        return typed_from(ctx, JS_TYPED_ARRAY_UINT32, "", 0);
+    case GL_VENDOR: return JS_NewString(ctx, "mvmz-ps4");
+    case GL_RENDERER: return JS_NewString(ctx, "mvmz-ps4 WebGL");
+    case GL_VERSION: {
+        char s[256];
+        snprintf(s, sizeof s, "WebGL 1.0 (%s)", (const char *)glGetString(GL_VERSION));
+        return JS_NewString(ctx, s);
+    }
+    case GL_SHADING_LANGUAGE_VERSION: {
+        char s[256];
+        snprintf(s, sizeof s, "WebGL GLSL ES 1.0 (%s)", (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
+        return JS_NewString(ctx, s);
+    }
+    case GL_ARRAY_BUFFER_BINDING: return JS_DupValue(ctx, c->array_buf);
+    case GL_ELEMENT_ARRAY_BUFFER_BINDING: return JS_DupValue(ctx, c->elem_buf);
+    case GL_CURRENT_PROGRAM: return JS_DupValue(ctx, c->program);
+    case GL_FRAMEBUFFER_BINDING: return JS_DupValue(ctx, c->fb);
+    case GL_RENDERBUFFER_BINDING: return JS_DupValue(ctx, c->rb);
+    case GL_TEXTURE_BINDING_2D: return JS_DupValue(ctx, c->tex2d[c->unit]);
+    case GL_TEXTURE_BINDING_CUBE_MAP: return JS_DupValue(ctx, c->cube[c->unit]);
+    case GL_VERTEX_ARRAY_BINDING_OES: return JS_DupValue(ctx, c->vao);
+    case WEBGL_UNPACK_FLIP_Y: return JS_NewBool(ctx, c->flip_y);
+    case WEBGL_UNPACK_PREMULTIPLY_ALPHA: return JS_NewBool(ctx, c->premul);
+    case WEBGL_UNPACK_COLORSPACE_CONVERSION: return JS_NewInt32(ctx, c->colorspace);
+    default: {
+        GLint v = 0;
+        glGetIntegerv(p, &v);
+        return JS_NewInt32(ctx, v);
+    }
+    }
+}
+
+FN(getContextAttributes)
+{
+    CTX;
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "alpha", JS_NewBool(ctx, c->attr_alpha));
+    JS_SetPropertyStr(ctx, o, "antialias", JS_FALSE);
+    JS_SetPropertyStr(ctx, o, "depth", JS_NewBool(ctx, g_has_packed_ds));
+    JS_SetPropertyStr(ctx, o, "stencil", JS_TRUE);
+    JS_SetPropertyStr(ctx, o, "premultipliedAlpha", JS_NewBool(ctx, c->attr_premul));
+    JS_SetPropertyStr(ctx, o, "preserveDrawingBuffer", JS_NewBool(ctx, c->attr_preserve));
+    JS_SetPropertyStr(ctx, o, "failIfMajorPerformanceCaveat", JS_NewBool(ctx, c->attr_fail_caveat));
+    JS_SetPropertyStr(ctx, o, "powerPreference", JS_NewString(ctx, "default"));
+    JS_SetPropertyStr(ctx, o, "desynchronized", JS_FALSE);
+    return o;
+}
+
+// ------------------------------------------------------------------ extensions
+enum { E_LOSE, E_VAO, E_UINT, E_DERIV, E_MINMAX, E_COUNT };
+static const char *const k_ext[E_COUNT] = {"WEBGL_lose_context", "OES_vertex_array_object", "OES_element_index_uint",
+                                           "OES_standard_derivatives", "EXT_blend_minmax"};
+
+static int ext_available(int i)
+{
+    switch (i) {
+    case E_LOSE: return 1;
+    case E_VAO: return g_has_vao;
+    case E_UINT: return g_has_uint;
+    case E_DERIV: return g_has_deriv;
+    case E_MINMAX: return g_has_minmax;
+    }
+    return 0;
+}
+
+static JSValue ext_fn(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *data)
+{
+    WglCtx *c = get_ctx(ctx, data[0]);
+    if (!c)
+        return JS_EXCEPTION;
+    switch (magic) {
+    case 0: c->lost = 1; return JS_UNDEFINED;     // loseContext
+    case 1: c->lost = 0; return JS_UNDEFINED;     // restoreContext
+    case 2: {                                     // createVertexArrayOES
+        GLuint n = 0;
+        p_glGenVertexArraysOES(1, &n);
+        return new_obj(ctx, K_VAO, n);
+    }
+    case 3:                                       // deleteVertexArrayOES
+        return delete_obj(ctx, data[0], argv[0], K_VAO);
+    case 4:                                       // isVertexArrayOES
+        return is_obj(ctx, data[0], argv[0], K_VAO);
+    case 5: {                                     // bindVertexArrayOES
+        GLuint n;
+        if (obj_arg(ctx, argv[0], K_VAO, &n))
+            return TYPE_ERR();
+        p_glBindVertexArrayOES(n);
+        set_shadow(ctx, &c->vao, argv[0]);
+        // the element array binding belongs to the VAO
+        set_shadow(ctx, &c->elem_buf, JS_NULL);
+        return JS_UNDEFINED;
+    }
+    }
+    return JS_UNDEFINED;
+}
+
+static void ext_add_fn(JSContext *ctx, JSValue obj, JSValueConst glctx, const char *name, int len, int magic)
+{
+    JSValue d = JS_DupValue(ctx, glctx);
+    JS_SetPropertyStr(ctx, obj, name, JS_NewCFunctionData(ctx, ext_fn, len, magic, 1, &d));
+    JS_FreeValue(ctx, d);
+}
+
+FN(getExtension)
+{
+    CTX;
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (!name)
+        return JS_EXCEPTION;
+    int i = 0;
+    for (; i < E_COUNT; i++)
+        if (!strcmp(name, k_ext[i]))
+            break;
+    JS_FreeCString(ctx, name);
+    if (i == E_COUNT || !ext_available(i))
+        return JS_NULL;
+    if (JS_IsObject(c->ext[i]))
+        return JS_DupValue(ctx, c->ext[i]);
+    JSValue o = JS_NewObject(ctx);
+    switch (i) {
+    case E_LOSE:
+        ext_add_fn(ctx, o, this_val, "loseContext", 0, 0);
+        ext_add_fn(ctx, o, this_val, "restoreContext", 0, 1);
+        break;
+    case E_VAO:
+        JS_SetPropertyStr(ctx, o, "VERTEX_ARRAY_BINDING_OES", JS_NewInt32(ctx, GL_VERTEX_ARRAY_BINDING_OES));
+        ext_add_fn(ctx, o, this_val, "createVertexArrayOES", 0, 2);
+        ext_add_fn(ctx, o, this_val, "deleteVertexArrayOES", 1, 3);
+        ext_add_fn(ctx, o, this_val, "isVertexArrayOES", 1, 4);
+        ext_add_fn(ctx, o, this_val, "bindVertexArrayOES", 1, 5);
+        break;
+    case E_DERIV:
+        JS_SetPropertyStr(ctx, o, "FRAGMENT_SHADER_DERIVATIVE_HINT_OES", JS_NewInt32(ctx, 0x8B8B));
+        break;
+    case E_MINMAX:
+        JS_SetPropertyStr(ctx, o, "MIN_EXT", JS_NewInt32(ctx, 0x8007));
+        JS_SetPropertyStr(ctx, o, "MAX_EXT", JS_NewInt32(ctx, 0x8008));
+        break;
+    }
+    c->ext[i] = JS_DupValue(ctx, o);
+    return o;
+}
+
+FN(getSupportedExtensions)
+{
+    CTX;
+    JSValue a = JS_NewArray(ctx);
+    uint32_t n = 0;
+    for (int i = 0; i < E_COUNT; i++)
+        if (ext_available(i))
+            JS_SetPropertyUint32(ctx, a, n++, JS_NewString(ctx, k_ext[i]));
+    return a;
+}
+
+// ------------------------------------------------------------------ properties, constructor
+static JSValue get_canvas(JSContext *ctx, JSValueConst this_val)
+{
+    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    return c ? JS_DupValue(ctx, c->canvas) : JS_EXCEPTION;
+}
+
+static JSValue get_dbw(JSContext *ctx, JSValueConst this_val)
+{
+    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    if (!c)
+        return JS_EXCEPTION;
+    int w, h;
+    canvas_size(ctx, c, &w, &h);
+    return JS_NewInt32(ctx, w);
+}
+
+static JSValue get_dbh(JSContext *ctx, JSValueConst this_val)
+{
+    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    if (!c)
+        return JS_EXCEPTION;
+    int w, h;
+    canvas_size(ctx, c, &w, &h);
+    return JS_NewInt32(ctx, h);
+}
+
+static int attr_bool(JSContext *ctx, JSValueConst attrs, const char *name, int def)
+{
+    if (!JS_IsObject(attrs))
+        return def;
+    JSValue v = JS_GetPropertyStr(ctx, attrs, name);
+    int r = JS_IsUndefined(v) ? def : JS_ToBool(ctx, v) > 0;
+    JS_FreeValue(ctx, v);
+    return r;
+}
+
+// new WebGLRenderingContext(canvas, attrs): called by the DOM layer's canvas.getContext('webgl')
+static JSValue ctx_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
+{
+    JSValue proto = JS_GetPropertyStr(ctx, new_target, "prototype");
+    if (JS_IsException(proto))
+        return proto;
+    JSValue obj = JS_NewObjectProtoClass(ctx, proto, g_ctx_class);
+    JS_FreeValue(ctx, proto);
+    if (JS_IsException(obj))
+        return obj;
+    WglCtx *c = calloc(1, sizeof *c);
+    if (!c) {
+        JS_FreeValue(ctx, obj);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    c->canvas = argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_NULL;
+    c->fb = c->array_buf = c->elem_buf = c->rb = c->program = c->vao = JS_NULL;
+    for (int i = 0; i < 8; i++)
+        c->ext[i] = JS_NULL;
+    for (int i = 0; i < MAX_UNITS; i++)
+        c->tex2d[i] = c->cube[i] = JS_NULL;
+    c->colorspace = WEBGL_BROWSER_DEFAULT;
+    JSValueConst attrs = argc > 1 ? argv[1] : JS_UNDEFINED;
+    c->attr_alpha = attr_bool(ctx, attrs, "alpha", 1);
+    c->attr_premul = attr_bool(ctx, attrs, "premultipliedAlpha", 1);
+    c->attr_preserve = attr_bool(ctx, attrs, "preserveDrawingBuffer", 0);
+    c->attr_fail_caveat = attr_bool(ctx, attrs, "failIfMajorPerformanceCaveat", 0);
+    JS_SetOpaque(obj, c);
+    return obj;
+}
+
+#define M(name, len) JS_CFUNC_DEF(#name, len, wgl_##name)
+static const JSCFunctionListEntry k_ctx_proto[] = {
+    JS_CGETSET_DEF("canvas", get_canvas, NULL),
+    JS_CGETSET_DEF("drawingBufferWidth", get_dbw, NULL),
+    JS_CGETSET_DEF("drawingBufferHeight", get_dbh, NULL),
+    M(activeTexture, 1), M(attachShader, 2), M(bindAttribLocation, 3), M(bindBuffer, 2),
+    M(bindFramebuffer, 2), M(bindRenderbuffer, 2), M(bindTexture, 2), M(blendColor, 4),
+    M(blendEquation, 1), M(blendEquationSeparate, 2), M(blendFunc, 2), M(blendFuncSeparate, 4),
+    M(bufferData, 3), M(bufferSubData, 3), M(checkFramebufferStatus, 1), M(clear, 1), M(clearColor, 4),
+    M(clearDepth, 1), M(clearStencil, 1), M(colorMask, 4), M(compileShader, 1), M(compressedTexImage2D, 7),
+    M(copyTexImage2D, 8), M(copyTexSubImage2D, 8), M(createBuffer, 0), M(createFramebuffer, 0),
+    M(createProgram, 0), M(createRenderbuffer, 0), M(createShader, 1), M(createTexture, 0), M(cullFace, 1),
+    M(deleteBuffer, 1), M(deleteFramebuffer, 1), M(deleteProgram, 1), M(deleteRenderbuffer, 1),
+    M(deleteShader, 1), M(deleteTexture, 1), M(depthFunc, 1), M(depthMask, 1), M(depthRange, 2),
+    M(detachShader, 2), M(disable, 1), M(disableVertexAttribArray, 1), M(drawArrays, 3), M(drawElements, 4),
+    M(enable, 1), M(enableVertexAttribArray, 1), M(finish, 0), M(flush, 0), M(framebufferRenderbuffer, 4),
+    M(framebufferTexture2D, 5), M(frontFace, 1), M(generateMipmap, 1), M(getActiveAttrib, 2),
+    M(getActiveUniform, 2), M(getAttachedShaders, 1), M(getAttribLocation, 2), M(getBufferParameter, 2),
+    M(getContextAttributes, 0), M(getError, 0), M(getExtension, 1), M(getFramebufferAttachmentParameter, 3),
+    M(getParameter, 1), M(getProgramInfoLog, 1), M(getProgramParameter, 2), M(getRenderbufferParameter, 2),
+    M(getShaderInfoLog, 1), M(getShaderParameter, 2), M(getShaderPrecisionFormat, 2), M(getShaderSource, 1),
+    M(getSupportedExtensions, 0), M(getTexParameter, 2), M(getUniform, 2), M(getUniformLocation, 2),
+    M(getVertexAttrib, 2), M(getVertexAttribOffset, 2), M(hint, 2), M(isBuffer, 1), M(isContextLost, 0),
+    M(isEnabled, 1), M(isFramebuffer, 1), M(isProgram, 1), M(isRenderbuffer, 1), M(isShader, 1),
+    M(isTexture, 1), M(lineWidth, 1), M(linkProgram, 1), M(pixelStorei, 2), M(polygonOffset, 2),
+    M(readPixels, 7), M(renderbufferStorage, 4), M(sampleCoverage, 2), M(scissor, 4), M(shaderSource, 2),
+    M(stencilFunc, 3), M(stencilFuncSeparate, 4), M(stencilMask, 1), M(stencilMaskSeparate, 2),
+    M(stencilOp, 3), M(stencilOpSeparate, 4), M(texImage2D, 6), M(texParameterf, 3), M(texParameteri, 3),
+    M(texSubImage2D, 7), M(uniform1f, 2), M(uniform1fv, 2), M(uniform1i, 2), M(uniform1iv, 2),
+    M(uniform2f, 3), M(uniform2fv, 2), M(uniform2i, 3), M(uniform2iv, 2), M(uniform3f, 4), M(uniform3fv, 2),
+    M(uniform3i, 4), M(uniform3iv, 2), M(uniform4f, 5), M(uniform4fv, 2), M(uniform4i, 5), M(uniform4iv, 2),
+    M(uniformMatrix2fv, 3), M(uniformMatrix3fv, 3), M(uniformMatrix4fv, 3), M(useProgram, 1),
+    M(validateProgram, 1), M(vertexAttrib1f, 2), M(vertexAttrib1fv, 2), M(vertexAttrib2f, 3),
+    M(vertexAttrib2fv, 2), M(vertexAttrib3f, 4), M(vertexAttrib3fv, 2), M(vertexAttrib4f, 5),
+    M(vertexAttrib4fv, 2), M(vertexAttribPointer, 6), M(viewport, 4),
+};
+#undef M
+
+static JSValue illegal_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
+{
+    return JS_ThrowTypeError(ctx, "Illegal constructor");
+}
+
+// A global constructor function for class_id with an empty prototype (instanceof works).
+static void define_class(JSContext *ctx, JSValue global, const char *name, JSClassID id, JSCFunction *ctor,
+                         const JSCFunctionListEntry *list, int nlist)
+{
+    JSValue proto = JS_NewObject(ctx);
+    if (list)
+        JS_SetPropertyFunctionList(ctx, proto, list, nlist);
+    JSValue fn = JS_NewCFunction2(ctx, ctor, name, ctor == ctx_constructor ? 2 : 0, JS_CFUNC_constructor, 0);
+    JS_SetConstructor(ctx, fn, proto);
+    JS_SetClassProto(ctx, id, proto);
+    JS_SetPropertyStr(ctx, global, name, fn);
+}
+
+int mvmz_webgl_init(JSContext *ctx)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    for (int k = 0; k < K_COUNT; k++) {
+        JS_NewClassID(rt, &k_class_id[k]);
+        JSClassDef def = {k_class_names[k], .finalizer = obj_finalizer};
+        if (!JS_IsRegisteredClass(rt, k_class_id[k]))
+            JS_NewClass(rt, k_class_id[k], &def);
+    }
+    JS_NewClassID(rt, &g_ctx_class);
+    JS_NewClassID(rt, &g_loc_class);
+    JS_NewClassID(rt, &g_info_class);
+    JS_NewClassID(rt, &g_prec_class);
+    JSClassDef ctx_def = {"WebGLRenderingContext", .finalizer = ctx_finalizer, .gc_mark = ctx_mark};
+    JSClassDef loc_def = {"WebGLUniformLocation", .finalizer = plain_finalizer};
+    JSClassDef info_def = {"WebGLActiveInfo", .finalizer = NULL};
+    JSClassDef prec_def = {"WebGLShaderPrecisionFormat", .finalizer = NULL};
+    if (!JS_IsRegisteredClass(rt, g_ctx_class))
+        JS_NewClass(rt, g_ctx_class, &ctx_def);
+    if (!JS_IsRegisteredClass(rt, g_loc_class))
+        JS_NewClass(rt, g_loc_class, &loc_def);
+    if (!JS_IsRegisteredClass(rt, g_info_class))
+        JS_NewClass(rt, g_info_class, &info_def);
+    if (!JS_IsRegisteredClass(rt, g_prec_class))
+        JS_NewClass(rt, g_prec_class, &prec_def);
+
+    g_cur = g_main = NULL;
+    memset(&mvmz_webgl_stats, 0, sizeof mvmz_webgl_stats);
+    g_has_packed_ds = mvmz_gl_has_extension("GL_OES_packed_depth_stencil");
+    g_has_uint = mvmz_gl_has_extension("GL_OES_element_index_uint");
+    g_has_deriv = mvmz_gl_has_extension("GL_OES_standard_derivatives");
+    g_has_minmax = mvmz_gl_has_extension("GL_EXT_blend_minmax");
+    g_has_vao = 0;
+    if (mvmz_gl_has_extension("GL_OES_vertex_array_object") && !getenv("MVMZ_NO_VAO")) {
+        p_glGenVertexArraysOES = (PFNGLGENVERTEXARRAYSOESPROC)mvmz_gl_proc("glGenVertexArraysOES");
+        p_glDeleteVertexArraysOES = (PFNGLDELETEVERTEXARRAYSOESPROC)mvmz_gl_proc("glDeleteVertexArraysOES");
+        p_glBindVertexArrayOES = (PFNGLBINDVERTEXARRAYOESPROC)mvmz_gl_proc("glBindVertexArrayOES");
+        g_has_vao = p_glGenVertexArraysOES && p_glDeleteVertexArraysOES && p_glBindVertexArrayOES;
+    }
+    mvmz_log("webgl: extensions: vao %d, uint index %d, derivatives %d, blend minmax %d, packed depth/stencil %d",
+             g_has_vao, g_has_uint, g_has_deriv, g_has_minmax, g_has_packed_ds);
+
+    JSValue global = JS_GetGlobalObject(ctx);
+    define_class(ctx, global, "WebGLRenderingContext", g_ctx_class, ctx_constructor, k_ctx_proto,
+                 (int)(sizeof k_ctx_proto / sizeof k_ctx_proto[0]));
+    define_class(ctx, global, "WebGLUniformLocation", g_loc_class, illegal_constructor, NULL, 0);
+    define_class(ctx, global, "WebGLActiveInfo", g_info_class, illegal_constructor, NULL, 0);
+    define_class(ctx, global, "WebGLShaderPrecisionFormat", g_prec_class, illegal_constructor, NULL, 0);
+    for (int k = 0; k < K_COUNT; k++)
+        define_class(ctx, global, k_class_names[k], k_class_id[k], illegal_constructor, NULL, 0);
+    JS_FreeValue(ctx, global);
+    return 0;
+}
+
+// ------------------------------------------------------------------ present, screenshots
+static GLuint g_blit_prog, g_blit_vbo;
+static GLint g_blit_rect;
+
+static GLuint blit_compile(GLenum type, const char *src)
+{
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512] = "";
+        glGetShaderInfoLog(s, sizeof log, NULL, log);
+        mvmz_log("webgl: present shader failed: %s", log);
+    }
+    return s;
+}
+
+static int blit_init(void)
+{
+    if (g_blit_prog)
+        return 1;
+    static const char *vs = "attribute vec2 aPos; uniform vec4 uRect; varying vec2 vUv;\n"
+                            "void main() { vUv = aPos; gl_Position = vec4(uRect.xy + aPos * uRect.zw, 0.0, 1.0); }\n";
+    static const char *fs = "precision mediump float; varying vec2 vUv; uniform sampler2D uTex;\n"
+                            "void main() { gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0); }\n";
+    GLuint v = blit_compile(GL_VERTEX_SHADER, vs), f = blit_compile(GL_FRAGMENT_SHADER, fs);
+    g_blit_prog = glCreateProgram();
+    glAttachShader(g_blit_prog, v);
+    glAttachShader(g_blit_prog, f);
+    glBindAttribLocation(g_blit_prog, 0, "aPos");
+    glLinkProgram(g_blit_prog);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    GLint ok = 0;
+    glGetProgramiv(g_blit_prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        mvmz_log("webgl: present program failed to link");
+        glDeleteProgram(g_blit_prog);
+        g_blit_prog = 0;
+        return 0;
+    }
+    glUseProgram(g_blit_prog);
+    glUniform1i(glGetUniformLocation(g_blit_prog, "uTex"), 0);
+    g_blit_rect = glGetUniformLocation(g_blit_prog, "uRect");
+    static const GLfloat quad[] = {0, 0, 1, 0, 0, 1, 1, 1};
+    glGenBuffers(1, &g_blit_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+    return 1;
+}
+
+void mvmz_webgl_present(int sw, int sh)
+{
+    WglCtx *c = g_main;
+    if (!c || !c->fbo || sw <= 0 || sh <= 0)
+        return;
+    // save the state the blit touches (once per frame; WebGL state must look untouched)
+    GLint fb, prog, active, tex, abuf, vp[4], vao = 0, a_en, a_size, a_type, a_norm, a_stride, a_buf;
+    GLboolean cmask[4];
+    void *a_ptr = NULL;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &abuf);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetBooleanv(GL_COLOR_WRITEMASK, cmask);
+    GLboolean en_scissor = glIsEnabled(GL_SCISSOR_TEST), en_blend = glIsEnabled(GL_BLEND),
+              en_depth = glIsEnabled(GL_DEPTH_TEST), en_stencil = glIsEnabled(GL_STENCIL_TEST),
+              en_cull = glIsEnabled(GL_CULL_FACE);
+    GLfloat clear[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    if (g_has_vao) {
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING_OES, &vao);
+        p_glBindVertexArrayOES(0);
+    }
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a_en);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a_size);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &a_type);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &a_norm);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a_stride);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &a_buf);
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &a_ptr);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+
+    if (blit_init()) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, sw, sh);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE);
+        glColorMask(1, 1, 1, 1);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        // fit the canvas into the screen, keeping its aspect ratio
+        double sx = (double)sw / c->fb_w, sy = (double)sh / c->fb_h, s = sx < sy ? sx : sy;
+        double w = c->fb_w * s / sw * 2, h = c->fb_h * s / sh * 2;
+        glUseProgram(g_blit_prog);
+        glUniform4f(g_blit_rect, (GLfloat)(-w / 2), (GLfloat)(-h / 2), (GLfloat)w, (GLfloat)h);
+        glBindTexture(GL_TEXTURE_2D, c->color_tex);
+        glBindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+    glActiveTexture((GLenum)active);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)a_buf);
+    glVertexAttribPointer(0, a_size, (GLenum)a_type, (GLboolean)a_norm, a_stride, a_ptr);
+    if (a_en)
+        glEnableVertexAttribArray(0);
+    else
+        glDisableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)abuf);
+    if (g_has_vao)
+        p_glBindVertexArrayOES((GLuint)vao);
+    glUseProgram((GLuint)prog);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glColorMask(cmask[0], cmask[1], cmask[2], cmask[3]);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+#define RESTORE(cap, on) (on ? glEnable(cap) : glDisable(cap))
+    RESTORE(GL_SCISSOR_TEST, en_scissor);
+    RESTORE(GL_BLEND, en_blend);
+    RESTORE(GL_DEPTH_TEST, en_depth);
+    RESTORE(GL_STENCIL_TEST, en_stencil);
+    RESTORE(GL_CULL_FACE, en_cull);
+#undef RESTORE
+}
+
+void mvmz_webgl_frame_size(int *w, int *h)
+{
+    *w = g_main && g_main->fbo ? g_main->fb_w : 0;
+    *h = g_main && g_main->fbo ? g_main->fb_h : 0;
+}
+
+uint8_t *mvmz_webgl_read_frame(int *w, int *h)
+{
+    WglCtx *c = g_main;
+    if (!c || !c->fbo)
+        return NULL;
+    size_t row = (size_t)c->fb_w * 4;
+    uint8_t *px = malloc(row * (size_t)c->fb_h);
+    uint8_t *tmp = malloc(row);
+    if (!px || !tmp) {
+        free(px);
+        free(tmp);
+        return NULL;
+    }
+    GLint fb, pack;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+    glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, c->fb_w, c->fb_h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glPixelStorei(GL_PACK_ALIGNMENT, pack);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb);
+    for (int y = 0; y < c->fb_h / 2; y++) {
+        uint8_t *a = px + (size_t)y * row, *b = px + (size_t)(c->fb_h - 1 - y) * row;
+        memcpy(tmp, a, row);
+        memcpy(a, b, row);
+        memcpy(b, tmp, row);
+    }
+    free(tmp);
+    *w = c->fb_w;
+    *h = c->fb_h;
+    return px;
+}

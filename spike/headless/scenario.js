@@ -26,7 +26,9 @@
     const n = Math.max(1, frame - phaseStart);
     const d = {}; for (const k in S) d[k] = S[k] - snap[k];
     H.log(`COUNTERS ${phase.padEnd(14)} frames ${String(frame - phaseStart).padStart(5)}  per frame: gl ${(d.gl / n).toFixed(0)}, draws ${(d.draws / n).toFixed(1)},`
-      + ` upload ${(d.uploadPx / n / 1000).toFixed(0)}k px, 2d ${(d.c2d / n).toFixed(0)}; totals: xhr ${d.xhr}, images ${d.images}, scripts ${d.scripts}`);
+      + ` upload ${(d.uploadPx / n / 1000).toFixed(0)}k px, 2d ${(d.c2d / n).toFixed(0)}`
+      + (d.glMs !== undefined ? `, in GL ${(d.glMs / n).toFixed(2)} ms, image decode ${(d.decodeMs / n).toFixed(2)} ms` : '')
+      + `; totals: xhr ${d.xhr}, images ${d.images}, scripts ${d.scripts}`);
     summary.push(phase);
     if (G.__profile) { __profile.stop(phase); if (PROFILED.includes(name)) __profile.start(); }
     phase = name; phaseStart = frame; snap = Object.assign({}, S);
@@ -76,6 +78,7 @@
         break;
       case 'map': {
         const a = age();
+        if (a === 120) H.shot('map-early');
         if (a % 40 === 0) key([KEY.left, KEY.up, KEY.right, KEY.down][rnd(4)], 20 + rnd(15));
         if (a % 45 === 30) key(KEY.ok, 2);   // advance messages, talk to what is in front
         if (a >= LIMIT.map) {
@@ -98,6 +101,7 @@
         else if (age() > LIMIT.battleLoad) return fail('battle did not start (scene ' + sceneName() + ')');
         break;
       case 'battle':
+        if (age() === 240) H.shot('battle-mid');
         if (!active('Scene_Battle') && sceneName() !== 'Scene_Battle') { H.log('battle ended after ' + age() + ' frames'); return finish(); }
         if (age() % 12 === 0) key(KEY.ok, 2);
         if (age() >= LIMIT.battle) { H.log('battle still running after ' + LIMIT.battle + ' frames'); return finish(); }

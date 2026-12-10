@@ -1,0 +1,27 @@
+#pragma once
+// WebGL 1 for QuickJS on top of OpenGL ES 2.0 (Piglet on PS4, Mesa through EGL on PC).
+// Installs WebGLRenderingContext and the WebGL object classes on the global object. Every
+// context draws its default framebuffer into an FBO of the canvas size; mvmz_webgl_present()
+// scales the main one (the last context that drew into its default framebuffer) to the screen.
+#include <stdint.h>
+
+#include "quickjs.h"
+
+typedef struct {
+    uint64_t calls;       // WebGL method calls
+    uint64_t draws;       // drawArrays/drawElements
+    uint64_t upload_px;   // texImage2D/texSubImage2D pixels
+    uint64_t heavy_ns;    // time inside the heavy GL calls (draws, uploads, clears, compiles)
+} MvmzWebglStats;
+
+extern MvmzWebglStats mvmz_webgl_stats;
+
+// Call once per JS context, with the GL context current. Returns 0 on success.
+int mvmz_webgl_init(JSContext *ctx);
+// Draws the main context's frame to the window-system framebuffer (screen_w x screen_h), keeping
+// the WebGL state as it was. Does not swap (mvmz_gl_present does). No-op without a main context.
+void mvmz_webgl_present(int screen_w, int screen_h);
+// Reads the main context's frame as top-down RGBA (malloc'd, caller frees). NULL if none.
+uint8_t *mvmz_webgl_read_frame(int *w, int *h);
+// Size of the main context's drawing buffer, 0x0 if none.
+void mvmz_webgl_frame_size(int *w, int *h);

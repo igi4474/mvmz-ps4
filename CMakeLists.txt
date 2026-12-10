@@ -101,6 +101,12 @@ endif()
 target_include_directories(mvmz_gl PUBLIC src)
 target_compile_options(mvmz_gl PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
+# ---------------------------------------------------------------- WebGL 1 binding
+add_library(mvmz_webgl STATIC src/webgl/webgl.c)
+target_include_directories(mvmz_webgl PUBLIC src)
+target_link_libraries(mvmz_webgl PUBLIC mvmz_host mvmz_gl)
+target_compile_options(mvmz_webgl PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
 # ---------------------------------------------------------------- Phase 1 spike programs
 add_subdirectory(spike)
 

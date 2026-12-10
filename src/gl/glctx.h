@@ -17,3 +17,6 @@ const char *mvmz_gl_backend(void);
 void mvmz_gl_release_current(void);
 int mvmz_gl_make_current(void);
 int mvmz_gl_has_extension(const char *name);  // from GL_EXTENSIONS
+void *mvmz_gl_proc(const char *name);          // extension entry point, NULL if missing
+// Size of the window-system framebuffer (0x0 when there is none: PC surfaceless).
+void mvmz_gl_screen_size(int *w, int *h);

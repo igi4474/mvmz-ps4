@@ -364,6 +364,12 @@
         else { const p = toPath(v); head = p == null ? null : H.read(p, 32); }
         let size = head ? imageSize(head) : null;
         if (!size && head && !v.startsWith('blob:')) { const p = toPath(v); const full = H.read(p, 65536); size = full && imageSize(full); }
+        if (size && H.decodeImage) {
+          // render mode: real pixels for texImage2D (src/webgl reads __rgba/__w/__h)
+          const img = H.decodeImage(readUrl(v, 'bin'));
+          if (img) { this.__rgba = img.rgba; this.__w = img.width; this.__h = img.height; size = [img.width, img.height]; }
+          else size = null;
+        }
         if (!size) { this.complete = true; dispatch(this, new Event('error')); return; }
         this.width = this.naturalWidth = size[0]; this.height = this.naturalHeight = size[1]; this.complete = true;
         dispatch(this, new Event('load'));

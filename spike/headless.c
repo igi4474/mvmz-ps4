@@ -37,13 +37,20 @@ typedef struct {
     int n, cap;
 } Phase;
 
-static Phase g_phase;
+static Phase g_phase, g_gpu;       // g_gpu: present + GPU wait per frame (render mode)
 static double g_total_script_ms;
 static int (*g_program_check)(const char *vs, const char *fs);
+static const HeadlessRenderer *g_renderer;
+static int g_shot_seq;
 
 void headless_set_program_check(int (*fn)(const char *vs, const char *fs))
 {
     g_program_check = fn;
+}
+
+void headless_set_renderer(const HeadlessRenderer *r)
+{
+    g_renderer = r;
 }
 
 static int cmp_double(const void *a, const void *b)
@@ -52,9 +59,8 @@ static int cmp_double(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-static void phase_flush(void)
+static void phase_flush_one(Phase *p, const char *tag)
 {
-    Phase *p = &g_phase;
     if (p->n > 0) {
         double sum = 0;
         int over16 = 0, over33 = 0;
@@ -65,17 +71,22 @@ static void phase_flush(void)
         }
         qsort(p->ms, (size_t)p->n, sizeof(double), cmp_double);
 #define PCT(q) p->ms[(int)((p->n - 1) * (q))]
-        mvmz_log("PHASE %-14s frames %5d  mean %6.2f  p50 %6.2f  p90 %6.2f  p99 %7.2f  max %7.2f ms"
+        mvmz_log("%s %-14s frames %5d  mean %6.2f  p50 %6.2f  p90 %6.2f  p99 %7.2f  max %7.2f ms"
                  "  >16.7ms %d  >33.3ms %d",
-                 p->name, p->n, sum / p->n, PCT(0.5), PCT(0.9), PCT(0.99), p->ms[p->n - 1], over16, over33);
+                 tag, p->name, p->n, sum / p->n, PCT(0.5), PCT(0.9), PCT(0.99), p->ms[p->n - 1], over16, over33);
 #undef PCT
     }
     p->n = 0;
 }
 
-static void phase_add(double ms)
+static void phase_flush(void)
 {
-    Phase *p = &g_phase;
+    phase_flush_one(&g_phase, "PHASE");
+    phase_flush_one(&g_gpu, "GPU  ");
+}
+
+static void phase_add(Phase *p, double ms)
+{
     if (p->n == p->cap) {
         p->cap = p->cap ? p->cap * 2 : 1024;
         p->ms = realloc(p->ms, sizeof(double) * (size_t)p->cap);
@@ -245,11 +256,43 @@ static JSValue h_eval_file(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_NewBool(ctx, r == 0);
 }
 
+static void take_shot(const char *tag)
+{
+    if (!g_renderer || !g_renderer->shot_dir)
+        return;
+    const char *base = strrchr(g_game_dir, '/');
+    base = base ? base + 1 : g_game_dir;
+    if (!strcmp(base, "www")) {   // <game>/www: name it after the game folder
+        static char name[256];
+        size_t n = (size_t)(base - 1 - g_game_dir);
+        const char *s = g_game_dir;
+        for (size_t i = 0; i < n; i++)
+            if (g_game_dir[i] == '/')
+                s = g_game_dir + i + 1;
+        snprintf(name, sizeof name, "%.*s", (int)(g_game_dir + n - s), s);
+        base = name;
+    }
+    char path[1400];
+    snprintf(path, sizeof path, "%s/%s-%02d-%s.png", g_renderer->shot_dir, base, ++g_shot_seq, tag);
+    g_renderer->shot(path);
+}
+
+// shot(tag): screenshot of the current frame (render mode with a screenshot folder)
+static JSValue h_shot(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
+    take_shot(s ? s : "shot");
+    JS_FreeCString(ctx, s);
+    return JS_UNDEFINED;
+}
+
 static JSValue h_phase(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
+    take_shot(g_phase.name);   // the last frame of the phase that ends here
     phase_flush();
     const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
     snprintf(g_phase.name, sizeof g_phase.name, "%s", s ? s : "?");
+    snprintf(g_gpu.name, sizeof g_gpu.name, "%s", s ? s : "?");
     if (s)
         JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
@@ -324,6 +367,8 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     g_exit_requested = -1;            // per-run state (the spike app runs several games)
     g_total_script_ms = 0;
     g_phase.n = 0;
+    g_gpu.n = 0;
+    g_shot_seq = 0;
     snprintf(g_harness_dir, sizeof g_harness_dir, "%s", harness_dir);
     if (max_frames <= 0)
         max_frames = 20000;
@@ -345,16 +390,24 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     JS_SetPropertyStr(ctx, host, "evalFile", JS_NewCFunction(ctx, h_eval_file, "evalFile", 2));
     JS_SetPropertyStr(ctx, host, "phase", JS_NewCFunction(ctx, h_phase, "phase", 1));
     JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
-    if (g_program_check)
+    JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
+    if (g_program_check && !g_renderer)
         JS_SetPropertyStr(ctx, host, "checkProgram", JS_NewCFunction(ctx, h_check_program, "checkProgram", 2));
 #ifdef MVMZ_PS4
     JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "ps4"));
 #else
     JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "pc"));
 #endif
+    if (g_renderer && g_renderer->init(ctx, host) != 0) {
+        mvmz_log("headless: renderer init failed");
+        return 1;
+    }
     JS_SetPropertyStr(ctx, global, "__host", host);
+    mvmz_log("headless: %s", g_renderer ? "rendering with the WebGL binding" : "null WebGL");
 
-    static const char *const harness_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "scenario.js", NULL};
+    static const char *const null_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "scenario.js", NULL};
+    static const char *const render_files[] = {"webgl1-consts.js", "browser.js", "webgl-native.js", "scenario.js", NULL};
+    const char *const *harness_files = g_renderer ? render_files : null_files;
     for (int i = 0; harness_files[i]; i++) {
         char path[1100];
         snprintf(path, sizeof path, "%s/%s", harness_dir, harness_files[i]);
@@ -372,6 +425,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     JSValue loop = JS_GetPropertyStr(ctx, global, "__loop");
 
     snprintf(g_phase.name, sizeof g_phase.name, "boot");
+    snprintf(g_gpu.name, sizeof g_gpu.name, "boot");
     double t_start = mvmz_mono_ms();
     if (call_loop(ctx, loop, "start", 0) < 0)
         g_exit_requested = 1;
@@ -391,7 +445,9 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         call_loop(ctx, loop, "runFrame", g_vnow);
         mvmz_js_run_jobs(rt);
         double t1 = mvmz_mono_ms();
-        phase_add(t1 - t0 - g_check_ms);
+        phase_add(&g_phase, t1 - t0 - g_check_ms);
+        if (g_renderer)
+            phase_add(&g_gpu, g_renderer->present());
         // the scenario's own work (dispatching input, bookkeeping) is outside the measured time
         call_loop(ctx, loop, "afterFrame", frame);
         mvmz_js_run_jobs(rt);

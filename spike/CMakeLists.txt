@@ -1,9 +1,10 @@
 # Phase 1 feasibility spike programs.
 set(SPIKE_WARN -Wall -Wextra -Wno-unused-parameter)
 
-add_library(spike_lib STATIC jsbench.c headless.c glprobe.c)
-target_include_directories(spike_lib PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(spike_lib PUBLIC mvmz_host mvmz_gl)
+add_library(spike_lib STATIC jsbench.c headless.c glprobe.c render.c stb_impl.c)
+target_include_directories(spike_lib PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/third_party)
+target_link_libraries(spike_lib PUBLIC mvmz_host mvmz_gl mvmz_webgl)
+set_source_files_properties(stb_impl.c PROPERTIES COMPILE_OPTIONS "-w;-O2")
 target_compile_definitions(spike_lib PRIVATE MVMZ_SPIKE_LIB=1)
 target_compile_options(spike_lib PRIVATE ${SPIKE_WARN})
 
@@ -22,6 +23,9 @@ else()
     target_link_libraries(${t} PRIVATE mvmz_host m)
     target_compile_options(${t} PRIVATE ${SPIKE_WARN})
   endforeach()
+  add_executable(headless_gl headless_gl.c)
+  target_link_libraries(headless_gl PRIVATE spike_lib m)
+  target_compile_options(headless_gl PRIVATE ${SPIKE_WARN})
   add_executable(jsrun jsrun.c)
   target_include_directories(jsrun PRIVATE ${CMAKE_SOURCE_DIR})
   target_link_libraries(jsrun PRIVATE mvmz_host m)

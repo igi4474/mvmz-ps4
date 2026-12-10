@@ -118,3 +118,14 @@ int mvmz_gl_has_extension(const char *name)
             return 1;
     return 0;
 }
+
+void *mvmz_gl_proc(const char *name)
+{
+    return SDL_GL_GetProcAddress(name);
+}
+
+void mvmz_gl_screen_size(int *w, int *h)
+{
+    *w = 1920;
+    *h = 1080;
+}
