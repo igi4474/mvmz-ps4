@@ -134,14 +134,13 @@ Done (commits ccb8bd5 and the one after it):
   2.97, battle 6.26 -> 3.47; same scenario result. NEEDS USER DECISION (plugin terms of use) before
   becoming a runtime feature. After it, EventsMoveCore is 28% self / 54% incl, spread over per-event
   work (Game_Event.update override 4%, isSpriteVS8dir, getEventIconData, shadows, labels).
-Not done yet (next):
-1. Canvas FBO ring in src/webgl/webgl.c (design: K=3 color textures + FBOs sharing one depth/stencil
-   RB; rotate in mvmz_webgl_present only if the frame drew into the default FB (flag set in note_draw
-   / clear when c->fb is null); blit the last drawn one; K=1 if preserveDrawingBuffer or
-   MVMZ_CANVAS_BUFFERS=1; fix the restore of GL_FRAMEBUFFER_BINDING when it was the old fbo;
-   mvmz_webgl_read_frame and ctx_free_gl must use/free the ring).
-2. Timer query span in spike/render.c: end before the blit, begin after the swap.
-3. spike_app diagnostic passes after the measured ones: MV rendered with MVMZ_BUFSUB=plain, one MZ
-   game with MVMZ_GL_DEBUG=1 (max ~600 frames); give their screenshots a tag (take_shot names).
-4. Optionally upload mz-visu-deob for a PS4 A/B (only if the user agrees on the decoder approach).
-5. Package run 4, update PHASE1-GATE/NOTES with all of the above.
+Then done (commit 3e7ed94): canvas buffer ring (3 colour buffers; MVMZ_CANVAS_BUFFERS=1 = old),
+GPU timer query without the swap, diagnostic passes (MV with MVMZ_BUFSUB=plain, first MZ game's
+boot with MVMZ_GL_DEBUG=1, screenshots tagged). Checked on PC (Mesa): MV/MZ scenarios complete,
+screenshots right. MZ menus/windows are black on PC and PS4 alike: the spike's Canvas 2D is a stub
+(Phase 3), not a binding bug.
+Run 4 package: ps4-builds 19:35 (MVMZ00090, Bellard QuickJS -O2, no LTO/PGO). Games on the PS4:
+mv-yep, mz-visu, mz-plain (mz-visu-deob not uploaded: waits for the user's decision). Read in run 4:
+FRAME rows (30 fps cap gone?), COUNTERS GPU ms, SPLIT rows, Octane/headless vs run 2 (ng -O2),
+the two diagnostic passes and their tagged screenshots.
+Next after run 4: PHASE1-GATE/NOTES update, engine decision (ng vs Bellard), then Phase 2 runtime.
