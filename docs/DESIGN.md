@@ -283,11 +283,16 @@ string and can load a native implementation with the same JS API instead:
 - **FPS limit slider** (user request, 2026-12-10), in the game picker (default for the game, saved
   per game in the settings file) and in the in-game menu (changes it live, saved the same way).
   Steps at divisors of the 60 Hz refresh so frames stay even (60 / 30 / 20 / 15, maybe "unlocked"
-  for >60 Hz output later). The limit throttles rendering and presents only: game logic keeps 60
-  updates per second through the engines' own catch-up (MV's accumulator in
-  `SceneManager.updateMain`; MZ's `determineRepeatNumber`, max 2 updates per frame, so below
-  30 fps MZ games slow down). Lets heavy games (big plugin sets) run at a steady 30 instead of an
-  uneven 35-45.
+  for >60 Hz output later). The limit throttles rendering and presents; what happens to game logic
+  depends on the engine, and the menu text must say so honestly:
+  - MV: `SceneManager.updateMain` runs as many updates as the elapsed time needs (up to 15 per
+    frame), so game speed stays real-time as long as the updates fit the frame.
+  - MZ: `determineRepeatNumber` runs at most 2 updates per rendered frame. A 30 fps lock therefore
+    means 2 updates + 1 render per 33.3 ms frame, which only keeps real-time speed where one update
+    costs less than ~13 ms on the PS4 (render included). Heavier MZ games (big plugin sets) cannot
+    keep up at 30 fps: they run in slow motion (game speed = 2 updates per frame / 2 frames of real
+    time needed), and a lower lock makes that worse, not better (still max 2 updates per frame).
+    For them the lock mainly evens out frame pacing; it does not restore game speed.
 
 ## 6. Module layout (repo)
 
