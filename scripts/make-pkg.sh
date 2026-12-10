@@ -18,12 +18,18 @@ export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 case "$FLAVOR" in
   spike)
     TITLE="mvmz-ps4 spike"; TITLE_ID="MVMZ00090"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZSPIKE0000000"
-    EBOOT="$B/spike/eboot.bin" ;;
+    EBOOT="$B/spike/eboot.bin"; ELF="$B/spike/spike_app" ;;
   *) echo "unknown flavor $FLAVOR"; exit 1 ;;
 esac
 VERSION="01.00"
 OUT="$HOME/ps4/out/mvmz-$FLAVOR"
 
+# eboot.bin is made by scripts/build-ps4.sh, not by ninja: refuse a stale one (run 4 went out with
+# the previous executable because only ninja had been run)
+if [ ! -f "$EBOOT" ] || [ "$ELF" -nt "$EBOOT" ]; then
+  echo "eboot.bin is missing or older than $(basename "$ELF"): run scripts/build-ps4.sh first" >&2
+  exit 1
+fi
 rm -rf "$OUT" && mkdir -p "$OUT/sce_sys/about" "$OUT/sce_module"
 cp "$EBOOT" "$OUT/eboot.bin"
 if [ "$FLAVOR" = spike ]; then
