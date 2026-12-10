@@ -162,6 +162,7 @@ static int r_init(JSContext *ctx, JSValue host)
 static double r_present(void)
 {
     double t0 = mvmz_mono_ms();
+    mvmz_webgl_check_errors("during the frame");
     int sw, sh;
     mvmz_gl_screen_size(&sw, &sh);
     mvmz_webgl_present(sw, sh);

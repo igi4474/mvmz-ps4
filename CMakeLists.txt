@@ -43,7 +43,29 @@ add_library(quickjs STATIC
   ${QJS_SRC}/libunicode.c)
 target_include_directories(quickjs PUBLIC ${QJS_PATCHED} PRIVATE ${QJS_SRC})
 target_compile_definitions(quickjs PRIVATE _GNU_SOURCE QUICKJS_NG_BUILD)
-target_compile_options(quickjs PRIVATE -O2 -w)
+# Optimisation of the interpreter (Phase 2 measurement, docs/PHASE1-GATE.md): level, LTO, PGO.
+# PGO: configure with MVMZ_PGO_GEN=ON (PC, clang), run the workloads, merge the .profraw files
+# with llvm-profdata, then build with MVMZ_PGO_USE=<file.profdata> (PC or PS4: same clang 18).
+set(MVMZ_QJS_OPT "-O2" CACHE STRING "optimisation flags for QuickJS")
+option(MVMZ_LTO "link-time optimisation (QuickJS and the programs)" OFF)
+option(MVMZ_PGO_GEN "instrument QuickJS for profile-guided optimisation (PC)" OFF)
+set(MVMZ_PGO_USE "" CACHE FILEPATH "llvm .profdata to optimise QuickJS with")
+separate_arguments(MVMZ_QJS_OPT_LIST UNIX_COMMAND "${MVMZ_QJS_OPT}")
+target_compile_options(quickjs PRIVATE ${MVMZ_QJS_OPT_LIST} -w)
+if(MVMZ_LTO)
+  target_compile_options(quickjs PRIVATE -flto=thin)
+  if(NOT PS4)
+    add_link_options(-flto=thin -fuse-ld=lld)
+  endif()
+endif()
+if(MVMZ_PGO_GEN)
+  target_compile_options(quickjs PRIVATE -fprofile-instr-generate)
+  add_link_options(-fprofile-instr-generate)
+endif()
+if(MVMZ_PGO_USE)
+  target_compile_options(quickjs PRIVATE -fprofile-instr-use=${MVMZ_PGO_USE} -Wno-profile-instr-unprofiled
+                         -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+endif()
 if(PS4)
   target_include_directories(quickjs PRIVATE src/platform/ps4/include)   # malloc_np.h shim
 else()

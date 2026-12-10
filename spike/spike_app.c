@@ -5,6 +5,8 @@
 //      compiled by the real GL
 //   4. each game again, rendered through the WebGL binding (frames on screen, GPU time per frame,
 //      a screenshot per phase)
+//   5. after the summary line: can the process get executable memory (spike/execmem.c; a failed
+//      attempt may end the process, which is why it runs last)
 // PS4: paths are fixed (/app0/spike/..., /data/mvmz-ps4/games/<name>), the log also goes to
 // /data/mvmz-ps4/spike-log.txt, and the screen shows the result colour at the end
 // (green = all passed, red = something failed) until a button is pressed.
@@ -19,6 +21,7 @@
 #include "gl/glctx.h"
 #include "host/clock.h"
 #include "host/log.h"
+#include "spike/execmem.h"
 #include "spike/glprobe.h"
 #include "spike/headless.h"
 #include "spike/jsbench.h"
@@ -46,6 +49,7 @@ static int run_all(const char *octane, const char *harness, int ngames, char **g
     if (have_gl) {
         show(0.1f, 0.1f, 0.5f);   // blue: running
         glprobe_info();
+        glprobe_uniform_arrays();
         glprobe_bench(1920, 1080);
         show(0.1f, 0.1f, 0.5f);
         headless_set_program_check(glprobe_check_program);
@@ -80,6 +84,7 @@ static int run_all(const char *octane, const char *harness, int ngames, char **g
         headless_set_renderer(NULL);
     }
     mvmz_log("spike: done in %.1f s, %d failure(s)", (mvmz_mono_ms() - t0) / 1000.0, failures);
+    execmem_probe();
     if (have_gl)
         show(failures ? 0.6f : 0.1f, failures ? 0.1f : 0.6f, 0.1f);
     return failures ? 1 : 0;

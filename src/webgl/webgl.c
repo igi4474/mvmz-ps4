@@ -913,6 +913,17 @@ static char *rename_ids(const char *src, size_t len, int forward)
     return out;
 }
 
+void mvmz_webgl_check_errors(const char *where)
+{
+    static int logged;
+    GLenum e;
+    while ((e = glGetError()) != GL_NO_ERROR)
+        if (logged < 20) {
+            logged++;
+            mvmz_log("webgl: GL error 0x%04x (%s)", e, where);
+        }
+}
+
 char *mvmz_webgl_fix_glsl(const char *src, size_t len)
 {
     return rename_ids(src, len, 1);

@@ -380,3 +380,150 @@ void glprobe_bench(int width, int height)
     while (glGetError() != GL_NO_ERROR) {
     }
 }
+
+// ------------------------------------------------------------------ uniform arrays (PS4 run 3)
+// MV (PIXI 4) broke on Shacc in run 2 while MZ (PIXI 5) did not: a filter uniform missing from the
+// active list, a black title, sprites with the wrong pixels. This draws with a sampler array and a
+// float array, set through the plain name (as PIXI does) and through "name[0]", and reads the
+// pixels back, so the PS4 log says exactly what Shacc does with array uniforms.
+static const char *k_ua_vs =
+    "attribute vec2 aPos; attribute float aId; varying float vId;\n"
+    "void main(void){ vId = aId; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+static const char *k_ua_fs =
+    "precision mediump float;\n"
+    "varying float vId;\n"
+    "uniform sampler2D uSamplers[4];\n"
+    "uniform float m[4];\n"
+    "uniform float uAlpha;\n"
+    "void main(void){\n"
+    "  vec4 c; float id = floor(vId + 0.5);\n"
+    "  if (id == 0.0) c = texture2D(uSamplers[0], vec2(0.5));\n"
+    "  else if (id == 1.0) c = texture2D(uSamplers[1], vec2(0.5));\n"
+    "  else if (id == 2.0) c = texture2D(uSamplers[2], vec2(0.5));\n"
+    "  else c = texture2D(uSamplers[3], vec2(0.5));\n"
+    "  gl_FragColor = vec4(c.rgb * m[int(id)], uAlpha);\n"
+    "}\n";
+
+static void ua_list(GLuint p)
+{
+    GLint n = 0;
+    glGetProgramiv(p, GL_ACTIVE_UNIFORMS, &n);
+    char line[1024];
+    size_t l = (size_t)snprintf(line, sizeof line, "GLPROBE uniforms: %d active:", n);
+    for (GLint i = 0; i < n && l < sizeof line - 80; i++) {
+        char name[128] = "";
+        GLint size = 0;
+        GLenum type = 0;
+        GLsizei len = 0;
+        glGetActiveUniform(p, (GLuint)i, sizeof name, &len, &size, &type, name);
+        l += (size_t)snprintf(line + l, sizeof line - l, " %s(size %d, 0x%x, loc %d)", name, size, type,
+                              glGetUniformLocation(p, name));
+    }
+    mvmz_log("%s", line);
+    const char *names[] = {"uSamplers", "uSamplers[0]", "uSamplers[1]", "m", "m[0]", "m[3]", "uAlpha"};
+    l = (size_t)snprintf(line, sizeof line, "GLPROBE locations:");
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        l += (size_t)snprintf(line + l, sizeof line - l, " %s=%d", names[i], glGetUniformLocation(p, names[i]));
+    mvmz_log("%s", line);
+}
+
+void glprobe_uniform_arrays(void)
+{
+    char log[1024] = "";
+    GLuint v = compile(GL_VERTEX_SHADER, k_ua_vs, log, sizeof log);
+    GLuint f = v ? compile(GL_FRAGMENT_SHADER, k_ua_fs, log, sizeof log) : 0;
+    if (!v || !f) {
+        mvmz_log("GLPROBE uniform arrays: compile failed: %s", log);
+        return;
+    }
+    GLuint p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glBindAttribLocation(p, 0, "aPos");
+    glBindAttribLocation(p, 1, "aId");
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        glGetProgramInfoLog(p, sizeof log, NULL, log);
+        mvmz_log("GLPROBE uniform arrays: link failed: %s", log);
+        return;
+    }
+    ua_list(p);
+    // four 1x1 textures: red, green, blue, white
+    static const uint8_t px[4][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}};
+    GLuint tex[4];
+    glGenTextures(4, tex);
+    for (int i = 0; i < 4; i++) {
+        glActiveTexture(GL_TEXTURE0 + i);
+        glBindTexture(GL_TEXTURE_2D, tex[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px[i]);
+    }
+    // 4 columns of a 4x1 target, one per texture id
+    GLuint fbo, ctex;
+    glGenTextures(1, &ctex);
+    glActiveTexture(GL_TEXTURE0 + 4);
+    glBindTexture(GL_TEXTURE_2D, ctex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ctex, 0);
+    float vtx[4 * 6 * 3];
+    int k = 0;
+    for (int i = 0; i < 4; i++) {
+        float x0 = -1 + i * 0.5f, x1 = x0 + 0.5f;
+        float q[6][2] = {{x0, -1}, {x1, -1}, {x1, 1}, {x0, -1}, {x1, 1}, {x0, 1}};
+        for (int j = 0; j < 6; j++) {
+            vtx[k++] = q[j][0];
+            vtx[k++] = q[j][1];
+            vtx[k++] = (float)i;
+        }
+    }
+    GLuint vb;
+    glGenBuffers(1, &vb);
+    glBindBuffer(GL_ARRAY_BUFFER, vb);
+    glBufferData(GL_ARRAY_BUFFER, sizeof vtx, vtx, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 12, (void *)0);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 12, (void *)8);
+    glViewport(0, 0, 4, 1);
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glUseProgram(p);
+    static const GLint units[4] = {0, 1, 2, 3};
+    static const GLfloat mul[4] = {1, 1, 1, 1};
+    for (int way = 0; way < 2; way++) {
+        const char *s_name = way ? "uSamplers[0]" : "uSamplers", *m_name = way ? "m[0]" : "m";
+        while (glGetError() != GL_NO_ERROR) {
+        }
+        glUniform1iv(glGetUniformLocation(p, s_name), 4, units);
+        GLenum e1 = glGetError();
+        glUniform1fv(glGetUniformLocation(p, m_name), 4, mul);
+        GLenum e2 = glGetError();
+        glUniform1f(glGetUniformLocation(p, "uAlpha"), 1.0f);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 24);
+        uint8_t out[16];
+        glReadPixels(0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+        int good = !memcmp(out, px, 16);
+        mvmz_log("GLPROBE uniform arrays via %s/%s: errors 0x%x 0x%x, pixels %02x%02x%02x%02x %02x%02x%02x%02x "
+                 "%02x%02x%02x%02x %02x%02x%02x%02x -> %s",
+                 s_name, m_name, e1, e2, out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7], out[8], out[9],
+                 out[10], out[11], out[12], out[13], out[14], out[15],
+                 good ? "OK" : "WRONG (want ff0000ff 00ff00ff 0000ffff ffffffff)");
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &ctex);
+    glDeleteTextures(4, tex);
+    glDeleteBuffers(1, &vb);
+    glDeleteProgram(p);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    glActiveTexture(GL_TEXTURE0);
+    glDisableVertexAttribArray(1);
+}

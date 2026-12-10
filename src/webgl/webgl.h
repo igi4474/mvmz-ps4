@@ -27,6 +27,8 @@ void mvmz_webgl_present(int screen_w, int screen_h);
 uint8_t *mvmz_webgl_read_frame(int *w, int *h);
 // Size of the main context's drawing buffer, 0x0 if none.
 void mvmz_webgl_frame_size(int *w, int *h);
+// Logs GL errors raised since the last call (at most 20 lines per process). Call once per frame.
+void mvmz_webgl_check_errors(const char *where);
 // GLSL source as the binding hands it to the GL (reserved words of later GLSL versions renamed).
 // malloc'd, caller frees; NULL if unchanged.
 char *mvmz_webgl_fix_glsl(const char *src, size_t len);
