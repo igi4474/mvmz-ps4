@@ -42,9 +42,23 @@ static JSClassID k_class_id[K_COUNT];
 static JSClassID g_ctx_class, g_loc_class, g_info_class, g_prec_class;
 
 typedef struct {
+    char name[128];   // as scripts see it (WebGL form: arrays end in "[0]")
+    GLint size;
+    GLenum type;
+} UniInfo;
+
+typedef struct {
     GLuint name;
     int kind;
     int deleted;
+    // K_BUFFER: copy of the contents (ARRAY/ELEMENT buffers), see bufferSubData
+    uint8_t *shadow;
+    size_t size;
+    GLenum usage;
+    uint64_t upload_serial;   // g_draw_serial when the GL storage was last written
+    // K_PROGRAM: active uniforms as reported to scripts (built at link, see build_uniforms)
+    UniInfo *uni;
+    int nuni;
 } GlObj;
 
 typedef struct {
@@ -74,6 +88,21 @@ static PFNGLDELETEVERTEXARRAYSOESPROC p_glDeleteVertexArraysOES;
 static PFNGLBINDVERTEXARRAYOESPROC p_glBindVertexArrayOES;
 static uint8_t *g_scratch;
 static size_t g_scratch_cap;
+static uint64_t g_draw_serial;   // counts draw calls
+static int g_bufsub_plain;       // MVMZ_BUFSUB=plain: bufferSubData always as is (for comparison)
+static int g_gl_debug;           // MVMZ_GL_DEBUG=1: log GL errors after uniform calls and draws
+static int g_gl_errors_logged;
+
+static void gl_check(const char *what)
+{
+    if (!g_gl_debug)
+        return;
+    GLenum e = glGetError();
+    if (e != GL_NO_ERROR && g_gl_errors_logged < 40) {
+        g_gl_errors_logged++;
+        mvmz_log("webgl: GL error 0x%04x after %s", e, what);
+    }
+}
 
 static void *scratch(size_t n)
 {
@@ -105,6 +134,8 @@ static void obj_finalizer(JSRuntime *rt, JSValue val)
         case K_VAO: if (p_glDeleteVertexArraysOES) p_glDeleteVertexArraysOES(1, &n); break;
         }
     }
+    free(o->shadow);
+    free(o->uni);
     free(o);
 }
 
@@ -433,6 +464,7 @@ FN(activeTexture)
 static inline void note_draw(WglCtx *c)
 {
     mvmz_webgl_stats.draws++;
+    g_draw_serial++;
     if (JS_IsNull(c->fb))
         g_main = c;
 }
@@ -450,6 +482,7 @@ FN(drawArrays)
 {
     CTX;
     TIMED(glDrawArrays(U(ctx, argv[0]), I(ctx, argv[1]), I(ctx, argv[2])));
+    gl_check("drawArrays");
     note_draw(c);
     return JS_UNDEFINED;
 }
@@ -458,6 +491,7 @@ FN(drawElements)
 {
     CTX;
     TIMED(glDrawElements(U(ctx, argv[0]), I(ctx, argv[1]), U(ctx, argv[2]), (const void *)(intptr_t)F(ctx, argv[3])));
+    gl_check("drawElements");
     note_draw(c);
     return JS_UNDEFINED;
 }
@@ -550,6 +584,9 @@ static JSValue delete_obj(JSContext *ctx, JSValueConst this_val, JSValueConst v,
     if (o->deleted)
         return JS_UNDEFINED;
     o->deleted = 1;
+    free(o->shadow);
+    o->shadow = NULL;
+    o->size = 0;
     GLuint n = o->name;
     int was_fb = kind == K_FRAMEBUFFER && JS_IsObject(c->fb) && JS_VALUE_GET_PTR(c->fb) == JS_VALUE_GET_PTR(v);
     unshadow(ctx, c, v);
@@ -638,10 +675,45 @@ FN(bindRenderbuffer)
     return JS_UNDEFINED;
 }
 
+// Buffers. Writing into a buffer the GPU may still read from makes Piglet wait for that GPU work
+// (PS4 run 1/2: ~3.4 ms per small bufferSubData, 16.7 ms per frame for PIXI's batches). So the
+// binding keeps a copy of every ARRAY/ELEMENT buffer, and a bufferSubData that comes after any draw
+// since the buffer was last written re-creates the GL storage with glBufferData (the driver gives
+// it fresh memory: no wait) from the copy. Benchmark (run 2, 60 x 30 quads): 204 ms/frame with
+// bufferSubData into the in-use buffer, 0.45 ms with bufferData.
+static GlObj *bound_buffer(WglCtx *c, uint32_t target)
+{
+    JSValue v = target == GL_ELEMENT_ARRAY_BUFFER ? c->elem_buf : target == GL_ARRAY_BUFFER ? c->array_buf : JS_NULL;
+    if (!JS_IsObject(v))
+        return NULL;
+    GlObj *o = JS_GetOpaque(v, k_class_id[K_BUFFER]);
+    return o && !o->deleted ? o : NULL;
+}
+
+static void shadow_set(GlObj *o, const void *data, size_t len, uint32_t usage)
+{
+    if (!o)
+        return;
+    if (len != o->size || !o->shadow) {
+        free(o->shadow);
+        o->shadow = malloc(len ? len : 1);
+        o->size = o->shadow ? len : 0;
+    }
+    if (o->shadow) {
+        if (data)
+            memcpy(o->shadow, data, len);
+        else
+            memset(o->shadow, 0, len);
+    }
+    o->usage = usage;
+    o->upload_serial = g_draw_serial;
+}
+
 FN(bufferData)
 {
     CTX;
     uint32_t target = U(ctx, argv[0]), usage = U(ctx, argv[2]);
+    GlObj *o = bound_buffer(c, target);
     if (JS_IsNumber(argv[1])) {
         double n = F(ctx, argv[1]);
         if (n < 0)
@@ -650,6 +722,7 @@ FN(bufferData)
         void *z = calloc(1, (size_t)n ? (size_t)n : 1);
         TIMED(glBufferData(target, (GLsizeiptr)n, z, usage));
         free(z);
+        shadow_set(o, NULL, (size_t)n, usage);
         return JS_UNDEFINED;
     }
     uint8_t *p;
@@ -657,6 +730,7 @@ FN(bufferData)
     if (get_bytes(ctx, argv[1], &p, &len))
         return TYPE_ERR();
     TIMED(glBufferData(target, (GLsizeiptr)len, p, usage));
+    shadow_set(o, p, len, usage);
     return JS_UNDEFINED;
 }
 
@@ -665,9 +739,22 @@ FN(bufferSubData)
     CTX;
     uint8_t *p;
     size_t len;
+    uint32_t target = U(ctx, argv[0]);
+    double off = F(ctx, argv[1]);
     if (get_bytes(ctx, argv[2], &p, &len))
         return TYPE_ERR();
-    TIMED(glBufferSubData(U(ctx, argv[0]), (GLintptr)F(ctx, argv[1]), (GLsizeiptr)len, p));
+    GlObj *o = bound_buffer(c, target);
+    if (o && o->shadow && off >= 0 && (size_t)off + len <= o->size) {
+        memcpy(o->shadow + (size_t)off, p, len);
+        if (!g_bufsub_plain && o->upload_serial != g_draw_serial) {
+            TIMED(glBufferData(target, (GLsizeiptr)o->size, o->shadow, o->usage));
+            o->upload_serial = g_draw_serial;
+            mvmz_webgl_stats.realloc_n++;
+            mvmz_webgl_stats.realloc_bytes += o->size;
+            return JS_UNDEFINED;
+        }
+    }
+    TIMED(glBufferSubData(target, (GLintptr)off, (GLsizeiptr)len, p));
     return JS_UNDEFINED;
 }
 
@@ -824,6 +911,11 @@ static char *rename_ids(const char *src, size_t len, int forward)
     }
     *o = 0;
     return out;
+}
+
+char *mvmz_webgl_fix_glsl(const char *src, size_t len)
+{
+    return rename_ids(src, len, 1);
 }
 
 // A uniform/attribute name from a script as the GL knows it. Free with free_name().
@@ -997,6 +1089,239 @@ FN(getAttachedShaders)
     return JS_NewArray(ctx);   // not used by the measured games
 }
 
+// ------------------------------------------------------------------ active uniforms
+// Scripts see the active uniforms in the WebGL form: one entry per uniform, arrays named
+// "name[0]" with their full size. Drivers differ (GLES 2 lets them report arrays as "name" or
+// "name[0]", and some list array elements one by one), and PIXI 4 crashes when a uniform it
+// declared is missing from the list (PS4 run 2: syncUniforms in MV's ToneFilter on Shacc). So the
+// binding builds the list itself at link time: the driver's entries merged per array, plus any
+// uniform declared in the shader sources that the driver left out but still has a location for.
+// Every program whose list differs from the driver's is logged once.
+static const struct { const char *glsl; GLenum type; } k_glsl_types[] = {
+    {"float", GL_FLOAT}, {"vec2", GL_FLOAT_VEC2}, {"vec3", GL_FLOAT_VEC3}, {"vec4", GL_FLOAT_VEC4},
+    {"int", GL_INT}, {"ivec2", GL_INT_VEC2}, {"ivec3", GL_INT_VEC3}, {"ivec4", GL_INT_VEC4},
+    {"bool", GL_BOOL}, {"bvec2", GL_BOOL_VEC2}, {"bvec3", GL_BOOL_VEC3}, {"bvec4", GL_BOOL_VEC4},
+    {"mat2", GL_FLOAT_MAT2}, {"mat3", GL_FLOAT_MAT3}, {"mat4", GL_FLOAT_MAT4},
+    {"sampler2D", GL_SAMPLER_2D}, {"samplerCube", GL_SAMPLER_CUBE}, {NULL, 0}};
+
+static int uni_find(const UniInfo *u, int n, const char *base, size_t blen)
+{
+    for (int i = 0; i < n; i++) {
+        const char *b = strchr(u[i].name, '[');
+        size_t l = b ? (size_t)(b - u[i].name) : strlen(u[i].name);
+        if (l == blen && !memcmp(u[i].name, base, blen))
+            return i;
+    }
+    return -1;
+}
+
+// Adds or merges one entry (GL names, before un-renaming). elem: array index in the name, -1 if none.
+static void uni_add(UniInfo **u, int *n, int *cap, const char *base, size_t blen, int elem, GLint size, GLenum type)
+{
+    if (blen >= sizeof((*u)->name) - 4)
+        return;
+    int i = uni_find(*u, *n, base, blen);
+    GLint total = elem >= 0 ? elem + size : size;
+    if (i >= 0) {
+        if (total > (*u)[i].size)
+            (*u)[i].size = total;
+    } else {
+        if (*n == *cap) {
+            *cap = *cap ? *cap * 2 : 16;
+            *u = realloc(*u, sizeof **u * (size_t)*cap);
+        }
+        i = (*n)++;
+        memcpy((*u)[i].name, base, blen);
+        (*u)[i].name[blen] = 0;
+        (*u)[i].size = total;
+        (*u)[i].type = type;
+        if (elem >= 0)   // remember it was an array
+            (*u)[i].size = total > 1 ? total : 1, strcat((*u)[i].name, "[");
+    }
+}
+
+// Declarations "uniform [precision] type a[, b[N]...];" in a GLSL source (comments skipped).
+typedef void (*DeclFn)(void *ud, const char *type, size_t tlen, const char *name, size_t nlen, int size);
+static void parse_uniform_decls(const char *s, DeclFn fn, void *ud)
+{
+    const char *p = s;
+    while (*p) {
+        if (p[0] == '/' && p[1] == '/') {
+            while (*p && *p != '\n')
+                p++;
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') {
+            const char *e = strstr(p + 2, "*/");
+            p = e ? e + 2 : p + strlen(p);
+            continue;
+        }
+        if (!strncmp(p, "uniform", 7) && (p == s || !is_id_char(p[-1])) && !is_id_char(p[7])) {
+            p += 7;
+            const char *tok[2];
+            size_t tl[2];
+            int nt = 0;
+            for (;;) {   // precision qualifier (optional) and type
+                while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+                    p++;
+                const char *t = p;
+                while (is_id_char(*p))
+                    p++;
+                if (p == t)
+                    break;
+                size_t l = (size_t)(p - t);
+                if ((l == 4 && !memcmp(t, "lowp", 4)) || (l == 7 && !memcmp(t, "mediump", 7)) || (l == 5 && !memcmp(t, "highp", 5)))
+                    continue;
+                tok[nt] = t;
+                tl[nt++] = l;
+                break;
+            }
+            if (nt != 1)
+                continue;
+            for (;;) {   // names
+                while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+                    p++;
+                const char *nm = p;
+                while (is_id_char(*p))
+                    p++;
+                size_t nl = (size_t)(p - nm);
+                if (!nl)
+                    break;
+                while (*p == ' ' || *p == '\t')
+                    p++;
+                int size = 0;   // 0: not an array
+                if (*p == '[') {
+                    size = atoi(p + 1);
+                    if (size <= 0)
+                        size = -1;   // not a literal: size unknown
+                    while (*p && *p != ']')
+                        p++;
+                    if (*p)
+                        p++;
+                }
+                fn(ud, tok[0], tl[0], nm, nl, size);
+                while (*p == ' ' || *p == '\t')
+                    p++;
+                if (*p != ',')
+                    break;
+                p++;
+            }
+            continue;
+        }
+        p++;
+    }
+}
+
+typedef struct {
+    GLuint prog;
+    UniInfo **u;
+    int *n, *cap;
+    int added;
+} DeclCtx;
+
+static void decl_cb(void *ud, const char *type, size_t tlen, const char *name, size_t nlen, int size)
+{
+    DeclCtx *d = ud;
+    if (uni_find(*d->u, *d->n, name, nlen) >= 0)
+        return;
+    GLenum t = 0;
+    for (int i = 0; k_glsl_types[i].glsl; i++)
+        if (strlen(k_glsl_types[i].glsl) == tlen && !memcmp(k_glsl_types[i].glsl, type, tlen))
+            t = k_glsl_types[i].type;
+    if (!t || size < 0 || nlen > 100)
+        return;   // structs, or an array size we cannot read
+    char nm[128];
+    memcpy(nm, name, nlen);
+    nm[nlen] = 0;
+    if (glGetUniformLocation(d->prog, nm) < 0) {
+        if (!size)
+            return;
+        strcat(nm, "[0]");
+        if (glGetUniformLocation(d->prog, nm) < 0)
+            return;   // really inactive (optimised out): browsers leave it out too
+    }
+    uni_add(d->u, d->n, d->cap, name, nlen, size ? 0 : -1, size ? size : 1, t);
+    d->added++;
+}
+
+static void build_uniforms(GlObj *po)
+{
+    GLuint p = po->name;
+    free(po->uni);
+    po->uni = NULL;
+    po->nuni = 0;
+    GLint count = 0, maxlen = 0;
+    glGetProgramiv(p, GL_ACTIVE_UNIFORMS, &count);
+    glGetProgramiv(p, GL_ACTIVE_UNIFORM_MAX_LENGTH, &maxlen);
+    UniInfo *u = NULL;
+    int n = 0, cap = 0, merged = 0;
+    char raw[2048];
+    size_t rl = 0;
+    raw[0] = 0;
+    for (GLint i = 0; i < count; i++) {
+        char name[256] = "";
+        GLsizei len = 0;
+        GLint size = 0;
+        GLenum type = 0;
+        glGetActiveUniform(p, (GLuint)i, sizeof name, &len, &size, &type, name);
+        if (len <= 0)
+            continue;
+        if (rl < sizeof raw - 200)
+            rl += (size_t)snprintf(raw + rl, sizeof raw - rl, "%s%s(%d,0x%x)", i ? " " : "", name, size, type);
+        char *br = strchr(name, '[');
+        int elem = -1;
+        size_t blen = (size_t)len;
+        if (br) {
+            blen = (size_t)(br - name);
+            elem = atoi(br + 1);
+            if (elem > 0)
+                merged = 1;
+        } else if (size > 1) {
+            elem = 0;
+        }
+        uni_add(&u, &n, &cap, name, blen, elem, size, type);
+    }
+    // uniforms declared in the sources that the driver did not list
+    GLuint sh[4];
+    GLsizei nsh = 0;
+    glGetAttachedShaders(p, 4, &nsh, sh);
+    DeclCtx d = {p, &u, &n, &cap, 0};
+    for (GLsizei i = 0; i < nsh; i++) {
+        GLint sl = 0;
+        glGetShaderiv(sh[i], GL_SHADER_SOURCE_LENGTH, &sl);
+        char *src = malloc((size_t)sl + 1);
+        if (!src)
+            continue;
+        src[0] = 0;
+        glGetShaderSource(sh[i], sl + 1, NULL, src);
+        parse_uniform_decls(src, decl_cb, &d);
+        free(src);
+    }
+    // array entries end in "[" so far (see uni_add): make them "name[0]"
+    for (int i = 0; i < n; i++) {
+        size_t l = strlen(u[i].name);
+        if (l && u[i].name[l - 1] == '[')
+            memcpy(u[i].name + l, "0]", 3);
+        else if (u[i].size > 1)
+            strcat(u[i].name, "[0]");
+    }
+    po->uni = u;
+    po->nuni = n;
+    static int logged;
+    if ((merged || d.added || n != count) && logged < 30) {
+        logged++;
+        char fixed[2048];
+        size_t fl = 0;
+        fixed[0] = 0;
+        for (int i = 0; i < n && fl < sizeof fixed - 200; i++)
+            fl += (size_t)snprintf(fixed + fl, sizeof fixed - fl, "%s%s(%d,0x%x)", i ? " " : "", u[i].name, u[i].size, u[i].type);
+        mvmz_log("webgl: program %u: driver listed %d uniform(s): %s", p, count, raw);
+        mvmz_log("webgl: program %u: reported as %d: %s", p, n, fixed);
+    } else if (g_gl_debug) {
+        mvmz_log("webgl: program %u uniforms: %s", p, raw);
+    }
+}
+
 FN(linkProgram)
 {
     CTX;
@@ -1007,10 +1332,18 @@ FN(linkProgram)
     TIMED(glLinkProgram(p));
     GLint ok = 0;
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    GlObj *po = JS_GetOpaque(argv[0], k_class_id[K_PROGRAM]);
     if (!ok) {
         char log[1024] = "";
         glGetProgramInfoLog(p, sizeof log, NULL, log);
         mvmz_log("webgl: program link failed: %s", log);
+        if (po) {
+            free(po->uni);
+            po->uni = NULL;
+            po->nuni = 0;
+        }
+    } else if (po) {
+        build_uniforms(po);
     }
     return JS_UNDEFINED;
 }
@@ -1035,6 +1368,9 @@ FN(getProgramParameter)
         return TYPE_ERR();
     uint32_t n = U(ctx, argv[1]);
     GLint v = 0;
+    GlObj *po = JS_GetOpaque(argv[0], k_class_id[K_PROGRAM]);
+    if (n == GL_ACTIVE_UNIFORMS && po && po->uni)
+        return JS_NewInt32(ctx, po->nuni);
     glGetProgramiv(p, n, &v);
     if (n == GL_LINK_STATUS || n == GL_DELETE_STATUS || n == GL_VALIDATE_STATUS)
         return JS_NewBool(ctx, v);
@@ -1096,6 +1432,12 @@ FN(getUniformLocation)
     if (!name)
         return JS_EXCEPTION;
     GLint l = glGetUniformLocation(p, name);
+    if (l < 0 && !strchr(name, '[') && strlen(name) < 200) {
+        // the array's name alone means its first element (GLES 2 §2.10.4); not every driver agrees
+        char n0[208];
+        snprintf(n0, sizeof n0, "%s[0]", name);
+        l = glGetUniformLocation(p, n0);
+    }
     free_name(ctx, name, owned);
     if (l < 0)
         return JS_NULL;
@@ -1123,7 +1465,16 @@ static JSValue active_info(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     GLsizei len = 0;
     GLint size = 0;
     GLenum type = 0;
-    if (uniform)
+    GlObj *po = JS_GetOpaque(argv[0], k_class_id[K_PROGRAM]);
+    if (uniform && po && po->uni) {
+        uint32_t i = U(ctx, argv[1]);
+        if (i >= (uint32_t)po->nuni)
+            return JS_NULL;
+        snprintf(name, sizeof name, "%s", po->uni[i].name);
+        len = (GLsizei)strlen(name);
+        size = po->uni[i].size;
+        type = po->uni[i].type;
+    } else if (uniform)
         glGetActiveUniform(p, U(ctx, argv[1]), sizeof name - 4, &len, &size, &type, name);
     else
         glGetActiveAttrib(p, U(ctx, argv[1]), sizeof name - 4, &len, &size, &type, name);
@@ -1197,6 +1548,7 @@ static inline int loc_arg(JSValueConst v, GLint *loc)
         if (loc_arg(argv[0], &l))                              \
             return JS_UNDEFINED;                               \
         glUniform##n##f(l, __VA_ARGS__);                       \
+        gl_check("uniform" #n "f");                            \
         return JS_UNDEFINED;                                   \
     }
 #define UNIFORM_I(n, ...)                                      \
@@ -1207,6 +1559,7 @@ static inline int loc_arg(JSValueConst v, GLint *loc)
         if (loc_arg(argv[0], &l))                              \
             return JS_UNDEFINED;                               \
         glUniform##n##i(l, __VA_ARGS__);                       \
+        gl_check("uniform" #n "i");                            \
         return JS_UNDEFINED;                                   \
     }
 #define AF(i) (GLfloat)F(ctx, argv[i])
@@ -1284,6 +1637,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
             return TYPE_ERR();                                 \
         if (cnt >= n)                                          \
             glUniform##n##fv(l, cnt / n, d);                   \
+        gl_check("uniform" #n "fv");                           \
         return JS_UNDEFINED;                                   \
     }
 #define UNIFORM_IV(n)                                          \
@@ -1299,6 +1653,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
             return TYPE_ERR();                                 \
         if (cnt >= n)                                          \
             glUniform##n##iv(l, cnt / n, d);                   \
+        gl_check("uniform" #n "iv");                           \
         return JS_UNDEFINED;                                   \
     }
 #define UNIFORM_MAT(n)                                         \
@@ -1314,6 +1669,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
             return TYPE_ERR();                                 \
         if (cnt >= n * n)                                      \
             glUniformMatrix##n##fv(l, cnt / (n * n), GL_FALSE, d); \
+        gl_check("uniformMatrix" #n "fv");                     \
         return JS_UNDEFINED;                                   \
     }
 UNIFORM_FV(1) UNIFORM_FV(2) UNIFORM_FV(3) UNIFORM_FV(4)
@@ -1946,6 +2302,9 @@ int mvmz_webgl_init(JSContext *ctx)
     g_has_uint = mvmz_gl_has_extension("GL_OES_element_index_uint");
     g_has_deriv = mvmz_gl_has_extension("GL_OES_standard_derivatives");
     g_has_minmax = mvmz_gl_has_extension("GL_EXT_blend_minmax");
+    g_bufsub_plain = getenv("MVMZ_BUFSUB") && !strcmp(getenv("MVMZ_BUFSUB"), "plain");
+    g_gl_debug = getenv("MVMZ_GL_DEBUG") && atoi(getenv("MVMZ_GL_DEBUG")) > 0;
+    g_gl_errors_logged = 0;
     g_has_vao = 0;
     if (mvmz_gl_has_extension("GL_OES_vertex_array_object") && !getenv("MVMZ_NO_VAO")) {
         p_glGenVertexArraysOES = (PFNGLGENVERTEXARRAYSOESPROC)mvmz_gl_proc("glGenVertexArraysOES");

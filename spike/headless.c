@@ -37,7 +37,7 @@ typedef struct {
     int n, cap;
 } Phase;
 
-static Phase g_phase, g_gpu;       // g_gpu: present + GPU wait per frame (render mode)
+static Phase g_phase, g_gpu, g_frame;   // render mode: g_gpu = present (blit + swap), g_frame = start-to-start
 static double g_total_script_ms;
 static int (*g_program_check)(const char *vs, const char *fs);
 static const HeadlessRenderer *g_renderer;
@@ -82,7 +82,8 @@ static void phase_flush_one(Phase *p, const char *tag)
 static void phase_flush(void)
 {
     phase_flush_one(&g_phase, "PHASE");
-    phase_flush_one(&g_gpu, "GPU  ");
+    phase_flush_one(&g_gpu, "PRESNT");
+    phase_flush_one(&g_frame, "FRAME");
 }
 
 static void phase_add(Phase *p, double ms)
@@ -293,6 +294,7 @@ static JSValue h_phase(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
     snprintf(g_phase.name, sizeof g_phase.name, "%s", s ? s : "?");
     snprintf(g_gpu.name, sizeof g_gpu.name, "%s", s ? s : "?");
+    snprintf(g_frame.name, sizeof g_frame.name, "%s", s ? s : "?");
     if (s)
         JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
@@ -368,6 +370,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     g_total_script_ms = 0;
     g_phase.n = 0;
     g_gpu.n = 0;
+    g_frame.n = 0;
     g_shot_seq = 0;
     snprintf(g_harness_dir, sizeof g_harness_dir, "%s", harness_dir);
     if (max_frames <= 0)
@@ -426,6 +429,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
 
     snprintf(g_phase.name, sizeof g_phase.name, "boot");
     snprintf(g_gpu.name, sizeof g_gpu.name, "boot");
+    snprintf(g_frame.name, sizeof g_frame.name, "boot");
     double t_start = mvmz_mono_ms();
     if (call_loop(ctx, loop, "start", 0) < 0)
         g_exit_requested = 1;
@@ -434,8 +438,12 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
              mvmz_mono_ms() - t_start, g_total_script_ms);
 
     int frame = 0;
+    double prev_start = -1;
     for (; frame < max_frames && g_exit_requested < 0; frame++) {
         double t0 = mvmz_mono_ms();
+        if (g_renderer && prev_start >= 0 && g_frame.n < g_gpu.n)
+            phase_add(&g_frame, t0 - prev_start);   // the previous frame, start to start
+        prev_start = t0;
         g_check_ms = 0;
         g_vnow += FRAME_MS;
         // tasks (timers, loads) then microtasks, repeatedly; then animation frame callbacks

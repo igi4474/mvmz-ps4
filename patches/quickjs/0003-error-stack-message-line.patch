@@ -1,0 +1,77 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -8198,6 +8198,34 @@
+ 
+ /* if filename != NULL, an additional level is added with the filename
+    and line number information (used for parse error). */
++/* mvmz-ps4: V8's first stack line, "Name: message" (only one of them if the other is empty).
++   Games print e.stack (MV/MZ's error screen, console.error) and would otherwise show only frames. */
++#define JS_STACK_HEADER_PENDING '\x01'
++static void js_stack_header(JSContext *ctx, JSValueConst obj, DynBuf *d)
++{
++    JSValue saved = JS_GetException(ctx);
++    JSValue nv = JS_GetProperty(ctx, obj, JS_ATOM_name);
++    JSValue mv = JS_GetProperty(ctx, obj, JS_ATOM_message);
++    const char *ns = NULL, *ms = NULL;
++    if (!JS_IsException(nv) && !JS_IsUndefined(nv))
++        ns = JS_ToCString(ctx, nv);
++    if (!JS_IsException(mv) && !JS_IsUndefined(mv))
++        ms = JS_ToCString(ctx, mv);
++    JS_FreeValue(ctx, JS_GetException(ctx));
++    dbuf_putstr(d, ns ? ns : "Error");
++    if (ms && *ms) {
++        if (!ns || *ns)
++            dbuf_putstr(d, ": ");
++        dbuf_putstr(d, ms);
++    }
++    dbuf_putc(d, '\n');
++    JS_FreeCString(ctx, ns);
++    JS_FreeCString(ctx, ms);
++    JS_FreeValue(ctx, nv);
++    JS_FreeValue(ctx, mv);
++    JS_Throw(ctx, saved);
++}
++
+ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                             JSValueConst filter_func, const char *filename,
+                             int line_num, int col_num, int backtrace_flags)
+@@ -8259,6 +8287,12 @@
+             js_new_callsite_data2(ctx, &csd[i++], filename, line_num, col_num);
+     } else {
+         js_dbuf_init(ctx, &dbuf);
++        /* mvmz-ps4: an Error instance gets its header when `stack` is first read (as V8 does,
++           so a name set after construction shows); anything else gets it now. */
++        if (!has_filter_func && can_store_error_stack(error_obj))
++            dbuf_putc(&dbuf, JS_STACK_HEADER_PENDING);
++        else if (has_filter_func || can_add_backtrace(error_obj))
++            js_stack_header(ctx, error_obj, &dbuf);
+         if (stack_trace_limit == 0)
+             goto done;
+         if (filename) {
+@@ -42956,6 +42990,26 @@
+     p = JS_VALUE_GET_OBJ(this_val);
+     if (p->class_id != JS_CLASS_ERROR)
+         return JS_UNDEFINED;
++    if (JS_IsString(p->u.object_data)) {
++        JSString *str = JS_VALUE_GET_STRING(p->u.object_data);
++        if (str->len > 0 && string_get(str, 0) == JS_STACK_HEADER_PENDING) {
++            size_t len;
++            const char *frames = JS_ToCStringLen(ctx, &len, p->u.object_data);
++            if (!frames)
++                return JS_EXCEPTION;
++            DynBuf d;
++            js_dbuf_init(ctx, &d);
++            js_stack_header(ctx, this_val, &d);
++            dbuf_put(&d, (const uint8_t *)frames + 1, len - 1);
++            JS_FreeCString(ctx, frames);
++            JSValue full = dbuf_error(&d) ? JS_EXCEPTION : JS_NewStringLen(ctx, (char *)d.buf, d.size);
++            dbuf_free(&d);
++            if (JS_IsException(full))
++                return full;
++            JS_FreeValue(ctx, p->u.object_data);
++            p->u.object_data = full;
++        }
++    }
+     return js_dup(p->u.object_data);
+ }
+ 

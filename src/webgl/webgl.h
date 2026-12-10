@@ -12,6 +12,8 @@ typedef struct {
     uint64_t draws;       // drawArrays/drawElements
     uint64_t upload_px;   // texImage2D/texSubImage2D pixels
     uint64_t heavy_ns;    // time inside the heavy GL calls (draws, uploads, clears, compiles)
+    uint64_t realloc_n;   // bufferSubData calls turned into a whole-buffer bufferData (see webgl.c)
+    uint64_t realloc_bytes;
 } MvmzWebglStats;
 
 extern MvmzWebglStats mvmz_webgl_stats;
@@ -25,3 +27,6 @@ void mvmz_webgl_present(int screen_w, int screen_h);
 uint8_t *mvmz_webgl_read_frame(int *w, int *h);
 // Size of the main context's drawing buffer, 0x0 if none.
 void mvmz_webgl_frame_size(int *w, int *h);
+// GLSL source as the binding hands it to the GL (reserved words of later GLSL versions renamed).
+// malloc'd, caller frees; NULL if unchanged.
+char *mvmz_webgl_fix_glsl(const char *src, size_t len);

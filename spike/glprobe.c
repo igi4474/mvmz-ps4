@@ -11,6 +11,7 @@
 #include "gl/glctx.h"
 #include "host/clock.h"
 #include "host/log.h"
+#include "webgl/webgl.h"
 
 // ------------------------------------------------------------------ info
 void glprobe_info(void)
@@ -124,6 +125,12 @@ int glprobe_check_program(const char *vs, const char *fs)
     if (g_nseen < (int)(sizeof g_seen / sizeof g_seen[0]))
         g_seen[g_nseen++] = h;
     char log[1024] = "";
+    // as the WebGL binding hands them to the GL (PIXI uses `sample`, reserved in later GLSL)
+    char *vs_fixed = mvmz_webgl_fix_glsl(vs, strlen(vs)), *fs_fixed = mvmz_webgl_fix_glsl(fs, strlen(fs));
+    if (vs_fixed)
+        vs = vs_fixed;
+    if (fs_fixed)
+        fs = fs_fixed;
     double t0 = mvmz_mono_ms();
     GLuint v = compile(GL_VERTEX_SHADER, vs, log, sizeof log);
     GLuint f = v ? compile(GL_FRAGMENT_SHADER, fs, log, sizeof log) : 0;
@@ -152,6 +159,8 @@ int glprobe_check_program(const char *vs, const char *fs)
         glDeleteShader(v);
     if (f)
         glDeleteShader(f);
+    free(vs_fixed);
+    free(fs_fixed);
     if (ok)
         glprobe_programs_ok++;
     else

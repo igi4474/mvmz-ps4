@@ -10,7 +10,7 @@ void headless_set_program_check(int (*fn)(const char *vs, const char *fs));
 // Optional: render with the real WebGL binding instead of the null context (spike/render.c).
 typedef struct {
     int (*init)(JSContext *ctx, JSValue host);   // WebGL classes, __host.decodeImage, __host.glStats
-    double (*present)(void);                     // show the frame, wait for the GPU; returns ms
+    double (*present)(void);                     // show the frame (blit + swap); returns ms
     void (*shot)(const char *path);              // PNG of the current frame
     const char *shot_dir;                        // NULL: no screenshots
 } HeadlessRenderer;
