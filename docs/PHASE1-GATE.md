@@ -229,3 +229,24 @@ Logs: klog only (`~/ps4/out/klog/mvmz-spike-run4-20261210.log`, last run). 0 fai
   process, so the previous game's teardown leaves them. The runtime runs one game per process, so
   this matters only for the spike; `mvmz_webgl_init` now logs errors pending at init (run 6).
 - Execmem as before: RWX yes, RW->RX yes, Sony JIT shared memory no.
+
+## Run 6 (2026-12-10 night): flush() no-op, 60 fps
+
+0 failures, 1110 s. Rendered, mean frame time in ms (1/60 s = 16.7):
+
+| game | title | map | menu | battle |
+|---|---|---|---|---|
+| mv-yep | 16.6 | 16.8 | 16.6 | 17.1 |
+| mv-yep, real `glFlush` (diagnostic) | 33.3 | 33.5 | 33.3 | 33.8 |
+| mz-plain | 17.3 | 17.7 | 17.6 | 24.7 |
+| mz-visu (resolver in memory) | 17.0 | 44.4 | 35.4 | 42.8 |
+| mz-visu-deob (pre-resolved copy) | 17.0 | 44.2 | 35.5 | 42.0 |
+
+- The flush no-op removes the extra vsync: MV holds 60 fps in every scene; plain MZ 60 fps
+  except battle (~40 fps, one update 6.8 ms + render 17 ms).
+- The in-memory resolver gives the same numbers as the pre-resolved copy (map update 25.7 ms).
+- mz-visu's limit is now JS: map update 25.7 ms + render 18 ms; the MZ "render" share (PIXI 5
+  scene walk in JS, 18–31 ms) is the next target (Phase 6).
+- Correction to run 5: the MZ GL errors 0x0501/0x0502 are not left over from an earlier game
+  (nothing is pending at init); they happen during MZ frames. Still unnamed; the trace pass
+  checked only calls through the binding, so the source is outside it (present/blit path).
