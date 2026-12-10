@@ -280,6 +280,14 @@ string and can load a native implementation with the same JS API instead:
 - Shader compiler modules: `libScePigletv2VSH.sprx` and `libSceShaccVSH.sprx` looked up in
   `/data/<app>/modules/` first, then `/data/mkxp-z/modules/`, so users don't copy them twice.
 - Only writes inside `/data/<app>/` (saves inside the game folder there, cache, logs, settings).
+- **FPS limit slider** (user request, 2026-12-10), in the game picker (default for the game, saved
+  per game in the settings file) and in the in-game menu (changes it live, saved the same way).
+  Steps at divisors of the 60 Hz refresh so frames stay even (60 / 30 / 20 / 15, maybe "unlocked"
+  for >60 Hz output later). The limit throttles rendering and presents only: game logic keeps 60
+  updates per second through the engines' own catch-up (MV's accumulator in
+  `SceneManager.updateMain`; MZ's `determineRepeatNumber`, max 2 updates per frame, so below
+  30 fps MZ games slow down). Lets heavy games (big plugin sets) run at a steady 30 instead of an
+  uneven 35-45.
 
 ## 6. Module layout (repo)
 
