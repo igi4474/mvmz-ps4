@@ -2,25 +2,35 @@
 
 ## HANDOFF (read first)
 
-- **Phase:** 1 (feasibility spike), started 2026-12-09 after the user's go. Repo `mvmz-ps4`
-  (private on GitHub once created; GPL-3.0-or-later). Not pushed yet: ask before the first push.
+- **Phase:** 2 (PC core runtime, MV first), go given 2026-12-10 after the Phase 1 gate
+  (`docs/PHASE1-GATE.md`). Repo `mvmz-ps4` (private on GitHub once created; GPL-3.0-or-later).
+  Not pushed yet: ask before the first push.
+- **User decisions at the Phase 1 gate (2026-12-10):** Phase 2 includes the three PS4-only MV
+  rendering bugs, the glFinish and bufferSubData fixes, and QuickJS error messages. Alongside,
+  capped at ~1 day, three MZ measurements: plain MZ without plugins, -O3/LTO/PGO for QuickJS,
+  whether homebrew gets executable memory. Report the numbers; **no JIT work without asking.** If
+  plain MZ fits and only heavy plugin sets don't, MZ is supported with a "heavy plugin games may be
+  slow" note.
 - **Phase 0 results:** `docs/API-INVENTORY.md` (measured), `docs/DESIGN.md`, `docs/NOTES.md`.
 - **User decisions (2026-12-09):** GPL-3.0-or-later; reuse from mkxp-z / mkxp-z-ps4 / easyrpg-ps4
   allowed with the origin noted in the commit; `THIRD_PARTY_NOTICES.md` kept current; `Date.now()`
   = monotonic clock anchored to the real time once at startup; all builds use
   `-ffile-prefix-map=$HOME=/build`; the MV <= 1.5 (PIXI 2.x) gap is skipped for now.
-- **Phase 1 state (2026-12-10): PS4 run 2 done, gate report written: `docs/PHASE1-GATE.md`.
-  STOPPED at the Phase 1 gate: wait for the user's go.** Short version: MV fits ≥30 fps (JS 7.8 ms
-  on maps); MZ + VisuStella map 94 ms of JS (~10 fps), spread over the whole engine. Recommended:
-  Phase 2 with MV first, plus three cheap MZ measurements (plain MZ, engine build tuning, JIT
-  feasibility on PS4) before the MZ decision. Run 2 logs: klog
-  `~/ps4/out/klog/mvmz-spike-run2-20261210.log`, file log + 16 screenshots in
-  `~/ps4/out/mvmz-ps4-logs/run2/` (the PS4 `spike-log.txt` appends every run: run 2 = line 801 on).
-  Run 2 found (fixes for Phase 2, details in the gate report): glFinish before the swap waits a
-  whole flip (33.3 ms frames); `bufferSubData` into an in-use buffer stalls (use orphan/ring);
-  MV/PIXI 4 on Shacc: `syncUniforms` crash (a filter uniform missing from the active uniforms),
-  black title after frame 1, garbled character sprites; QuickJS `error.stack` lacks the message.
-  PS4 still has the run 2 package installed and both games in `/data/mvmz-ps4/games/`.
+- **Phase 2 state (2026-12-10):** done and committed: bufferSubData re-allocation (webgl.c,
+  `MVMZ_BUFSUB=plain` off), driver-independent active-uniform table + `name[0]` location retry
+  (hypothesis for the MV/Shacc bugs: Shacc lists array/float uniforms differently; MZ's battle hue
+  filter also looked unapplied on PS4), present without glFinish + timer-query GPU time + FRAME row,
+  `error.stack` header (quickjs patch 0003, `tests/js/error-stack.js`), exec-memory probe
+  (`spike/execmem.c`, runs after the summary line), uniform-array GL probe (`glprobe_uniform_arrays`),
+  QuickJS build options (`MVMZ_QJS_OPT`, `MVMZ_LTO`, `MVMZ_PGO_GEN/USE`, `scripts/qjs-variants.sh`).
+  Plain MZ = `$MVMZ_WORK/games/mz-plain` (hard-linked copy of mz-visu, `plugins.js` empty, two
+  VisuStella move-route scripts blanked in Map002 by a scratch script): PC headless map 1.5 ms vs
+  8.4 ms with VisuStella. **Next:** PS4 run 3 package (best QuickJS variant), upload mz-plain
+  (`/data/mvmz-ps4/games/mz-plain`), user runs it, then report the MZ numbers and the MV/Shacc
+  findings; then the Phase 2 runtime proper (DESIGN §3, §5.4-5.9, §6; gate: MV title on PC).
+- **Phase 1 (done 2026-12-10):** gate report `docs/PHASE1-GATE.md`. Run 2 logs: klog
+  `~/ps4/out/klog/mvmz-spike-run2-20261210.log`, file log + screenshots in
+  `~/ps4/out/mvmz-ps4-logs/run2/` (the PS4 `spike-log.txt` appends every run).
 - **PS4 run 1 results (2026-12-10):**
   - Launch 1: no GL, eboot lacked the Piglet `--authinfo` (fixed in `scripts/build-ps4.sh`).
   - Piglet: OpenGL ES 2.0, MAX_TEXTURE_SIZE 4096, 16 texture units, depth 16 / stencil 8, no VAO,
