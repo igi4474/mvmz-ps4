@@ -1,4 +1,4 @@
-// stb_image (PNG/JPEG decoding) and stb_image_write (PNG screenshots) for the Phase 1 spike.
+// stb_image (PNG/JPEG decoding) and stb_image_write (PNG screenshots).
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG

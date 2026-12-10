@@ -1,0 +1,78 @@
+// PC runner: one game, rendered offscreen through EGL (Mesa), for development and tests.
+//   mvmz [options] <game folder>
+//     --frames N         stop after N frames (exit code 2)
+//     --virtual-clock    the clock advances exactly 1/60 s per frame, no pacing (tests)
+//     --test FILE.js     a test script run before index.html (window.__mvmzTest)
+//     --shots DIR        where __mvmzTest.shot(name) writes PNGs
+//     --storage FILE     localStorage file (default: none, nothing kept)
+//     --no-strres        do not resolve obfuscated plugin strings
+//     --log-scripts      log each game script's compile and run time
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gl/glctx.h"
+#include "host/clock.h"
+#include "js/runtime.h"
+#include "webgl/webgl.h"
+
+static double pc_present(void)
+{
+    double t0 = mvmz_mono_ms();
+    int sw, sh;
+    mvmz_gl_screen_size(&sw, &sh);
+    mvmz_webgl_present(sw, sh);
+    mvmz_gl_present();
+    return mvmz_mono_ms() - t0;
+}
+
+static int usage(const char *argv0)
+{
+    fprintf(stderr, "usage: %s [--frames N] [--virtual-clock] [--test FILE.js] [--shots DIR] [--storage FILE]\n"
+                    "          [--no-strres] [--log-scripts] <game folder>\n", argv0);
+    return 64;
+}
+
+int main(int argc, char **argv)
+{
+    MvmzRuntimeConfig cfg = {0};
+    cfg.strres = 1;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--frames") && i + 1 < argc)
+            cfg.max_frames = atoi(argv[++i]);
+        else if (!strcmp(a, "--virtual-clock"))
+            cfg.virtual_clock = 1;
+        else if (!strcmp(a, "--test") && i + 1 < argc)
+            cfg.test_script = argv[++i];
+        else if (!strcmp(a, "--shots") && i + 1 < argc)
+            cfg.shot_dir = argv[++i];
+        else if (!strcmp(a, "--storage") && i + 1 < argc)
+            cfg.storage_file = argv[++i];
+        else if (!strcmp(a, "--no-strres"))
+            cfg.strres = 0;
+        else if (!strcmp(a, "--log-scripts"))
+            cfg.log_scripts = 1;
+        else if (a[0] == '-')
+            return usage(argv[0]);
+        else
+            cfg.game_dir = a;
+    }
+    if (!cfg.game_dir)
+        return usage(argv[0]);
+    // absolute game path: NW.js paths (process.mainModule.filename, save folder) are absolute
+    char *abs = realpath(cfg.game_dir, NULL);
+    if (!abs) {
+        fprintf(stderr, "%s: no such folder: %s\n", argv[0], cfg.game_dir);
+        return 1;
+    }
+    cfg.game_dir = abs;
+    MvmzGlConfig gl = {1920, 1080, 0};
+    if (mvmz_gl_create(&gl) != 0)
+        return 1;
+    MvmzPlatform pf = {pc_present, NULL, 0};
+    int rc = mvmz_runtime_run(&cfg, &pf);
+    mvmz_gl_destroy();
+    free(abs);
+    return rc;
+}

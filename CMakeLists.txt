@@ -169,6 +169,33 @@ target_include_directories(mvmz_webgl PUBLIC src)
 target_link_libraries(mvmz_webgl PUBLIC mvmz_host mvmz_gl)
 target_compile_options(mvmz_webgl PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
+# ---------------------------------------------------------------- the runtime (Phase 2)
+# JS half of the browser environment, embedded in load order (src/js/prelude.h)
+set(MVMZ_PRELUDE
+  src/dom/core.js src/dom/dom.js src/dom/net.js src/dom/media.js src/dom/canvas2d.js src/audio/webaudio.js
+  src/dom/window.js src/input/input.js src/webgl/webgl1-consts.js src/webgl/webgl.js src/nwjs/nwjs.js src/dom/boot.js)
+list(TRANSFORM MVMZ_PRELUDE PREPEND ${CMAKE_SOURCE_DIR}/)
+string(REPLACE ";" "|" MVMZ_PRELUDE_ARG "${MVMZ_PRELUDE}")
+add_custom_command(
+  OUTPUT ${CMAKE_BINARY_DIR}/prelude_gen.c
+  COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/prelude_gen.c -DFILES=${MVMZ_PRELUDE_ARG} -DBASE=${CMAKE_SOURCE_DIR}
+          -P ${CMAKE_SOURCE_DIR}/cmake/embed-js.cmake
+  DEPENDS ${MVMZ_PRELUDE} ${CMAKE_SOURCE_DIR}/cmake/embed-js.cmake
+  COMMENT "Embedding the JS prelude"
+  VERBATIM)
+add_library(mvmz_runtime STATIC
+  src/js/runtime.c src/js/loop.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c
+  ${CMAKE_BINARY_DIR}/prelude_gen.c)
+target_include_directories(mvmz_runtime PUBLIC src ${CMAKE_SOURCE_DIR}/third_party)
+target_link_libraries(mvmz_runtime PUBLIC mvmz_host mvmz_webgl)
+target_compile_options(mvmz_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
+set_source_files_properties(src/media/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w;-O2")
+if(NOT PS4)
+  add_executable(mvmz src/platform/pc/main.c)
+  target_link_libraries(mvmz PRIVATE mvmz_runtime m)
+  target_compile_options(mvmz PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
 # ---------------------------------------------------------------- Phase 1 spike programs
 add_subdirectory(spike)
 

@@ -1,0 +1,32 @@
+#pragma once
+// The MV/MZ runtime: one game, from index.html to quit. Shared by PC and PS4; the platform
+// passes its GL presentation and pacing in MvmzPlatform.
+#include <stdint.h>
+
+typedef struct {
+    // Draws the frame to the screen and swaps (PS4: waits for vsync). Returns ms spent.
+    double (*present)(void);
+    // Called once per frame before the tasks; returns 1 to quit (PS4: menu, system quit).
+    int (*poll)(void);
+    // 1 if present() already paces at the display rate (vsync); 0: the runtime sleeps to 60 Hz.
+    int paced_by_present;
+} MvmzPlatform;
+
+typedef struct {
+    const char *game_dir;       // folder holding index.html (the www/ folder for MV deployments)
+    const char *storage_file;   // localStorage persisted here (NULL = not kept between runs)
+    const char *shot_dir;       // screenshots from the test API (NULL = refused)
+    const char *test_script;    // PC tests: a script run after the prelude (__mvmzTest API)
+    int virtual_clock;          // 1: the clock advances exactly 1/60 s per frame (tests)
+    int max_frames;             // 0 = no limit
+    int strres;                 // obfuscator.io string resolver (default on)
+    int log_scripts;            // log each game script's compile and run time
+} MvmzRuntimeConfig;
+
+// Returns the exit code: the game's nw.App.quit()/window.close() -> 0, the test API's exit(n) -> n,
+// boot failure (no index.html, prelude error) -> 1, frame limit reached -> 2.
+int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf);
+
+// For tools: the folder MV/MZ code runs from (game_dir, or game_dir/www if index.html is there).
+// Returns 0, or -1 if neither holds index.html.
+int mvmz_runtime_find_index(const char *game_dir, char *out, unsigned outsz);

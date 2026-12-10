@@ -1,0 +1,480 @@
+#include "js/runtime.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "host/clock.h"
+#include "host/fileio.h"
+#include "host/jshost.h"
+#include "host/log.h"
+#include "js/loop.h"
+#include "js/prelude.h"
+#include "js/strres.h"
+#include "media/image.h"
+#include "net/files.h"
+#include "net/text.h"
+#include "nwjs/fs.h"
+#include "webgl/webgl.h"
+
+#define FRAME_MS (1000.0 / 60.0)
+
+static const MvmzRuntimeConfig *g_cfg;
+static double g_origin;          // mono ms at start (performance.now() origin)
+static double g_vnow;            // virtual clock
+static int64_t g_date_anchor;    // Date.now() at start
+static int g_exit_code;          // -1 running
+static char g_index_dir[1024];
+static char g_shot_pending[128];
+static JSValue g_after_frame = JS_UNDEFINED;
+static double g_script_ms;
+
+static double rt_now(void)
+{
+    return g_cfg->virtual_clock ? g_vnow : mvmz_mono_ms() - g_origin;
+}
+
+static int64_t rt_date_now(void)
+{
+    if (g_cfg->virtual_clock)
+        return g_date_anchor + (int64_t)g_vnow;
+    return mvmz_date_now_ms();
+}
+
+int mvmz_runtime_find_index(const char *game_dir, char *out, unsigned outsz)
+{
+    char p[1100];
+    snprintf(p, sizeof p, "%s/index.html", game_dir);
+    if (mvmz_file_exists(p) == 1) {
+        snprintf(out, outsz, "%s", game_dir);
+        return 0;
+    }
+    snprintf(p, sizeof p, "%s/www/index.html", game_dir);
+    if (mvmz_file_exists(p) == 1) {
+        snprintf(out, outsz, "%s/www", game_dir);
+        return 0;
+    }
+    return -1;
+}
+
+// ------------------------------------------------------------------ host functions
+static JSValue h_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *s = argc ? JS_ToCString(ctx, argv[argc - 1]) : NULL;
+    if (s) {
+        mvmz_log("%s", s);
+        JS_FreeCString(ctx, s);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue h_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return JS_NewFloat64(ctx, rt_now());
+}
+
+// readFile(relPath, text) -> string | ArrayBuffer | null; relPath relative to the game folder
+static JSValue h_read_file(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *rel = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (!rel)
+        return JS_EXCEPTION;
+    char path[1024];
+    int k = mvmz_files_resolve(rel, path, sizeof path);
+    JS_FreeCString(ctx, rel);
+    if (k != 1)
+        return JS_NULL;
+    size_t len;
+    uint8_t *data = mvmz_read_file(path, &len);
+    if (!data)
+        return JS_NULL;
+    int text = argc > 1 && JS_ToBool(ctx, argv[1]);
+    JSValue v = text ? JS_NewStringLen(ctx, (const char *)data, len) : JS_NewArrayBufferCopy(ctx, data, len);
+    free(data);
+    return v;
+}
+
+// realPath(relPath) -> absolute path with the real case, or null
+static JSValue h_real_path(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *rel = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (!rel)
+        return JS_EXCEPTION;
+    char path[1024];
+    int k = mvmz_files_resolve(rel, path, sizeof path);
+    JS_FreeCString(ctx, rel);
+    return k ? JS_NewString(ctx, path) : JS_NULL;
+}
+
+static int run_source(JSContext *ctx, const char *src, size_t len, const char *name, int game)
+{
+    char *resolved = NULL;
+    if (game && g_cfg->strres) {
+        MvmzStrresInfo si;
+        size_t rlen = 0;
+        resolved = mvmz_strres_resolve(src, len, &rlen, &si);
+        if (resolved) {
+            mvmz_log("strres: %s: %d calls resolved (decoder %s, %d names) in %.1f ms", name, si.resolved, si.decoder,
+                     si.aliases, si.ms);
+            src = resolved;
+            len = rlen;
+        } else if (si.found) {
+            mvmz_log("strres: %s: kept as is: %s (%.1f ms)", name, si.why, si.ms);
+        }
+    }
+    double t0 = mvmz_mono_ms();
+    JSValue fn = JS_Eval(ctx, src, len, name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    double t1 = mvmz_mono_ms();
+    free(resolved);
+    int r = 0;
+    if (JS_IsException(fn)) {
+        mvmz_loop_report_exception(ctx);
+        r = -1;
+    } else {
+        JSValue v = JS_EvalFunction(ctx, fn);
+        if (JS_IsException(v)) {
+            mvmz_loop_report_exception(ctx);
+            r = -1;
+        }
+        JS_FreeValue(ctx, v);
+    }
+    double t2 = mvmz_mono_ms();
+    if (game) {
+        g_script_ms += t2 - t0;
+        if (g_cfg->log_scripts)
+            mvmz_log("SCRIPT %-48s %8zu bytes  compile %7.2f ms  run %7.2f ms%s", name, len, t1 - t0, t2 - t1,
+                     r ? "  (error)" : "");
+    }
+    return r;
+}
+
+// evalScript(relPath) -> true, or false if missing or it threw (the error is reported)
+static JSValue h_eval_script(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *rel = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (!rel)
+        return JS_EXCEPTION;
+    char path[1024];
+    int k = mvmz_files_resolve(rel, path, sizeof path);
+    size_t len = 0;
+    uint8_t *src = k == 1 ? mvmz_read_file(path, &len) : NULL;
+    if (!src) {
+        mvmz_log("script not found: %s", rel);
+        JS_FreeCString(ctx, rel);
+        return JS_FALSE;
+    }
+    int r = run_source(ctx, (const char *)src, len, rel, 1);
+    free(src);
+    JS_FreeCString(ctx, rel);
+    return JS_NewBool(ctx, r == 0);
+}
+
+// evalSource(source, name) -> true | false (inline <script> elements)
+static JSValue h_eval_source(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    size_t len;
+    const char *src = argc > 0 ? JS_ToCStringLen(ctx, &len, argv[0]) : NULL;
+    if (!src)
+        return JS_EXCEPTION;
+    const char *name = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
+    int r = run_source(ctx, src, len, name ? name : "inline", 1);
+    JS_FreeCString(ctx, src);
+    if (name)
+        JS_FreeCString(ctx, name);
+    return JS_NewBool(ctx, r == 0);
+}
+
+static JSValue h_storage_load(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    if (!g_cfg->storage_file)
+        return JS_NULL;
+    size_t len;
+    uint8_t *data = mvmz_read_file(g_cfg->storage_file, &len);
+    if (!data)
+        return JS_NULL;
+    JSValue v = JS_NewStringLen(ctx, (const char *)data, len);
+    free(data);
+    return v;
+}
+
+// storageSave(json): temp file + fsync + rename, so a crash never leaves half a file
+static JSValue h_storage_save(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    if (!g_cfg->storage_file)
+        return JS_FALSE;
+    size_t len;
+    const char *s = argc ? JS_ToCStringLen(ctx, &len, argv[0]) : NULL;
+    if (!s)
+        return JS_EXCEPTION;
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.tmp", g_cfg->storage_file);
+    FILE *f = fopen(tmp, "wb");
+    int ok = f && fwrite(s, 1, len, f) == len && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    if (f && fclose(f) != 0)
+        ok = 0;
+    if (ok && rename(tmp, g_cfg->storage_file) != 0)
+        ok = 0;
+    if (!ok) {
+        mvmz_log("storage: cannot write %s: %s", g_cfg->storage_file, strerror(errno));
+        unlink(tmp);
+    }
+    JS_FreeCString(ctx, s);
+    return JS_NewBool(ctx, ok);
+}
+
+static JSValue h_exit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    int code = 0;
+    if (argc)
+        JS_ToInt32(ctx, &code, argv[0]);
+    if (g_exit_code < 0)
+        g_exit_code = code;
+    return JS_UNDEFINED;
+}
+
+// shot(name): PNG of this frame, written after it is drawn (test API; needs a shot folder)
+static JSValue h_shot(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    if (!g_cfg->shot_dir)
+        return JS_FALSE;
+    const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (!s)
+        return JS_EXCEPTION;
+    snprintf(g_shot_pending, sizeof g_shot_pending, "%s", s);
+    for (char *c = g_shot_pending; *c; c++)
+        if (*c == '/' || *c == '\\')
+            *c = '_';
+    JS_FreeCString(ctx, s);
+    return JS_TRUE;
+}
+
+static JSValue h_set_after_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    JS_FreeValue(ctx, g_after_frame);
+    g_after_frame = argc ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
+    return JS_UNDEFINED;
+}
+
+static JSValue h_mem(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    JSMemoryUsage mu;
+    JS_ComputeMemoryUsage(JS_GetRuntime(ctx), &mu);
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "heapUsed", JS_NewFloat64(ctx, (double)mu.malloc_size));
+    JS_SetPropertyStr(ctx, o, "heapTotal", JS_NewFloat64(ctx, (double)mu.malloc_limit > 0 ? (double)mu.malloc_limit
+                                                                                          : (double)mu.malloc_size));
+    return o;
+}
+
+static void take_shot(void)
+{
+    if (!g_shot_pending[0])
+        return;
+    int w, h;
+    uint8_t *px = mvmz_webgl_read_frame(&w, &h);
+    if (px) {
+        char path[1300];
+        snprintf(path, sizeof path, "%s/%s.png", g_cfg->shot_dir, g_shot_pending);
+        if (mvmz_image_write_png(path, px, w, h) == 0)
+            mvmz_log("runtime: screenshot %s (%dx%d)", path, w, h);
+        else
+            mvmz_log("runtime: cannot write %s", path);
+        free(px);
+    } else {
+        mvmz_log("runtime: screenshot %s skipped: nothing drawn yet", g_shot_pending);
+    }
+    g_shot_pending[0] = 0;
+}
+
+// ------------------------------------------------------------------ run
+// Unhandled rejections are reported like Chrome's "Uncaught (in promise)": only if still
+// unhandled after the microtasks have run (a .catch later in a chain marks them handled).
+#define MAX_REJECTIONS 64
+static JSValue g_rej_promise[MAX_REJECTIONS], g_rej_reason[MAX_REJECTIONS];
+static int g_nrej;
+
+static void promise_rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason,
+                                      mvmz_js_bool is_handled, void *opaque)
+{
+    if (is_handled) {
+        for (int i = 0; i < g_nrej; i++)
+            if (JS_VALUE_GET_PTR(g_rej_promise[i]) == JS_VALUE_GET_PTR(promise)) {
+                JS_FreeValue(ctx, g_rej_promise[i]);
+                JS_FreeValue(ctx, g_rej_reason[i]);
+                g_rej_promise[i] = g_rej_promise[--g_nrej];
+                g_rej_reason[i] = g_rej_reason[g_nrej];
+                break;
+            }
+        return;
+    }
+    if (g_nrej < MAX_REJECTIONS) {
+        g_rej_promise[g_nrej] = JS_DupValue(ctx, promise);
+        g_rej_reason[g_nrej++] = JS_DupValue(ctx, reason);
+    }
+}
+
+static void report_rejections(JSContext *ctx, int log)
+{
+    for (int i = 0; i < g_nrej; i++) {
+        JSValueConst reason = g_rej_reason[i];
+        if (log) {
+            const char *s = JS_ToCString(ctx, reason);
+            JSValue st = JS_IsError(reason) ? JS_GetPropertyStr(ctx, reason, "stack") : JS_UNDEFINED;
+            const char *stack = JS_IsString(st) ? JS_ToCString(ctx, st) : NULL;
+            int dup = stack && s && strstr(stack, s) != NULL;
+            mvmz_log("[uncaught in promise] %s%s%s", dup ? "" : s ? s : "?", stack && !dup ? "\n" : "", stack ? stack : "");
+            if (stack)
+                JS_FreeCString(ctx, stack);
+            JS_FreeValue(ctx, st);
+            if (s)
+                JS_FreeCString(ctx, s);
+        }
+        JS_FreeValue(ctx, g_rej_promise[i]);
+        JS_FreeValue(ctx, g_rej_reason[i]);
+    }
+    g_nrej = 0;
+}
+
+static void install_host(JSContext *ctx, JSValue host)
+{
+    JS_SetPropertyStr(ctx, host, "log", JS_NewCFunction(ctx, h_log, "log", 2));
+    JS_SetPropertyStr(ctx, host, "now", JS_NewCFunction(ctx, h_now, "now", 0));
+    JS_SetPropertyStr(ctx, host, "readFile", JS_NewCFunction(ctx, h_read_file, "readFile", 2));
+    JS_SetPropertyStr(ctx, host, "realPath", JS_NewCFunction(ctx, h_real_path, "realPath", 1));
+    JS_SetPropertyStr(ctx, host, "evalScript", JS_NewCFunction(ctx, h_eval_script, "evalScript", 1));
+    JS_SetPropertyStr(ctx, host, "evalSource", JS_NewCFunction(ctx, h_eval_source, "evalSource", 2));
+    JS_SetPropertyStr(ctx, host, "storageLoad", JS_NewCFunction(ctx, h_storage_load, "storageLoad", 0));
+    JS_SetPropertyStr(ctx, host, "storageSave", JS_NewCFunction(ctx, h_storage_save, "storageSave", 1));
+    JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
+    JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
+    JS_SetPropertyStr(ctx, host, "setAfterFrame", JS_NewCFunction(ctx, h_set_after_frame, "setAfterFrame", 1));
+    JS_SetPropertyStr(ctx, host, "memoryUsage", JS_NewCFunction(ctx, h_mem, "memoryUsage", 0));
+#ifdef MVMZ_PS4
+    JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "ps4"));
+#else
+    JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "pc"));
+#endif
+    JS_SetPropertyStr(ctx, host, "gameDir", JS_NewString(ctx, g_index_dir));
+    JS_SetPropertyStr(ctx, host, "engine", JS_NewString(ctx, JS_GetVersion()));
+    mvmz_loop_init(ctx, host, rt_now);
+    mvmz_text_install(ctx, host);
+    mvmz_image_install(ctx, host);
+    mvmz_fs_install(ctx, host);
+}
+
+int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
+{
+    g_cfg = cfg;
+    g_exit_code = -1;
+    g_script_ms = 0;
+    g_shot_pending[0] = 0;
+    if (mvmz_runtime_find_index(cfg->game_dir, g_index_dir, sizeof g_index_dir) != 0) {
+        mvmz_log("runtime: no index.html in %s or %s/www", cfg->game_dir, cfg->game_dir);
+        return 1;
+    }
+    mvmz_files_init(g_index_dir);
+
+    JSRuntime *rt = mvmz_js_new_runtime();
+    g_origin = mvmz_mono_ms();
+    g_vnow = 0;
+    g_date_anchor = mvmz_date_now_ms();
+    JS_SetDateNowFunc(rt_date_now);
+    JS_SetHostPromiseRejectionTracker(rt, promise_rejection_tracker, NULL);
+    JSContext *ctx = mvmz_js_new_context(rt);
+    mvmz_log("runtime: QuickJS %s, game %s%s", JS_GetVersion(), g_index_dir,
+             cfg->virtual_clock ? ", virtual clock" : "");
+    if (mvmz_webgl_init(ctx) != 0) {
+        mvmz_log("runtime: WebGL init failed");
+        return 1;
+    }
+
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue host = JS_NewObject(ctx);
+    install_host(ctx, host);
+    // the prelude takes __mvmz into its closures and deletes the global
+    JS_SetPropertyStr(ctx, global, "__mvmz", host);
+    double tp = mvmz_mono_ms();
+    for (const MvmzPreludeFile *f = mvmz_prelude_files; f->name; f++) {
+        if (mvmz_js_eval(ctx, f->src, f->len, f->name) != 0) {
+            mvmz_log("runtime: prelude %s failed", f->name);
+            JS_FreeValue(ctx, global);
+            g_exit_code = 1;
+            goto out;
+        }
+    }
+    mvmz_log("runtime: prelude ready in %.1f ms", mvmz_mono_ms() - tp);
+    if (cfg->test_script && mvmz_js_eval_file(ctx, cfg->test_script) != 0) {
+        mvmz_log("runtime: test script %s failed", cfg->test_script);
+        JS_FreeValue(ctx, global);
+        g_exit_code = 1;
+        goto out;
+    }
+    JSValue boot = JS_GetPropertyStr(ctx, global, "__mvmzBoot");
+    JS_FreeValue(ctx, global);
+    double tb = mvmz_mono_ms();
+    JSValue r = JS_Call(ctx, boot, JS_UNDEFINED, 0, NULL);
+    JS_FreeValue(ctx, boot);
+    if (JS_IsException(r)) {
+        mvmz_js_log_exception(ctx);
+        g_exit_code = 1;
+    }
+    JS_FreeValue(ctx, r);
+    mvmz_loop_microtasks(ctx);
+    mvmz_log("runtime: index.html scripts ran in %.1f ms (game scripts %.1f ms)", mvmz_mono_ms() - tb, g_script_ms);
+
+    int frame = 0;
+    double next = mvmz_mono_ms();
+    while (g_exit_code < 0) {
+        if (cfg->max_frames && frame >= cfg->max_frames) {
+            mvmz_log("runtime: frame limit %d reached", cfg->max_frames);
+            g_exit_code = 2;
+            break;
+        }
+        if (pf->poll && pf->poll()) {
+            g_exit_code = 0;
+            break;
+        }
+        if (cfg->virtual_clock)
+            g_vnow += FRAME_MS;
+        double now = rt_now();
+        mvmz_loop_run_tasks(ctx, now);
+        mvmz_loop_run_frame(ctx, now);
+        report_rejections(ctx, 1);
+        mvmz_webgl_check_errors("during the frame");
+        if (pf->present)
+            pf->present();
+        take_shot();
+        if (JS_IsFunction(ctx, g_after_frame)) {
+            JSValue a = JS_NewInt32(ctx, frame);
+            JSValue v = JS_Call(ctx, g_after_frame, JS_UNDEFINED, 1, &a);
+            if (JS_IsException(v))
+                mvmz_loop_report_exception(ctx);
+            JS_FreeValue(ctx, v);
+            mvmz_loop_microtasks(ctx);
+        }
+        frame++;
+        if (!pf->paced_by_present && !cfg->virtual_clock) {
+            next += FRAME_MS;
+            double wait = next - mvmz_mono_ms();
+            if (wait > 0) {
+                struct timespec ts = {(time_t)(wait / 1000), (long)(((long long)(wait * 1e6)) % 1000000000LL)};
+                nanosleep(&ts, NULL);
+            } else if (wait < -100) {
+                next = mvmz_mono_ms();   // far behind: no catch-up burst
+            }
+        }
+    }
+    mvmz_log("runtime: stopped after %d frames, exit code %d", frame, g_exit_code);
+out:
+    report_rejections(ctx, 0);
+    JS_FreeValue(ctx, g_after_frame);
+    g_after_frame = JS_UNDEFINED;
+    mvmz_loop_free(ctx);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    JS_SetDateNowFunc(NULL);
+    return g_exit_code;
+}
