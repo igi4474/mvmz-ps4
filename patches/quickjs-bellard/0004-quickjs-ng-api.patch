@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -61347,3 +61347,27 @@
+@@ -61413,3 +61413,27 @@
      JS_FreeValue(ctx, obj);
      return 0;
  }

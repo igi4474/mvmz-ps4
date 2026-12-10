@@ -2,8 +2,8 @@
 # Builds the PC headless tools with differently optimised QuickJS builds (clang 18, the compiler the
 # PS4 build uses) and runs Octane plus the headless games with each, to pick the PS4 build flags.
 # PGO is trained on Octane + mz-visu only, so mv-yep and mz-plain show whether it carries over.
-#   scripts/qjs-variants.sh <out dir> [variant ...]     variants: o2 o3 lto pgo o3-lto-pgo bellard
-# bellard = Fabrice Bellard's QuickJS (not quickjs-ng) at -O2, sources in $MVMZ_BELLARD_SRC.
+#   scripts/qjs-variants.sh <out dir> [variant ...]     variants: o2 o3 lto pgo o3-lto-pgo (quickjs-ng), ng, bellard
+# o2..o3-lto-pgo are flag variants of quickjs-ng (PGO trained on it); ng / bellard = that engine at -O2.
 # Needs $MVMZ_WORK (default ../mvmz-research) with bench/octane and games/{mv-yep,mz-visu,mz-plain}.
 # Results: <out dir>/<variant>/*.log and a summary on stdout.
 set -euo pipefail
@@ -24,7 +24,7 @@ build() {   # build <dir> <cmake args...>
 
 if [[ " ${VARIANTS[*]} " == *pgo* ]] && [ ! -f "$PROF" ]; then
   echo "== PGO training build"
-  build "$OUT/build-pgo-gen" -DMVMZ_PGO_GEN=ON
+  build "$OUT/build-pgo-gen" -DMVMZ_JS_ENGINE=ng -DMVMZ_PGO_GEN=ON
   rm -rf "$OUT/profraw" && mkdir -p "$OUT/profraw"
   export LLVM_PROFILE_FILE="$OUT/profraw/%p.profraw"
   "$OUT/build-pgo-gen/spike/jsbench" "$OCTANE" > "$OUT/pgo-train-octane.log" 2>&1
@@ -35,12 +35,13 @@ fi
 
 for v in "${VARIANTS[@]}"; do
   case "$v" in
-    o2) args=(-DMVMZ_QJS_OPT=-O2) ;;
-    o3) args=(-DMVMZ_QJS_OPT=-O3) ;;
-    lto) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_LTO=ON) ;;
-    pgo) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_PGO_USE="$PROF") ;;
-    o3-lto-pgo) args=(-DMVMZ_QJS_OPT=-O3 -DMVMZ_LTO=ON -DMVMZ_PGO_USE="$PROF") ;;
-    bellard) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_JS_ENGINE=bellard -DMVMZ_BELLARD_SRC="${MVMZ_BELLARD_SRC:?set MVMZ_BELLARD_SRC}") ;;
+    o2) args=(-DMVMZ_JS_ENGINE=ng -DMVMZ_QJS_OPT=-O2) ;;
+    o3) args=(-DMVMZ_JS_ENGINE=ng -DMVMZ_QJS_OPT=-O3) ;;
+    lto) args=(-DMVMZ_JS_ENGINE=ng -DMVMZ_QJS_OPT=-O2 -DMVMZ_LTO=ON) ;;
+    pgo) args=(-DMVMZ_JS_ENGINE=ng -DMVMZ_QJS_OPT=-O2 -DMVMZ_PGO_USE="$PROF") ;;
+    o3-lto-pgo) args=(-DMVMZ_JS_ENGINE=ng -DMVMZ_QJS_OPT=-O3 -DMVMZ_LTO=ON -DMVMZ_PGO_USE="$PROF") ;;
+    bellard) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_JS_ENGINE=bellard) ;;
+    ng) args=(-DMVMZ_QJS_OPT=-O2 -DMVMZ_JS_ENGINE=ng) ;;
     *) echo "unknown variant $v"; exit 2 ;;
   esac
   echo "== $v"

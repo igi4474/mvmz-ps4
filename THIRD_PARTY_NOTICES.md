@@ -6,8 +6,8 @@ release packages. "Status" says whether a component is already part of the build
 
 | component | upstream | licence | used for | status |
 |---|---|---|---|---|
-| QuickJS-ng | https://github.com/quickjs-ng/quickjs | MIT | JavaScript engine | Phase 1 |
-| QuickJS (Fabrice Bellard) | https://bellard.org/quickjs/ | MIT | alternative JavaScript engine under evaluation (`MVMZ_JS_ENGINE=bellard`; sources not vendored, our changes in `patches/quickjs-bellard`) | evaluation (Phase 2) |
+| QuickJS-ng | https://github.com/quickjs-ng/quickjs | MIT | JavaScript engine, kept as a build option for comparison (`-DMVMZ_JS_ENGINE=ng`) | Phase 1 |
+| QuickJS (Fabrice Bellard), release 2026-06-04 | https://bellard.org/quickjs/ | MIT | JavaScript engine, default (`third_party/quickjs-bellard`, unmodified; our changes in `patches/quickjs-bellard`) | Phase 2 |
 | Khronos EGL/GLES2 headers | https://github.com/KhronosGroup/EGL-Registry, https://github.com/KhronosGroup/OpenGL-Registry | MIT (gl2.h, gl2ext.h), Apache-2.0 (EGL headers, gl2platform.h), MIT-style (khrplatform.h) | GL declarations for the PC build (`third_party/khronos`, pinned commits in its README) | Phase 1 |
 | SDL2 (PacBrew PS4 port) | https://github.com/libsdl-org/SDL, PacBrew ps4 port | zlib | window, GLES2 context, audio, game controller | Phase 1 (PS4) |
 | pixman | https://gitlab.freedesktop.org/pixman/pixman | MIT | Canvas 2D compositing | planned (Phase 3) |

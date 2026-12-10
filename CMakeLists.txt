@@ -22,12 +22,13 @@ else()
 endif()
 
 # ---------------------------------------------------------------- JS engine
-# MVMZ_JS_ENGINE=ng (default): QuickJS-ng (third_party/quickjs, patches/quickjs).
-# MVMZ_JS_ENGINE=bellard: Fabrice Bellard's QuickJS from MVMZ_BELLARD_SRC (patches/quickjs-bellard);
-# our code sees it through a generated quickjs.h that maps the few quickjs-ng calls that differ.
+# MVMZ_JS_ENGINE=bellard (default): Fabrice Bellard's QuickJS (third_party/quickjs-bellard, or
+# MVMZ_BELLARD_SRC; patches/quickjs-bellard); our code sees it through a generated quickjs.h that
+# maps the few quickjs-ng calls that differ. 15-18% faster than quickjs-ng on the PS4 (run 4).
+# MVMZ_JS_ENGINE=ng: QuickJS-ng (third_party/quickjs, patches/quickjs), kept for comparison.
 # The engine sources are copied into the build tree and patched there; the originals stay pristine.
-set(MVMZ_JS_ENGINE "ng" CACHE STRING "JS engine: ng (QuickJS-ng) or bellard (QuickJS)")
-set(MVMZ_BELLARD_SRC "" CACHE PATH "Bellard QuickJS source folder (for MVMZ_JS_ENGINE=bellard)")
+set(MVMZ_JS_ENGINE "bellard" CACHE STRING "JS engine: bellard (QuickJS) or ng (QuickJS-ng)")
+set(MVMZ_BELLARD_SRC "${CMAKE_SOURCE_DIR}/third_party/quickjs-bellard" CACHE PATH "Bellard QuickJS source folder")
 if(MVMZ_JS_ENGINE STREQUAL "bellard")
   if(NOT EXISTS "${MVMZ_BELLARD_SRC}/quickjs.c")
     message(FATAL_ERROR "MVMZ_BELLARD_SRC must point at Bellard's QuickJS sources")
