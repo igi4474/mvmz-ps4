@@ -12,5 +12,5 @@
   const missing = G.__WEBGL1.methods.filter((m) => typeof W.prototype[m] !== 'function');
   if (missing.length) H.log('webgl-native: methods missing from the binding: ' + missing.join(', '));
   const at = (i) => ({ enumerable: true, configurable: true, get: () => H.glStats()[i], set() {} });
-  Object.defineProperties(stats, { gl: at(0), draws: at(1), uploadPx: at(2), decoded: at(3), decodeMs: at(4), glMs: at(5) });
+  Object.defineProperties(stats, { gl: at(0), draws: at(1), uploadPx: at(2), decoded: at(3), decodeMs: at(4), glMs: at(5), finishMs: at(6) });
 })();

@@ -27,7 +27,7 @@
     const d = {}; for (const k in S) d[k] = S[k] - snap[k];
     H.log(`COUNTERS ${phase.padEnd(14)} frames ${String(frame - phaseStart).padStart(5)}  per frame: gl ${(d.gl / n).toFixed(0)}, draws ${(d.draws / n).toFixed(1)},`
       + ` upload ${(d.uploadPx / n / 1000).toFixed(0)}k px, 2d ${(d.c2d / n).toFixed(0)}`
-      + (d.glMs !== undefined ? `, in GL ${(d.glMs / n).toFixed(2)} ms, image decode ${(d.decodeMs / n).toFixed(2)} ms` : '')
+      + (d.glMs !== undefined ? `, in GL ${(d.glMs / n).toFixed(2)} ms, GPU finish ${(d.finishMs / n).toFixed(2)} ms, image decode ${(d.decodeMs / n).toFixed(2)} ms` : '')
       + `; totals: xhr ${d.xhr}, images ${d.images}, scripts ${d.scripts}`);
     summary.push(phase);
     if (G.__profile) { __profile.stop(phase); if (PROFILED.includes(name)) __profile.start(); }

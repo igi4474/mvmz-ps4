@@ -15,7 +15,7 @@
 #include "stb/stb_image_write.h"
 #include "webgl/webgl.h"
 
-static double g_decode_ms;
+static double g_decode_ms, g_finish_ms;
 static int g_decoded;
 
 // stb_image allocates with malloc (STBI_MALLOC default)
@@ -53,7 +53,8 @@ static JSValue h_decode_image(JSContext *ctx, JSValueConst this_val, int argc, J
     return o;
 }
 
-// glStats() -> [webgl calls, draws, uploaded pixels, images decoded, decode ms, ms in heavy GL calls]
+// glStats() -> [webgl calls, draws, uploaded pixels, images decoded, decode ms, ms in heavy GL calls,
+//              ms waiting for the GPU to finish the game's frame]
 static JSValue h_gl_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     JSValue a = JS_NewArray(ctx);
@@ -63,12 +64,14 @@ static JSValue h_gl_stats(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     JS_SetPropertyUint32(ctx, a, 3, JS_NewInt32(ctx, g_decoded));
     JS_SetPropertyUint32(ctx, a, 4, JS_NewFloat64(ctx, g_decode_ms));
     JS_SetPropertyUint32(ctx, a, 5, JS_NewFloat64(ctx, mvmz_webgl_stats.heavy_ns / 1e6));
+    JS_SetPropertyUint32(ctx, a, 6, JS_NewFloat64(ctx, g_finish_ms));
     return a;
 }
 
 static int r_init(JSContext *ctx, JSValue host)
 {
     g_decode_ms = 0;
+    g_finish_ms = 0;
     g_decoded = 0;
     JS_SetPropertyStr(ctx, host, "decodeImage", JS_NewCFunction(ctx, h_decode_image, "decodeImage", 1));
     JS_SetPropertyStr(ctx, host, "glStats", JS_NewCFunction(ctx, h_gl_stats, "glStats", 0));
@@ -77,11 +80,14 @@ static int r_init(JSContext *ctx, JSValue host)
 
 static double r_present(void)
 {
+    // GPU time of the game's frame first (glFinish), then the blit and the swap. Finishing after the
+    // blit made every frame wait for the previous flip too: 33.3 ms per frame on PS4 (2026-12-10).
     double t0 = mvmz_mono_ms();
+    glFinish();
+    g_finish_ms += mvmz_mono_ms() - t0;
     int sw, sh;
     mvmz_gl_screen_size(&sw, &sh);
     mvmz_webgl_present(sw, sh);
-    glFinish();
     mvmz_gl_present();
     return mvmz_mono_ms() - t0;
 }

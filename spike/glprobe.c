@@ -271,12 +271,32 @@ static void bench_draw(int width, int height, int vsync_frames)
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glViewport(0, 0, width, height);
 
-    // (batches per frame, quads per batch): MV map ≈ 7 draws, MZ menus ≈ 60, a busy scene more
-    static const int cases[][2] = {{8, 250}, {60, 30}, {200, 10}, {20, 2000}};
+    // Buffer update strategies (first PS4 run: small glBufferSubData into a buffer the previous
+    // draw still uses stalls ~3.4 ms on Piglet, large ones don't):
+    //   0 = glBufferSubData into the same buffer every batch
+    //   1 = glBufferData (new storage) every batch
+    //   2 = ring of RING buffers, glBufferSubData into the next one
+    //   3 = one big buffer, each batch of the frame at its own offset
+    static const char *const mode_name[] = {"subdata same", "bufferData", "ring", "offsets"};
+    enum { RING = 256 };
+    GLuint ring[RING], big;
+    glGenBuffers(RING, ring);
+    for (int i = 0; i < RING; i++) {
+        glBindBuffer(GL_ARRAY_BUFFER, ring[i]);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx) * 4 * QUADS, NULL, GL_DYNAMIC_DRAW);
+    }
+    glGenBuffers(1, &big);
+    glBindBuffer(GL_ARRAY_BUFFER, big);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx) * 4 * 200 * 30, NULL, GL_DYNAMIC_DRAW);
+    int ring_pos = 0;
+    // (batches per frame, quads per batch, mode): MV map ≈ 7 draws, MZ menus ≈ 60, a busy scene more
+    static const int cases[][3] = {{0, 0, 0},   {8, 250, 0}, {60, 30, 0}, {60, 30, 1}, {60, 30, 2}, {60, 30, 3},
+                                   {200, 10, 0}, {200, 10, 1}, {200, 10, 2}, {200, 10, 3}, {20, 2000, 0}};
     for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
-        int batches = cases[c][0], per = cases[c][1];
+        int batches = cases[c][0], per = cases[c][1], mode = cases[c][2];
         double submit_sum = 0, frame_sum = 0;
-        int frames = vsync_frames;
+        // the stalling cases take up to ~0.7 s a frame: fewer frames for them
+        int frames = batches >= 60 && mode == 0 ? 20 : vsync_frames;
         for (int fr = 0; fr < frames; fr++) {
             double t0 = mvmz_mono_ms();
             glClearColor(0.1f, 0.1f, 0.2f, 1);
@@ -290,7 +310,30 @@ static void bench_draw(int width, int height, int vsync_frames)
                     o[2] = (Vtx){x + 48, y + 48, 1, 1, 0xffffffffu};
                     o[3] = (Vtx){x, y + 48, 0, 1, 0xffffffffu};
                 }
-                glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sizeof(Vtx) * 4 * per), vtx);
+                GLsizeiptr bytes = (GLsizeiptr)(sizeof(Vtx) * 4 * per);
+                size_t base = 0;
+                switch (mode) {
+                case 0:
+                    glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, vtx);
+                    break;
+                case 1:
+                    glBufferData(GL_ARRAY_BUFFER, bytes, vtx, GL_STREAM_DRAW);
+                    break;
+                case 2:
+                    glBindBuffer(GL_ARRAY_BUFFER, ring[ring_pos++ % RING]);
+                    glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, vtx);
+                    break;
+                case 3:
+                    glBindBuffer(GL_ARRAY_BUFFER, big);
+                    base = (size_t)b * (size_t)bytes;
+                    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)base, bytes, vtx);
+                    break;
+                }
+                if (mode >= 2) {
+                    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void *)(base + 0));
+                    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void *)(base + 8));
+                    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vtx), (void *)(base + 16));
+                }
                 glDrawElements(GL_TRIANGLES, 6 * per, GL_UNSIGNED_SHORT, 0);
             }
             double t1 = mvmz_mono_ms();
@@ -300,9 +343,17 @@ static void bench_draw(int width, int height, int vsync_frames)
             frame_sum += t2 - t0;
         }
         glFinish();
-        mvmz_log("BENCH draw %3d batches x %4d quads (48x48 px): submit %.2f ms/frame, with present %.2f ms/frame (%d frames)",
-                 batches, per, submit_sum / frames, frame_sum / frames, frames);
+        // back to the shared buffer for the next case
+        glBindBuffer(GL_ARRAY_BUFFER, buf[0]);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx) * 4 * QUADS, NULL, GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void *)0);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void *)8);
+        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vtx), (void *)16);
+        mvmz_log("BENCH draw %3d batches x %4d quads (48x48 px), %-12s: submit %.2f ms/frame, with present %.2f ms/frame (%d frames)",
+                 batches, per, mode_name[mode], submit_sum / frames, frame_sum / frames, frames);
     }
+    glDeleteBuffers(RING, ring);
+    glDeleteBuffers(1, &big);
     glDeleteTextures(1, &tex);
     glDeleteBuffers(2, buf);
     glDeleteProgram(prog);

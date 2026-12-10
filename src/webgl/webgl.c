@@ -746,6 +746,110 @@ FN(getFramebufferAttachmentParameter)
     return JS_NewInt32(ctx, v);
 }
 
+// ------------------------------------------------------------------ shader identifiers
+// WebGL shaders are GLSL ES 1.00. Piglet's compiler (Shacc) also reserves later GLSL keywords that
+// ES 1.00 leaves free, and PIXI 4/5 and MZ name variables `sample` (first PS4 run, 2026-12-10:
+// "expected identifier, found '='"). Such identifiers get a suffix in the shader source, and the
+// names scripts pass to or get from the GL (uniforms, attributes) are mapped the same way.
+static const char *const k_reserved[] = {"sample", "patch", "centroid", "smooth", "layout", "subroutine",
+                                         "precise", "buffer", "shared", "coherent", "restrict", "readonly",
+                                         "writeonly", "noperspective", "resource", "atomic_uint", NULL};
+#define RENAME_SUFFIX "_mvmz"
+
+static int is_id_start(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+static int is_id_char(char c)
+{
+    return is_id_start(c) || (c >= '0' && c <= '9');
+}
+static int reserved_word(const char *p, size_t n)
+{
+    for (int i = 0; k_reserved[i]; i++)
+        if (strlen(k_reserved[i]) == n && !memcmp(k_reserved[i], p, n))
+            return 1;
+    return 0;
+}
+
+// Copies src with every reserved identifier renamed (forward) or with the suffix taken off again
+// (!forward). Returns a malloc'd string, or NULL if nothing changes.
+static char *rename_ids(const char *src, size_t len, int forward)
+{
+    size_t slen = strlen(RENAME_SUFFIX), extra = 0;
+    int found = 0;
+    for (size_t i = 0; i < len;) {
+        if (is_id_start(src[i]) && (i == 0 || !is_id_char(src[i - 1]))) {
+            size_t j = i;
+            while (j < len && is_id_char(src[j]))
+                j++;
+            if (forward ? reserved_word(src + i, j - i)
+                        : (j - i > slen && !memcmp(src + j - slen, RENAME_SUFFIX, slen) &&
+                           reserved_word(src + i, j - i - slen))) {
+                found++;
+                extra += slen;
+            }
+            i = j;
+        } else {
+            i++;
+        }
+    }
+    if (!found)
+        return NULL;
+    char *out = malloc(len + extra + 1), *o = out;
+    if (!out)
+        return NULL;
+    for (size_t i = 0; i < len;) {
+        if (is_id_start(src[i]) && (i == 0 || !is_id_char(src[i - 1]))) {
+            size_t j = i;
+            while (j < len && is_id_char(src[j]))
+                j++;
+            if (forward && reserved_word(src + i, j - i)) {
+                memcpy(o, src + i, j - i);
+                o += j - i;
+                memcpy(o, RENAME_SUFFIX, slen);
+                o += slen;
+            } else if (!forward && j - i > slen && !memcmp(src + j - slen, RENAME_SUFFIX, slen) &&
+                       reserved_word(src + i, j - i - slen)) {
+                memcpy(o, src + i, j - i - slen);
+                o += j - i - slen;
+            } else {
+                memcpy(o, src + i, j - i);
+                o += j - i;
+            }
+            i = j;
+        } else {
+            *o++ = src[i++];
+        }
+    }
+    *o = 0;
+    return out;
+}
+
+// A uniform/attribute name from a script as the GL knows it. Free with free_name().
+static const char *gl_name(JSContext *ctx, JSValueConst v, char **owned)
+{
+    *owned = NULL;
+    size_t len;
+    const char *name = JS_ToCStringLen(ctx, &len, v);
+    if (!name)
+        return NULL;
+    char *r = rename_ids(name, len, 1);
+    if (r) {
+        JS_FreeCString(ctx, name);
+        *owned = r;
+        return r;
+    }
+    return name;
+}
+static void free_name(JSContext *ctx, const char *name, char *owned)
+{
+    if (owned)
+        free(owned);
+    else if (name)
+        JS_FreeCString(ctx, name);
+}
+
 // ------------------------------------------------------------------ shaders and programs
 static GLuint shader_arg(JSContext *ctx, JSValueConst v, int kind, int *bad)
 {
@@ -765,10 +869,12 @@ FN(shaderSource)
     const char *src = JS_ToCStringLen(ctx, &len, argv[1]);
     if (!src)
         return JS_EXCEPTION;
-    // WebGL GLSL ES 1.00 goes to GLES2 as is (both are GLSL ES 1.00)
-    const GLchar *srcs[1] = {src};
-    GLint lens[1] = {(GLint)len};
+    // WebGL GLSL ES 1.00 goes to GLES2 as is (both are GLSL ES 1.00), but for reserved words
+    char *renamed = rename_ids(src, len, 1);
+    const GLchar *srcs[1] = {renamed ? renamed : src};
+    GLint lens[1] = {(GLint)(renamed ? strlen(renamed) : len)};
     glShaderSource(s, 1, srcs, lens);
+    free(renamed);
     JS_FreeCString(ctx, src);
     return JS_UNDEFINED;
 }
@@ -787,7 +893,9 @@ FN(getShaderSource)
         return JS_ThrowOutOfMemory(ctx);
     buf[0] = 0;
     glGetShaderSource(s, len + 1, NULL, buf);
-    JSValue r = JS_NewString(ctx, buf);
+    char *orig = rename_ids(buf, strlen(buf), 0);
+    JSValue r = JS_NewString(ctx, orig ? orig : buf);
+    free(orig);
     free(buf);
     return r;
 }
@@ -951,11 +1059,12 @@ FN(bindAttribLocation)
     GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
     if (bad)
         return TYPE_ERR();
-    const char *name = JS_ToCString(ctx, argv[2]);
+    char *owned;
+    const char *name = gl_name(ctx, argv[2], &owned);
     if (!name)
         return JS_EXCEPTION;
     glBindAttribLocation(p, U(ctx, argv[1]), name);
-    JS_FreeCString(ctx, name);
+    free_name(ctx, name, owned);
     return JS_UNDEFINED;
 }
 
@@ -966,11 +1075,12 @@ FN(getAttribLocation)
     GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
     if (bad)
         return TYPE_ERR();
-    const char *name = JS_ToCString(ctx, argv[1]);
+    char *owned;
+    const char *name = gl_name(ctx, argv[1], &owned);
     if (!name)
         return JS_EXCEPTION;
     GLint l = glGetAttribLocation(p, name);
-    JS_FreeCString(ctx, name);
+    free_name(ctx, name, owned);
     return JS_NewInt32(ctx, l);
 }
 
@@ -981,11 +1091,12 @@ FN(getUniformLocation)
     GLuint p = shader_arg(ctx, argv[0], K_PROGRAM, &bad);
     if (bad)
         return TYPE_ERR();
-    const char *name = JS_ToCString(ctx, argv[1]);
+    char *owned;
+    const char *name = gl_name(ctx, argv[1], &owned);
     if (!name)
         return JS_EXCEPTION;
     GLint l = glGetUniformLocation(p, name);
-    JS_FreeCString(ctx, name);
+    free_name(ctx, name, owned);
     if (l < 0)
         return JS_NULL;
     GlLoc *o = malloc(sizeof *o);
@@ -1024,7 +1135,9 @@ static JSValue active_info(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     JSValue o = JS_NewObjectClass(ctx, g_info_class);
     if (JS_IsException(o))
         return o;
-    JS_DefinePropertyValueStr(ctx, o, "name", JS_NewString(ctx, name), JS_PROP_ENUMERABLE);
+    char *orig = rename_ids(name, strlen(name), 0);
+    JS_DefinePropertyValueStr(ctx, o, "name", JS_NewString(ctx, orig ? orig : name), JS_PROP_ENUMERABLE);
+    free(orig);
     JS_DefinePropertyValueStr(ctx, o, "size", JS_NewInt32(ctx, size), JS_PROP_ENUMERABLE);
     JS_DefinePropertyValueStr(ctx, o, "type", JS_NewUint32(ctx, type), JS_PROP_ENUMERABLE);
     return o;
