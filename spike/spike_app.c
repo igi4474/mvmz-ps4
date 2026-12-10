@@ -51,45 +51,19 @@ static int game_has(const char *game, const char *rel)
     return f != NULL;
 }
 
-// Extra rendered passes after the measured ones (their timings are not comparable): the first MV
-// game with bufferSubData passed through as is (does the re-allocation fix MV's PS4 rendering?),
-// and the first MZ game's boot and title with a GL error check after every call. They do not
-// count as failures; they are read from the log and the screenshots (tagged in their names).
+// Extra rendered pass after the measured ones (its timings are not comparable): the first MV
+// game with the real glFlush behind WebGL flush() (run 5: 12 ms per frame on Piglet; it is a
+// no-op now). It does not count as a failure; read from the log and the screenshots
+// (tagged "realflush").
 static void diagnostic_passes(int ngames, char **games, const char *harness)
 {
     for (int i = 0; i < ngames; i++)
         if (game_has(games[i], "js/rpg_core.js")) {
-            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_BUFSUB=plain ===", games[i]);
-            setenv("MVMZ_BUFSUB", "plain", 1);
-            headless_set_shot_tag("bufsub-plain");
-            mvmz_log("spike: diagnostic bufsub-plain %s -> %d", games[i], headless_run(games[i], harness, 0));
-            unsetenv("MVMZ_BUFSUB");
-            break;
-        }
-    // every binding call timed (logged over 4 ms) and checked for GL errors: which call waits for
-    // the vsync inside the frame, and which ones raise MZ's boot errors
-    for (int i = 0; i < ngames; i++)
-        if (game_has(games[i], "js/rmmz_core.js")) {
-            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_GL_TRACE=4, 900 frames ===", games[i]);
-            setenv("MVMZ_GL_TRACE", "4", 1);
-            headless_set_shot_tag("gltrace");
-            mvmz_log("spike: diagnostic gltrace %s -> %d", games[i], headless_run(games[i], harness, 900));
-            unsetenv("MVMZ_GL_TRACE");
-            break;
-        }
-    // MV with the trace too, and then MV without waiting for vsync at the swap
-    for (int i = 0; i < ngames; i++)
-        if (game_has(games[i], "js/rpg_core.js")) {
-            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_GL_TRACE=4, 900 frames ===", games[i]);
-            setenv("MVMZ_GL_TRACE", "4", 1);
-            headless_set_shot_tag("gltrace");
-            mvmz_log("spike: diagnostic gltrace %s -> %d", games[i], headless_run(games[i], harness, 900));
-            unsetenv("MVMZ_GL_TRACE");
-            mvmz_log("spike: === diagnostic: %s rendered with swap interval 0 ===", games[i]);
-            mvmz_gl_set_swap_interval(0);
-            headless_set_shot_tag("novsync");
-            mvmz_log("spike: diagnostic novsync %s -> %d", games[i], headless_run(games[i], harness, 0));
-            mvmz_gl_set_swap_interval(1);
+            mvmz_log("spike: === diagnostic: %s rendered with MVMZ_GL_FLUSH=1 ===", games[i]);
+            setenv("MVMZ_GL_FLUSH", "1", 1);
+            headless_set_shot_tag("realflush");
+            mvmz_log("spike: diagnostic realflush %s -> %d", games[i], headless_run(games[i], harness, 0));
+            unsetenv("MVMZ_GL_FLUSH");
             break;
         }
     headless_set_shot_tag(NULL);

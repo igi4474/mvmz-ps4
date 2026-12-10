@@ -448,7 +448,11 @@ SIMPLE1(stencilMask, glStencilMask(U(ctx, argv[0])))
 SIMPLE1(enableVertexAttribArray, glEnableVertexAttribArray(U(ctx, argv[0])))
 SIMPLE1(disableVertexAttribArray, glDisableVertexAttribArray(U(ctx, argv[0])))
 SIMPLE1(finish, glFinish())
-SIMPLE1(flush, glFlush())
+// flush() is a hint in WebGL and returns at once in Chrome; on Piglet glFlush waits for the GPU
+// (run 5: 12 ms on every MV frame, half of the 33 ms frame). MV and PIXI call it after each
+// render, and our present flushes anyway, so it does nothing here. MVMZ_GL_FLUSH=1: the real one.
+static int g_real_flush;
+SIMPLE1(flush, if (g_real_flush) glFlush())
 SIMPLE1(hint, glHint(U(ctx, argv[0]), U(ctx, argv[1])))
 SIMPLE1(blendFunc, glBlendFunc(U(ctx, argv[0]), U(ctx, argv[1])))
 SIMPLE1(blendEquationSeparate, glBlendEquationSeparate(U(ctx, argv[0]), U(ctx, argv[1])))
@@ -2388,6 +2392,15 @@ int mvmz_webgl_init(JSContext *ctx)
     g_gl_debug = getenv("MVMZ_GL_DEBUG") && atoi(getenv("MVMZ_GL_DEBUG")) > 0;
     g_canvas_buffers = getenv("MVMZ_CANVAS_BUFFERS") ? atoi(getenv("MVMZ_CANVAS_BUFFERS")) : MAX_CANVAS_BUFFERS;
     g_gl_trace_ms = getenv("MVMZ_GL_TRACE") ? atof(getenv("MVMZ_GL_TRACE")) : 0;
+    g_real_flush = getenv("MVMZ_GL_FLUSH") && atoi(getenv("MVMZ_GL_FLUSH")) > 0;
+    // errors left by whatever used the GL before (a previous game in the same process): logged
+    // here so they are not blamed on this game's first call
+    for (int i = 0; i < 8; i++) {
+        GLenum e = glGetError();
+        if (e == GL_NO_ERROR)
+            break;
+        mvmz_log("webgl: GL error 0x%04x pending before init (left by earlier GL use)", e);
+    }
     g_trace_slow_logged = g_trace_err_logged = 0;
     if (g_canvas_buffers < 1 || g_canvas_buffers > MAX_CANVAS_BUFFERS)
         g_canvas_buffers = MAX_CANVAS_BUFFERS;

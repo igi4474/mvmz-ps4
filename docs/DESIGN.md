@@ -103,6 +103,18 @@ The big unknown is **JS execution speed** in an interpreter on the PS4's Jaguar 
 - Encrypted assets (`.rpgmvp/.rpgmvo/.png_/.ogg_`) need nothing special: the game's own JS
   decrypts them (XHR arraybuffer → Blob → `blob:` URL), which the inventory confirms.
 
+### 3.4 Phase 2 decision: the DOM layer is JS, the services are native
+
+The architecture above lists the window/document/DOM-lite, XHR/fetch and NW.js shim among the C
+bindings. Phase 2 builds them as an embedded JS prelude (`src/dom`, `src/nwjs/nwjs.js`, ...,
+compiled into the executable by `cmake/embed-js.cmake`) on top of native services in C: the event
+loop (`src/js/loop.c`), the file layer (`src/net/files.c`), fs (`src/nwjs/fs.c`), text codecs,
+image decoding, WebGL. Reasons: these objects are called a few times per frame at most (the hot
+paths are WebGL, Canvas 2D and audio, which stay native), browser semantics (event dispatch,
+script ordering, Node's error shapes) are far shorter and easier to get right in JS, and the
+prelude compiles in about 8 ms on PC. If profiling on the PS4 shows a prelude function in a hot
+path, it moves to C then (Phase 6).
+
 ## 4. Libraries and licences
 
 | purpose | library | licence | notes |

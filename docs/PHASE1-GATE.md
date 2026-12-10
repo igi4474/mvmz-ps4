@@ -211,3 +211,21 @@ and could reach 60 fps once the stall is gone.
 - The two GL errors (0x0502, 0x0501) appear in every MZ boot and once in MV's second pass, after
   the plugin scripts load. The GL-debug pass (checks after draws and uniform calls) did not catch them,
   so they come from another call. Next: check after every call.
+
+## Run 5 (2026-12-10 night): the 33 ms frame explained
+
+Logs: klog only (`~/ps4/out/klog/mvmz-spike-run4-20261210.log`, last run). 0 failures, 1415 s.
+
+- **`gl.flush()` waits on Piglet.** With every binding call timed (`MVMZ_GL_TRACE=4`), the only
+  call over 4 ms during play is `flush()`: about 12 ms on every MV frame (538 times), plus shader
+  compiles at load (50–210 ms each). MV's `Graphics.render` and PIXI call `gl.flush()` after each
+  render. In Chrome that returns at once; on Piglet it waits for the GPU, which waits for the
+  flip. With swap interval 0 the frame stays at 33.3 ms, so the swap itself still waits for vsync
+  (as it should); the extra vsync was the flush. Fix: WebGL `flush()` is a no-op (our present
+  flushes); `MVMZ_GL_FLUSH=1` restores it for comparison. Run 6 checks that frames drop to 16.7 ms.
+- **The two start-up GL errors** (0x0501, 0x0502) are pending before the new context's first call
+  (`isContextLost` in PIXI 4, `getContextAttributes` in PIXI 5), and the context constructor makes
+  no GL calls. In run 4 they appeared only in passes that followed another game in the same
+  process, so the previous game's teardown leaves them. The runtime runs one game per process, so
+  this matters only for the spike; `mvmz_webgl_init` now logs errors pending at init (run 6).
+- Execmem as before: RWX yes, RW->RX yes, Sony JIT shared memory no.

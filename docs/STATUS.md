@@ -158,3 +158,17 @@ Run 5 package (ps4-builds 20:49): same games as run 4 (mz-visu is now resolved i
 should match mz-visu-deob); diagnostic passes: MZ and MV with MVMZ_GL_TRACE=4 (logs every binding
 call over 4 ms and every GL error with its call), MV with swap interval 0 (screenshots tagged
 gltrace / novsync). Not started by the user yet.
+
+### HANDOFF 2026-12-10 ~21:20 — Phase 2 runtime on PC; run 6 packaged
+Phase 2 (MV first) built: `build-pc/mvmz [--virtual-clock] [--test lib.js --test x.js] [--shots DIR]
+[--storage FILE] [--frames N] <game>`. Native loop/files/fs/text/image + JS prelude (DESIGN 3.4).
+MV (mv-yep) and MZ (mz-plain, mz-visu with the resolver) boot, reach title and map by keyboard,
+open the menu, save and load through NW.js fs (MZ save format checked against NW.js's: pako zip
+as a UTF-8 string). Escaped Chasm reaches its intro map (needs Canvas 2D text to go further).
+API tests: tests/api (events-timers, net, dom, nwjs; 41 checks) in ctest. Gate "MV title screen
+on PC" met (2D canvas stubbed as allowed). Next: Phase 3 (Canvas 2D on pixman/FreeType, fonts,
+Web Audio, differential tests), then Ultrareview checkpoint 1.
+Run 5 read (PHASE1-GATE): WebGL flush() waited 12 ms per frame on Piglet -> no-op now. Run 6
+package (ps4-builds 21:18): same spike + one pass with MVMZ_GL_FLUSH=1 for comparison; expect
+16.7 ms frames on MV's title. Not started by the user yet. The spike still uses its own JS
+harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
