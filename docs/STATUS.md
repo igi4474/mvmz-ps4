@@ -85,7 +85,7 @@
 | mv-chasm | Escaped Chasm (free, itch.io) | MV 1.6.1, PIXI 4.5.4 | encrypted images+audio; NW.js-only plugin (Bitmap Fonts); no battles |
 | mv-chasm2 | Escaped Chasm 2 (in Escaped Chasm's Extras) | MV 1.6.1 | encrypted audio; one map |
 | mz-visu | VisuStella MZ Sample Game Project (free, itch.io) | MZ 1.9.0, PIXI 5.3.12 | 10 VisuStella plugins, Effekseer, battles |
-| mv-coffin | commercial 18+ MV game (user's own copy; codename only) | MV 1.6.x, PIXI 4.5.4 | own asset encryption and a packed loader (Buffer + zlib + sha256), saves under %APPDATA%. Dialogue-heavy: PS4 run after Phase 3 text |
+| mv-coffin | commercial 18+ MV game (user's own copy; codename only) | MV 1.6.x, PIXI 4.5.4 | own asset encryption, packed loader (Buffer + zlib + sha256), saves/config/logs under %APPDATA%. PC: title, intro dialogue, map, autosave and save work. Its streaming audio plugin (stbvorbis_stream) needs WebAssembly or a Worker: substitute it with native Ogg in Phase 3. Dialogue-heavy: PS4 run after Phase 3 text |
 | mv-yep | local test project: MV 1.6.1 engine (Escaped Chasm 2) + mz-visu data/art + 38 Yanfly free plugins | MV 1.6.1 | assembled locally, outside the repo; KELYEP_DragonBones off (needs an external library) |
 
 Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026-12-09).
@@ -181,3 +181,7 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   `crypto` (sha256), a Windows profile with drive paths (its save code), a callable
   EventEmitter, and a greenworks answer. All added generically (DESIGN 5.8), tests in
   tests/api/nwjs.js.
+- mv-coffin: commercial 18+ MV game (user's own copy; codename only). The runtime has no DRM bypass of its own. On PC
+  the copy reaches title, intro (12 messages), map 3 and saves into %APPDATA%. Next for it: native
+  substitute for stbvorbis_stream.js (Phase 3, with Web Audio).
+- GitHub: push only when the user asks.
