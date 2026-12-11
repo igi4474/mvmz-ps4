@@ -194,6 +194,12 @@ target_include_directories(mvmz_runtime PUBLIC src ${CMAKE_SOURCE_DIR}/third_par
 target_link_libraries(mvmz_runtime PUBLIC mvmz_host mvmz_webgl pixman freetype vorbis)
 target_compile_options(mvmz_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
 set_source_files_properties(src/media/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w;-O2")
+if(PS4)
+  # the PS4 app: one game on the runtime (src/platform/ps4/launcher.c); eboot.bin by scripts/build-ps4.sh
+  add_executable(mvmz_app src/platform/ps4/launcher.c)
+  target_link_libraries(mvmz_app PRIVATE mvmz_runtime mvmz_ps4 m)
+  target_compile_options(mvmz_app PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
 if(NOT PS4)
   add_executable(mvmz src/platform/pc/main.c)
   target_link_libraries(mvmz PRIVATE mvmz_runtime m)

@@ -76,10 +76,11 @@ void mvmz_gl_present(void)
     SDL_GL_SwapWindow(g_win);
 }
 
-void mvmz_gl_set_swap_interval(int n)
+int mvmz_gl_set_swap_interval(int n)
 {
     int rc = SDL_GL_SetSwapInterval(n);
     mvmz_log("gl: swap interval %d%s", n, rc ? " refused" : "");
+    return rc ? -1 : 0;
 }
 
 void mvmz_gl_destroy(void)

@@ -11,7 +11,7 @@ typedef struct {
 
 int mvmz_gl_create(const MvmzGlConfig *cfg);   // 0 = ok (errors are logged)
 void mvmz_gl_present(void);
-void mvmz_gl_set_swap_interval(int n);     // 1 = wait for vsync, 0 = don't (PC offscreen: no-op)
+int mvmz_gl_set_swap_interval(int n);      // 1 = wait for vsync, 0 = don't; 0 = accepted (PC offscreen: -1)
 void mvmz_gl_destroy(void);
 const char *mvmz_gl_backend(void);
 // Hand the context to another thread: release on the creating thread, acquire on the other.

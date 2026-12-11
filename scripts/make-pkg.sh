@@ -2,7 +2,9 @@
 # Packs a PS4 package from build-ps4 (scripts/build-ps4.sh). Adapted from mkxp-z-ps4's
 # scripts/make-pkg.sh: same PkgTool flow; sce_module/libc.prx, libSceFios2.prx and
 # sce_sys/about/right.sprx come from the OpenOrbis piglet sample at package time (never in git).
-# usage: scripts/make-pkg.sh spike [output dir]   (default: ~/ps4/out/pkg)
+# usage: scripts/make-pkg.sh app|spike [output dir]   (default: ~/ps4/out/pkg)
+#   app:   the runtime (src/platform/ps4/launcher.c): runs the game in /data/mvmz-ps4/games
+#          named by /data/mvmz-ps4/launch.txt, else the first one.
 #   spike: the Phase 1 measurement app. Also packs the Octane benchmark (BSD-3-Clause, fetched
 #          outside the repo, MVMZ_OCTANE) and the headless harness (spike/headless).
 set -euo pipefail
@@ -10,12 +12,15 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OO="${OPENORBIS:-/opt/pacbrew/ps4/openorbis}"
 PKGTOOL="${PKGTOOL:-$HOME/ps4/tools/pkgtool/PkgTool.Core}"
 SAMPLE="${OO_SAMPLE:-$HOME/ps4/src/oo/samples/piglet}"
-FLAVOR="${1:-spike}"
+FLAVOR="${1:-app}"
 PKGOUT="${2:-$HOME/ps4/out/pkg}"
 B="$HERE/build-ps4"
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 
 case "$FLAVOR" in
+  app)
+    TITLE="mvmz-ps4"; TITLE_ID="MVMZ00001"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZPS4000000000"
+    EBOOT="$B/eboot.bin"; ELF="$B/mvmz_app" ;;
   spike)
     TITLE="mvmz-ps4 spike"; TITLE_ID="MVMZ00090"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZSPIKE0000000"
     EBOOT="$B/spike/eboot.bin"; ELF="$B/spike/spike_app" ;;
@@ -40,7 +45,7 @@ if [ "$FLAVOR" = spike ]; then
 fi
 cp "$SAMPLE/sce_module/libc.prx" "$SAMPLE/sce_module/libSceFios2.prx" "$OUT/sce_module/"
 cp "$SAMPLE/sce_sys/about/right.sprx" "$OUT/sce_sys/about/"
-python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" "$FLAVOR"
+if [ "$FLAVOR" = spike ]; then python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" spike; else python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png"; fi
 
 sfo="$OUT/sce_sys/param.sfo"
 "$PKGTOOL" sfo_new "$sfo"

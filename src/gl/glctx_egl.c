@@ -122,9 +122,10 @@ void mvmz_gl_present(void)
     glFlush();
 }
 
-void mvmz_gl_set_swap_interval(int n)
+int mvmz_gl_set_swap_interval(int n)
 {
     (void)n;   // offscreen: nothing to wait for
+    return -1;
 }
 
 void mvmz_gl_destroy(void)
