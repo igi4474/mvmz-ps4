@@ -224,6 +224,45 @@ test('finished nodes are released', async () => {
   const after = peaks().nodes;
   ok(after <= before, 'nodes ' + before + ' -> ' + after);
 });
+test('stop() then disconnect(): still ends (review finding 2)', async () => {
+  const b = await getTone();
+  const g = ctx.createGain(); g.connect(ctx.destination);
+  const s = ctx.createBufferSource(); s.buffer = b; s.connect(g);
+  let n = 0; s.onended = () => n++;
+  s.start(); await frames(3);
+  s.stop(); s.disconnect();
+  await frames(10);
+  eq(n, 1, 'onended after stop + disconnect');
+  const s2 = ctx.createBufferSource(); s2.buffer = b; s2.connect(g);
+  let n2 = 0; s2.onended = () => n2++;
+  s2.start(); await frames(3);
+  s2.stop(); g.disconnect();   // the chain goes, not the source
+  await frames(10);
+  eq(n2, 1, 'onended after its gain is disconnected');
+});
+test('a source that is not connected plays out and ends, as in Chrome', async () => {
+  const b = await getTone();
+  const s = ctx.createBufferSource(); s.buffer = b;
+  const t0 = ctx.currentTime;
+  s.start();
+  await ended(s);
+  near(ctx.currentTime - t0, 1, 0.1, 'ended after the buffer');
+});
+test('<audio> pause, seek and restart release their sources', async () => {
+  const a = new Audio('audio/tone.ogg');
+  a.loop = true;
+  await a.play(); a.pause();
+  await frames(10); T.gc(); await frames(5);
+  const before = peaks().nodes;
+  for (let i = 0; i < 15; i++) {
+    await a.play(); await frames(2);
+    if (i % 3 === 1) { a.currentTime = 0.25; await frames(2); }
+    a.pause();
+  }
+  await frames(10); T.gc(); await frames(5);
+  const after = peaks().nodes;
+  ok(after <= before, 'mixer nodes ' + before + ' -> ' + after);
+});
 test('<audio> element', async () => {
   const a = new Audio();
   const events = [];

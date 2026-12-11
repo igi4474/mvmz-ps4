@@ -36,6 +36,11 @@ static double g_master = 1;
 static float g_outL[B], g_outR[B];
 static int g_out_used = B;   // frames of g_out already handed out
 static MvmzANode *g_dest;
+// Started sources (each holds a reference) until they end. Sources the graph does not reach from
+// the destination (never connected, or disconnected after stop()) still advance and end on
+// time, as in Chrome, so their onended fires and they are released.
+static MvmzANode **g_active;
+static int g_nactive, g_cactive;
 static int g_ended[256];
 static int g_nended;
 static FILE *g_wav;
@@ -682,6 +687,8 @@ void mvmz_asrc_start(MvmzANode *n, double when, double offset, double duration)
         n->duration = isfinite(duration) && duration >= 0 ? duration : -1;
         n->state = S_SCHEDULED;
         n->started = 0;
+        if (!arr_add(&g_active, &g_nactive, &g_cactive, n))
+            n->refs++;
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -778,7 +785,9 @@ static int buf_frame(MvmzANode *n, int64_t f, float s[2])
     return 1;
 }
 
-static void src_render(MvmzANode *n)
+// One block of source n. audible 0: the graph does not reach it; time passes and it ends as
+// usual, but nothing is decoded or mixed.
+static void src_render(MvmzANode *n, int audible)
 {
     memset(n->L, 0, sizeof n->L);
     memset(n->R, 0, sizeof n->R);
@@ -835,6 +844,11 @@ static void src_render(MvmzANode *n)
             src_end(n);
             return;
         }
+        if (!audible) {
+            n->pos += step;
+            n->played += step;
+            continue;
+        }
         int64_t i0 = (int64_t)n->pos;
         float fr = (float)(n->pos - (double)i0);
         float s0[2], s1[2];
@@ -851,7 +865,8 @@ static void src_render(MvmzANode *n)
         n->pos += step;
         n->played += step;
     }
-    mvmz_audio_stats.sources_playing++;
+    if (audible)
+        mvmz_audio_stats.sources_playing++;
 }
 
 // ------------------------------------------------------------------ graph rendering
@@ -946,7 +961,7 @@ static void render_node(MvmzANode *n)
         return;
     n->serial = g_block;
     if (n->type == AN_SOURCE) {
-        src_render(n);
+        src_render(n, 1);
         return;
     }
     mix_inputs(n);
@@ -990,6 +1005,23 @@ static void render_block(void)
     } else {
         memset(g_outL, 0, sizeof g_outL);
         memset(g_outR, 0, sizeof g_outR);
+    }
+    // sources the graph did not reach this block, then release the ones that ended
+    for (int i = 0; i < g_nactive; i++) {
+        MvmzANode *n = g_active[i];
+        if (n->serial != g_block) {
+            n->serial = g_block;
+            src_render(n, 0);
+        }
+    }
+    for (int i = 0; i < g_nactive;) {
+        MvmzANode *n = g_active[i];
+        if (n->state == S_SCHEDULED) {
+            i++;
+            continue;
+        }
+        g_active[i] = g_active[--g_nactive];
+        node_unref_locked(n);
     }
     g_frame += B;
     mvmz_audio_stats.frames = g_frame;
