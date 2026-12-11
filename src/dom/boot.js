@@ -32,7 +32,53 @@
       };
       I.logOnce('subst:vorbis', 'libsubst: vorbisdecoder.js replaced (Ogg is decoded natively)');
     },
+    // stbvorbis.js / stbvorbis_stream.js (Hajime Hoshi, krmbn0576; used by AudioStreaming.js):
+    // Ogg Vorbis in WebAssembly inside a Worker. Same API on the native decoder: the input is
+    // collected until eof, then handed back as planar Float32Array chunks, one per task.
+    'stbvorbis_stream.js'() { substStbvorbis(); },
+    'stbvorbis.js'() { substStbvorbis(); },
+    'stbvorbis_stream_asm.js'() { substStbvorbis(); },
   };
+  function substStbvorbis() {
+    if (G.stbvorbis && G.stbvorbis._mvmz) return;
+    const A = I.H.audio, CHUNK = 32768;
+    function decodeStream(out) {
+      const parts = [];
+      let size = 0, ended = false;
+      const emit = (r) => { try { out(r); } catch (e) { I.reportError(e); } };
+      return (input) => {
+        if (ended || !input) return;
+        if (!input.eof) {
+          let d = input.data;
+          if (d instanceof ArrayBuffer) d = new Uint8Array(d);
+          else if (ArrayBuffer.isView(d)) d = new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+          else return;
+          parts.push(d.slice()); size += d.length;
+          return;
+        }
+        ended = true;
+        const all = new Uint8Array(size);
+        let o = 0;
+        for (const p of parts) { all.set(p, o); o += p.length; }
+        parts.length = 0;
+        const v = A.vorbisOpen(all);
+        if (!v) { G.setTimeout(() => emit({ data: null, sampleRate: 0, eof: false, error: 'not an Ogg Vorbis stream' }), 0); return; }
+        const rate = A.vorbisInfo(v)[1];
+        const step = () => {
+          const data = A.vorbisRead(v, CHUNK);
+          if (!data) { emit({ data: null, sampleRate: 0, eof: true, error: null }); return; }
+          emit({ data, sampleRate: rate, eof: false, error: null });
+          G.setTimeout(step, 0);
+        };
+        G.setTimeout(step, 0);
+      };
+    }
+    G.stbvorbis = {
+      _mvmz: true, decodeStream,
+      decode(buf, out) { const f = decodeStream(out); f({ data: buf, eof: false }); f({ data: null, eof: true }); },
+    };
+    I.logOnce('subst:stbvorbis', 'libsubst: stbvorbis replaced (Ogg is decoded natively)');
+  }
 
   // ---------------------------------------------------------------- scripts
   const JS_TYPES = /^(|text\/javascript|application\/javascript|application\/x-javascript|text\/ecmascript|application\/ecmascript|javascript)$/i;

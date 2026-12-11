@@ -15,6 +15,7 @@
 #include "js/loop.h"
 #include "js/prelude.h"
 #include "js/strres.h"
+#include "audio/audio_js.h"
 #include "canvas/c2d.h"
 #include "media/image.h"
 #include "net/files.h"
@@ -373,6 +374,7 @@ static void install_host(JSContext *ctx, JSValue host)
     mvmz_zlib_install(ctx, host);
     mvmz_hash_install(ctx, host);
     mvmz_c2d_install(ctx, host);
+    mvmz_audio_install(ctx, host);
 }
 
 int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
@@ -476,6 +478,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         if (cfg->virtual_clock)
             g_vnow += FRAME_MS;
         double now = rt_now();
+        mvmz_audio_js_pump(ctx, now / 1000.0);
         mvmz_loop_run_tasks(ctx, now);
         mvmz_loop_run_frame(ctx, now);
         report_rejections(ctx, 1);
@@ -506,6 +509,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     mvmz_log("runtime: stopped after %d frames, exit code %d", frame, g_exit_code);
 out:
     report_rejections(ctx, 0);
+    mvmz_audio_js_free(ctx);
     JS_FreeValue(ctx, g_after_frame);
     g_after_frame = JS_UNDEFINED;
     mvmz_loop_free(ctx);

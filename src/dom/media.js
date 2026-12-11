@@ -68,13 +68,21 @@
     constructor(tag) {
       super(tag);
       this._src = ''; this.volume = 1; this.muted = false; this.paused = true; this.ended = false;
-      this.currentTime = 0; this.duration = NaN; this.loop = false; this.autoplay = false;
+      this._ct = 0; this.duration = NaN; this.loop = false; this.autoplay = false;
       this.preload = 'auto'; this.playbackRate = 1; this.readyState = 0; this.networkState = 0; this.error = null;
     }
     canPlayType(t) { return /ogg/i.test(t) ? 'probably' : /webm/i.test(t) && this.tagName === 'VIDEO' ? 'maybe' : ''; }
     get src() { return this._src; }
     set src(v) { this._src = v ? I.resolveUrl(String(v)) : ''; if (this._src) this.load(); }
+    get currentTime() { return this._ct; }
+    set currentTime(v) {
+      v = +v;
+      if (!isFinite(v)) return;
+      this._ct = Math.max(0, v);
+      if (this.tagName === 'AUDIO' && I.mediaAudio) I.mediaAudio.seek(this, this._ct);
+    }
     load() {
+      if (this.tagName === 'AUDIO' && I.mediaAudio) { I.mediaAudio.load(this); return; }
       const url = this._src;
       I.queueTask(() => {
         if (url !== this._src) return;
@@ -83,13 +91,17 @@
       });
     }
     play() {
-      I.logOnce('media:' + this.tagName, (this.tagName === 'VIDEO' ? 'video' : 'audio element') + ': playback is not implemented yet, reported as finished');
+      if (this.tagName === 'AUDIO' && I.mediaAudio) return I.mediaAudio.play(this);
+      I.logOnce('media:' + this.tagName, 'video: playback is not implemented yet, reported as finished');
       this.paused = false; this.ended = false;
       I.fire(this, 'play');
       G.setTimeout(() => { this.paused = true; this.ended = true; I.fire(this, 'ended'); }, 50);
       return Promise.resolve();
     }
-    pause() { if (!this.paused) { this.paused = true; I.fire(this, 'pause'); } }
+    pause() {
+      if (this.tagName === 'AUDIO' && I.mediaAudio) { I.mediaAudio.pause(this); return; }
+      if (!this.paused) { this.paused = true; I.fire(this, 'pause'); }
+    }
     addTextTrack() { return { addCue() {}, mode: 'disabled' }; }
   }
   G.HTMLMediaElement = HTMLMediaElement;

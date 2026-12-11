@@ -56,3 +56,13 @@ static inline JSValue mvmz_JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_
 /* bool parameters of callbacks are JS_BOOL (int) in Bellard's API */
 typedef JS_BOOL mvmz_js_bool;
 #define MVMZ_QJS_BELLARD 1
+/* Bellard's typed array constructor reads argv[1] and argv[2] whatever argc is (JS calls pad
+   the arguments; JS_NewTypedArray passes the caller's array as is), so pad them here. */
+static inline JSValue mvmz_JS_NewTypedArray(JSContext *ctx, int argc, JSValueConst *argv, JSTypedArrayEnum type)
+{
+    JSValueConst a[3] = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED};
+    for (int i = 0; i < argc && i < 3; i++)
+        a[i] = argv[i];
+    return (JS_NewTypedArray)(ctx, 3, a, type);
+}
+#define JS_NewTypedArray(ctx, argc, argv, type) mvmz_JS_NewTypedArray(ctx, argc, argv, type)
