@@ -5,7 +5,7 @@
 //          present time (blit + swap)
 //   STATS  GPU uploads per frame (texture and buffer bytes, mean and largest frame), Canvas 2D
 //          text time per frame, image decodes
-//   STATS  sound decodes (JS thread: count, total, longest), streamed decoding (audio thread),
+//   STATS  sound decodes (worker threads: count, total, longest), streamed decoding (audio thread),
 //          audio render per device call (mean, longest, against the time of audio it made; late
 //          = longer than that, which is heard as a gap)
 
