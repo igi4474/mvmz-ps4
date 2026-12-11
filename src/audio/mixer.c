@@ -102,6 +102,15 @@ static int16_t to16(float v)
 
 static int warned_channels;
 
+// Channel c of what ov_read_float returned for link sec. A chained file's links can have fewer
+// channels than the first (stereo, then mono): its last channel stands in for the missing ones.
+static const float *link_ch(OggVorbis_File *vf, int sec, float **pcm, int c)
+{
+    vorbis_info *vi = ov_info(vf, sec);
+    int have = vi && vi->channels > 0 ? vi->channels : 1;
+    return pcm[c < have ? c : have - 1];
+}
+
 MvmzABuf *mvmz_abuf_from_ogg(const uint8_t *data, size_t len, double stream_sec)
 {
     MemFile mf = {data, len, 0};
@@ -153,9 +162,11 @@ MvmzABuf *mvmz_abuf_from_ogg(const uint8_t *data, size_t len, double stream_sec)
                 continue;
             if (n <= 0)
                 break;
-            for (long i = 0; i < n; i++)
-                for (int c = 0; c < b->channels; c++)
-                    b->pcm[(got + i) * b->channels + c] = to16(pcm[c][i]);
+            for (int c = 0; c < b->channels; c++) {
+                const float *src = link_ch(&vf, sec, pcm, c);
+                for (long i = 0; i < n; i++)
+                    b->pcm[(got + i) * b->channels + c] = to16(src[i]);
+            }
             got += n;
         }
         b->frames = got;
@@ -227,7 +238,7 @@ int mvmz_abuf_read_channel(MvmzABuf *b, int c, float *out, int64_t frames)
             break;
         if (got + n > frames)
             n = (long)(frames - got);
-        memcpy(out + got, pcm[c], n * sizeof(float));
+        memcpy(out + got, link_ch(&vf, sec, pcm, c), n * sizeof(float));
         got += n;
     }
     ov_clear(&vf);
@@ -287,7 +298,7 @@ long mvmz_vorbis_read(MvmzVorbis *v, float **out, long max)
         if (n <= 0)
             break;
         for (int c = 0; c < v->channels; c++)
-            memcpy(out[c] + got, pcm[c], n * sizeof(float));
+            memcpy(out[c] + got, link_ch(&v->vf, sec, pcm, c), n * sizeof(float));
         got += n;
     }
     return got;
@@ -767,9 +778,10 @@ static int buf_frame(MvmzANode *n, int64_t f, float s[2])
                 continue;
             if (got <= 0)
                 break;
+            const float *l = pcm[0], *r = b->channels == 2 ? link_ch(n->vf, sec, pcm, 1) : pcm[0];
             for (long i = 0; i < got; i++) {
-                n->win[(n->win_len + i) * 2] = pcm[0][i];
-                n->win[(n->win_len + i) * 2 + 1] = b->channels == 2 ? pcm[1][i] : pcm[0][i];
+                n->win[(n->win_len + i) * 2] = l[i];
+                n->win[(n->win_len + i) * 2 + 1] = r[i];
             }
             n->win_len += (int)got;
         }
