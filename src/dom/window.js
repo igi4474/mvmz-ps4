@@ -190,7 +190,7 @@
     get status() { for (const f of this._faces) if (f.status === 'loading') return 'loading'; return 'loaded'; }
     get ready() { return Promise.resolve(this); }
     get size() { return this._faces.size; }
-    add(f) { this._faces.add(f); return this; }
+    add(f) { this._faces.add(f); if (f.status === 'unloaded') this._unloaded = true; return this; }
     delete(f) { return this._faces.delete(f); }
     has(f) { return this._faces.has(f); }
     clear() { this._faces.clear(); }
@@ -213,6 +213,20 @@
   }
   G.FontFaceSet = FontFaceSet;
   G.document.fonts = new FontFaceSet();
+  // Faces added by script load when text first uses their family, as in Chrome (canvas2d.js calls
+  // this from ctx.font and the text methods). Local files load at once, so that text already
+  // uses the face.
+  I.fontsUse = (families) => {
+    const set = G.document.fonts;
+    if (!set._unloaded) return;
+    const fams = String(families).split(',').map((f) => unquote(f).toLowerCase());
+    let left = false;
+    for (const f of set._faces) {
+      if (f.status !== 'unloaded') continue;
+      if (fams.includes(f.family.toLowerCase())) f.load(); else left = true;
+    }
+    set._unloaded = left;
+  };
   // @font-face rules from <style> elements (MV's Graphics.loadFont)
   I.onCssText = (css) => {
     const re = /@font-face\s*\{([^}]*)\}/g;

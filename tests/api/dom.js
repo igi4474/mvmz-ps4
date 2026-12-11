@@ -125,4 +125,32 @@ test('Web Audio stand-in: context and decodeAudioData error path', async () => {
   try { await ac.decodeAudioData(new ArrayBuffer(8)); } catch (e) { failed = e.name === 'EncodingError'; }
   ok(failed, 'garbage does not decode');
 });
+// DejaVu Sans Mono: every advance is 1233/2048 em
+const MONO = 1233 / 2048;
+test('a FontFace added by script loads when canvas text uses it (review finding 6)', async () => {
+  const f = new FontFace('Added', 'url(fonts/DejaVuSansMono.ttf)');
+  document.fonts.add(f);
+  eq(f.status, 'unloaded', 'add() alone does not load, as in Chrome');
+  eq(document.fonts.check('20px Added'), false);
+  const g = document.createElement('canvas').getContext('2d');
+  g.font = '20px Added, sans-serif';
+  eq(f.status, 'loaded', 'setting ctx.font loads it');
+  ok(document.fonts.check('20px Added'));
+  ok(Math.abs(g.measureText('abcd').width - 4 * 20 * MONO) < 0.01, 'measured with the face: ' + g.measureText('abcd').width);
+  await f.loaded;
+  // font set before the face was added: the first draw loads it
+  const g2 = document.createElement('canvas').getContext('2d');
+  g2.font = '10px Later';
+  const f2 = new FontFace('Later', 'url(fonts/DejaVuSansMono.ttf)');
+  document.fonts.add(f2);
+  g2.fillText('x', 0, 10);
+  eq(f2.status, 'loaded', 'fillText loads it');
+  ok(Math.abs(g2.measureText('xy').width - 2 * 10 * MONO) < 0.01);
+  // a face that is never used stays unloaded
+  const f3 = new FontFace('Unused', 'url(fonts/DejaVuSansMono.ttf)');
+  document.fonts.add(f3); g2.fillText('x', 0, 10);
+  eq(f3.status, 'unloaded');
+  eq((await document.fonts.load('10px Unused')).length, 1, 'document.fonts.load loads it');
+  eq(f3.status, 'loaded');
+});
 runAfterLoad();

@@ -236,7 +236,7 @@
     get font() { return this._font; }
     set font(v) {
       const f = parseFont(v);
-      if (f) { this._font = f.css; this._fontPx = f.px; this._S[S_FONT] = f.id; }
+      if (f) { this._font = f.css; this._fontPx = f.px; this._S[S_FONT] = f.id; I.fontsUse(f.families); }
     }
     get textAlign() { return this._align; }
     set textAlign(v) { v = String(v); if (/^(start|end|left|right|center)$/.test(v)) { this._align = v; this._alignS(); } }
@@ -390,17 +390,21 @@
     scrollPathIntoView() {}
 
     // ---- text
+    _useFont() { const f = parseFont(this._font); if (f) I.fontsUse(f.families); }
     fillText(text, x, y, maxWidth) {
+      if (G.document.fonts._unloaded) this._useFont();
       if (maxWidth !== undefined && !(+maxWidth > 0)) return;
       this._effects();
       C.text(this._surf, String(text), +x, +y, maxWidth === undefined ? -1 : +maxWidth, false, this._fillObj);
     }
     strokeText(text, x, y, maxWidth) {
+      if (G.document.fonts._unloaded) this._useFont();
       if (maxWidth !== undefined && !(+maxWidth > 0)) return;
       this._effects();
       C.text(this._surf, String(text), +x, +y, maxWidth === undefined ? -1 : +maxWidth, true, this._strokeObj);
     }
     measureText(text) {
+      if (G.document.fonts._unloaded) this._useFont();
       text = String(text);
       const id = this._S[S_FONT], key = id + '\u0000' + text;
       let r = measureCache.get(key);
