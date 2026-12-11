@@ -8,7 +8,14 @@
   const step = (cond, fn, limit) => steps.push({ cond, fn, limit: limit || 1800 });
   let i = 0, since = 0, waitUntil = 0;
   step(() => scene() === 'Scene_Title' && SceneManager._scene._commandWindow && SceneManager._scene._commandWindow.isOpen(),
-    () => { T.shot('title'); T.press('Enter'); });
+    () => { T.shot('title'); waitUntil = T.frame + 2; });
+  // with saves, Continue is preselected: move to New Game (the first command) first
+  step(() => T.frame >= waitUntil, () => {
+    const w = SceneManager._scene._commandWindow;
+    const ups = Math.max(0, w.index());
+    for (let k = 0; k < ups; k++) T.after(k * 8, () => T.press('ArrowUp'));
+    T.after(ups * 8 + 4, () => T.press('Enter'));
+  });
   step(() => scene() === 'Scene_Map' && !SceneManager.isSceneChanging(), () => { waitUntil = T.frame + 90; });
   step(() => T.frame >= waitUntil, () => { T.shot('map'); T.press('Escape'); });
   step(() => scene() === 'Scene_Menu' && SceneManager._scene._commandWindow && SceneManager._scene._commandWindow.isOpen(),

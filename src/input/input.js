@@ -36,6 +36,7 @@
   };
   const NAMES = { enter: 13, ok: 13, escape: 27, esc: 27, cancel: 27, shift: 16, ctrl: 17, control: 17, alt: 18, space: 32, tab: 9,
     left: 37, up: 38, right: 39, down: 40, pageup: 33, pagedown: 34, backspace: 8, insert: 45, delete: 46 };
+  for (const c in KEYS) NAMES[KEYS[c][0].toLowerCase()] ??= +c;   // DOM key names too: 'ArrowUp', 'F5'
   function keyInfo(k) {
     let code = typeof k === 'number' ? k : NAMES[String(k).toLowerCase()];
     if (code === undefined && String(k).length === 1) code = String(k).toUpperCase().charCodeAt(0);

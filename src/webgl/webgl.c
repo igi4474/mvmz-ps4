@@ -946,6 +946,71 @@ static char *rename_ids(const char *src, size_t len, int forward)
     return out;
 }
 
+// Precision: desktop Chrome runs every float at 32 bits whatever the shader asks, and games are
+// tested there. Mesa (and maybe other GLES drivers) really runs mediump at 16 bits, which is one
+// texel of a 2048 texture near 1.0: MZ's tilemap with VisuStella's mipmapped tile textures
+// sampled level 1 in stripes. So mediump and lowp become highp when the fragment shader has a
+// 32-bit highp float (checked once).
+static int g_promote = -1;
+
+static int promote_precision(void)
+{
+    if (g_promote < 0) {
+        GLint range[2] = {0, 0}, prec = 0;
+        glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &prec);
+        g_promote = prec >= 23;
+        mvmz_log("webgl: %s", g_promote ? "mediump/lowp shaders run at highp (as in desktop Chrome)"
+                                        : "no highp in fragment shaders: mediump stays as is");
+    }
+    return g_promote;
+}
+
+// Copies src with the words mediump and lowp replaced by highp. Returns a malloc'd string, or
+// NULL if there are none.
+static char *precision_to_highp(const char *src, size_t len)
+{
+    size_t extra = 0;
+    int found = 0;
+    for (size_t i = 0; i < len;) {
+        if (is_id_start(src[i]) && (i == 0 || !is_id_char(src[i - 1]))) {
+            size_t j = i;
+            while (j < len && is_id_char(src[j]))
+                j++;
+            if (j - i == 7 && !memcmp(src + i, "mediump", 7))
+                found++;
+            else if (j - i == 4 && !memcmp(src + i, "lowp", 4))
+                found++, extra++;
+            i = j;
+        } else {
+            i++;
+        }
+    }
+    if (!found)
+        return NULL;
+    char *out = malloc(len + extra + 1), *o = out;
+    if (!out)
+        return NULL;
+    for (size_t i = 0; i < len;) {
+        if (is_id_start(src[i]) && (i == 0 || !is_id_char(src[i - 1]))) {
+            size_t j = i;
+            while (j < len && is_id_char(src[j]))
+                j++;
+            if ((j - i == 7 && !memcmp(src + i, "mediump", 7)) || (j - i == 4 && !memcmp(src + i, "lowp", 4))) {
+                memcpy(o, "highp", 5);
+                o += 5;
+            } else {
+                memcpy(o, src + i, j - i);
+                o += j - i;
+            }
+            i = j;
+        } else {
+            *o++ = src[i++];
+        }
+    }
+    *o = 0;
+    return out;
+}
+
 void mvmz_webgl_check_errors(const char *where)
 {
     static int logged;
@@ -1006,10 +1071,16 @@ FN(shaderSource)
     if (!src)
         return JS_EXCEPTION;
     // WebGL GLSL ES 1.00 goes to GLES2 as is (both are GLSL ES 1.00), but for reserved words
+    // and precision (promote_precision)
     char *renamed = rename_ids(src, len, 1);
-    const GLchar *srcs[1] = {renamed ? renamed : src};
-    GLint lens[1] = {(GLint)(renamed ? strlen(renamed) : len)};
+    const char *cur = renamed ? renamed : src;
+    char *promoted = promote_precision() ? precision_to_highp(cur, renamed ? strlen(renamed) : len) : NULL;
+    if (promoted)
+        cur = promoted;
+    const GLchar *srcs[1] = {cur};
+    GLint lens[1] = {(GLint)(cur == src ? len : strlen(cur))};
     glShaderSource(s, 1, srcs, lens);
+    free(promoted);
     free(renamed);
     JS_FreeCString(ctx, src);
     return JS_UNDEFINED;
@@ -1544,7 +1615,12 @@ FN(getShaderPrecisionFormat)
 {
     CTX;
     GLint range[2] = {0, 0}, prec = 0;
-    glGetShaderPrecisionFormat(U(ctx, argv[0]), U(ctx, argv[1]), range, &prec);
+    uint32_t type = U(ctx, argv[1]);
+    if (promote_precision() && (type == GL_LOW_FLOAT || type == GL_MEDIUM_FLOAT))
+        type = GL_HIGH_FLOAT;   // what the shader gets (shaderSource)
+    if (promote_precision() && (type == GL_LOW_INT || type == GL_MEDIUM_INT))
+        type = GL_HIGH_INT;
+    glGetShaderPrecisionFormat(U(ctx, argv[0]), type, range, &prec);
     JSValue o = JS_NewObjectClass(ctx, g_prec_class);
     if (JS_IsException(o))
         return o;
