@@ -34,6 +34,81 @@ static int64_t g_frame;      // context frames rendered
 static uint64_t g_block;     // render serial
 static double g_master = 1;
 static float g_outL[B], g_outR[B];
+
+// ------------------------------------------------------------------ output limiter
+// Stereo-linked peak limiter on the final mix (after the master gain), so bursts of overlapping
+// sounds (MV/MZ cursor SE on key repeat) do not clip. The output is delayed by LIM_LA frames
+// (1 ms); the gain for a frame is the minimum gain any frame of its look-ahead window needs, with
+// exponential release, smoothed by a box filter as long as the window, so it is down before a peak
+// arrives and never above what the peak needs. Below the threshold the gain is exactly 1.
+#define LIM_LA 48
+#define LIM_T 0.966f   // -0.3 dBFS
+static float g_limL[LIM_LA], g_limR[LIM_LA];   // delay line
+static float g_lim_box[LIM_LA];                 // last LIM_LA released gains
+static float g_lim_req[LIM_LA + 1];             // required gains of the window (ring)
+static int g_lim_pos, g_lim_rpos;
+static int g_lim_hot_req, g_lim_hot_box;        // entries below 1 (fast path when both are 0)
+static float g_lim_rel = 1;
+static int g_lim_init;
+
+static void limiter_reset(void)
+{
+    for (int i = 0; i < LIM_LA; i++) {
+        g_limL[i] = g_limR[i] = 0;
+        g_lim_box[i] = 1;
+    }
+    for (int i = 0; i <= LIM_LA; i++)
+        g_lim_req[i] = 1;
+    g_lim_pos = g_lim_rpos = 0;
+    g_lim_hot_req = g_lim_hot_box = 0;
+    g_lim_rel = 1;
+    g_lim_init = 1;
+}
+
+int mvmz_audio_limited;   // frames the limiter reduced (tests, stats)
+
+static void limiter_block(float *L, float *R, int n)
+{
+    static const float rel = 0.000347f;   // 1 - exp(-1 / (60 ms * 48 kHz))
+    if (!g_lim_init)
+        limiter_reset();
+    for (int i = 0; i < n; i++) {
+        float l = L[i], r = R[i];
+        float p = fmaxf(fabsf(l), fabsf(r));
+        float req = p > LIM_T ? LIM_T / p : 1.0f;
+        g_lim_hot_req += (req < 1) - (g_lim_req[g_lim_rpos] < 1);
+        g_lim_req[g_lim_rpos] = req;
+        g_lim_rpos = g_lim_rpos == LIM_LA ? 0 : g_lim_rpos + 1;
+        float m = 1;
+        if (g_lim_hot_req)
+            for (int k = 0; k <= LIM_LA; k++)
+                m = fminf(m, g_lim_req[k]);
+        if (m < g_lim_rel)
+            g_lim_rel = m;
+        else if (g_lim_rel < 1) {
+            g_lim_rel += (m - g_lim_rel) * rel;
+            if (g_lim_rel > 0.999f)   // the last 0.1% (-60 dB) in one step: inaudible, and exactly 1 after ~0.4 s
+                g_lim_rel = m < 1 ? m : 1;
+        }
+        g_lim_hot_box += (g_lim_rel < 1) - (g_lim_box[g_lim_pos] < 1);
+        g_lim_box[g_lim_pos] = g_lim_rel;
+        float g = 1;
+        if (g_lim_hot_box) {
+            double sum = 0;
+            for (int k = 0; k < LIM_LA; k++)
+                sum += g_lim_box[k];
+            g = (float)(sum / LIM_LA);
+        }
+        float dl = g_limL[g_lim_pos], dr = g_limR[g_lim_pos];
+        g_limL[g_lim_pos] = l;
+        g_limR[g_lim_pos] = r;
+        g_lim_pos = g_lim_pos + 1 == LIM_LA ? 0 : g_lim_pos + 1;
+        if (g < 1)
+            mvmz_audio_limited++;
+        L[i] = dl * g;
+        R[i] = dr * g;
+    }
+}
 static int g_out_used = B;   // frames of g_out already handed out
 static MvmzANode *g_dest;
 // Started sources (each holds a reference) until they end. Sources the graph does not reach from
@@ -1094,6 +1169,11 @@ void mvmz_audio_render(int16_t *out, int frames)
     while (frames > 0) {
         if (g_out_used >= B) {
             render_block();
+            for (int i = 0; i < B; i++) {
+                g_outL[i] *= m;
+                g_outR[i] *= m;
+            }
+            limiter_block(g_outL, g_outR, B);
             g_out_used = 0;
         }
         int n = B - g_out_used;
@@ -1101,7 +1181,7 @@ void mvmz_audio_render(int16_t *out, int frames)
             n = frames;
         float pl = mvmz_audio_stats.peak[0], pr = mvmz_audio_stats.peak[1];
         for (int i = 0; i < n; i++) {
-            float l = g_outL[g_out_used + i] * m, r = g_outR[g_out_used + i] * m;
+            float l = g_outL[g_out_used + i], r = g_outR[g_out_used + i];
             pl = fmaxf(pl, fabsf(l));
             pr = fmaxf(pr, fabsf(r));
             *out++ = to16(l);

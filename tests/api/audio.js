@@ -101,6 +101,35 @@ test('source: plays, ends, ended event', async () => {
   await frames(3); peaks(); await frames(5);
   eq(peaks().peakL, 0, 'silent after the end');
 });
+test('limiter: overlapping copies do not clip; a single sound is untouched', async () => {
+  const b = await getTone();
+  // one copy at 0.5: no limiting
+  let lim0 = peaks().limited;
+  const one = ctx.createBufferSource(); one.buffer = b; one.connect(ctx.destination); one.start();
+  await frames(20);
+  near(peaks().peakL, 0.5, 0.06, 'single copy peak');
+  eq(peaks().limited, lim0, 'single copy not limited');
+  await ended(one);
+  // six copies 1 frame apart (a cursor burst): the sum would reach ~3.0
+  lim0 = peaks().limited;
+  const srcs = [];
+  for (let i = 0; i < 6; i++) {
+    const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(); srcs.push(s);
+    await frames(1);
+  }
+  await frames(10);
+  const p = peaks();
+  ok(p.peakL <= 0.967 && p.peakR <= 0.967, 'peak held below the threshold: ' + p.peakL + ' / ' + p.peakR);
+  ok(p.limited > lim0, 'limiter engaged');
+  await Promise.all(srcs.map(ended));
+  await frames(30);
+  const lim1 = peaks().limited;
+  const again = ctx.createBufferSource(); again.buffer = b; again.connect(ctx.destination); again.start();
+  await frames(20);
+  near(peaks().peakL, 0.5, 0.06, 'after release: single copy at full level again');
+  eq(peaks().limited, lim1, 'released fully');
+  await ended(again);
+});
 test('source: start/stop rules', () => {
   const s = ctx.createBufferSource();
   throws(() => s.stop(), (x) => eq(x.name, 'InvalidStateError'));

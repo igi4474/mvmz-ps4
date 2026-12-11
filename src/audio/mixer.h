@@ -85,3 +85,4 @@ extern MvmzAudioStats mvmz_audio_stats;
 void mvmz_audio_stats_snapshot(MvmzAudioStats *out);
 // Reads and resets the output peaks (tests, the PS4 overlay).
 void mvmz_audio_take_peak(float peak[2]);
+extern int mvmz_audio_limited;   // output frames the limiter turned down (running total)

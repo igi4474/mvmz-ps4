@@ -235,7 +235,8 @@ static JSValue a_vorbis_read(JSContext *ctx, JSValueConst this_val, int argc, JS
     return a;
 }
 
-// stats() -> {playing, nodes, buffers, frames, pcmBytes, peakL, peakR}; reading resets the peaks
+// stats() -> {playing, nodes, buffers, frames, pcmBytes, peakL, peakR, limited}; reading resets the
+// peaks; limited: output frames the limiter turned down so far
 static JSValue a_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     float peak[2];
@@ -247,6 +248,7 @@ static JSValue a_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     JS_SetPropertyStr(ctx, o, "frames", JS_NewFloat64(ctx, (double)mvmz_audio_stats.frames));
     JS_SetPropertyStr(ctx, o, "pcmBytes", JS_NewFloat64(ctx, (double)mvmz_audio_stats.pcm_bytes));
     JS_SetPropertyStr(ctx, o, "peakL", JS_NewFloat64(ctx, peak[0]));
+    JS_SetPropertyStr(ctx, o, "limited", JS_NewInt32(ctx, mvmz_audio_limited));
     JS_SetPropertyStr(ctx, o, "peakR", JS_NewFloat64(ctx, peak[1]));
     return o;
 }
