@@ -195,10 +195,14 @@ target_include_directories(mvmz_runtime PUBLIC src ${CMAKE_SOURCE_DIR}/third_par
 target_link_libraries(mvmz_runtime PUBLIC mvmz_host mvmz_webgl pixman freetype vorbis)
 target_compile_options(mvmz_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
 set_source_files_properties(src/media/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w;-O2")
+# launcher UI: game picker, in-game menu (DESIGN 5.12)
+add_library(mvmz_ui STATIC src/ui/ui_gl.c src/ui/ui_common.c src/ui/picker.c src/ui/menu.c src/ui/settings.c src/ui/music.c)
+target_link_libraries(mvmz_ui PUBLIC mvmz_runtime)
+target_compile_options(mvmz_ui PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(PS4)
-  # the PS4 app: one game on the runtime (src/platform/ps4/launcher.c); eboot.bin by scripts/build-ps4.sh
+  # the PS4 app: picker, then one game on the runtime (src/platform/ps4/launcher.c); eboot.bin by scripts/build-ps4.sh
   add_executable(mvmz_app src/platform/ps4/launcher.c)
-  target_link_libraries(mvmz_app PRIVATE mvmz_runtime mvmz_ps4 m)
+  target_link_libraries(mvmz_app PRIVATE mvmz_ui mvmz_runtime mvmz_ps4 m)
   target_compile_options(mvmz_app PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 if(NOT PS4)
@@ -244,6 +248,11 @@ if(NOT PS4)
     COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY MVMZ_TEST_PADS=1
             sh -c "rm -rf api-pads && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture api-pads && $<TARGET_FILE:mvmz> --virtual-clock --frames 20000 --stats 1 --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${CMAKE_SOURCE_DIR}/tests/api/pads.js api-pads")
   set_tests_properties(api_pads PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
+  add_executable(ui_shots tests/ui/ui_shots.c)
+  target_link_libraries(ui_shots PRIVATE mvmz_ui mvmz_gl m)
+  add_test(NAME ui_shots
+    COMMAND sh -c "rm -rf ui-shots && mkdir -p ui-shots/settings ui-shots/games && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ui-shots/games/fixture && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ui-shots/games/fixture-two && mkdir -p ui-shots/games/not-a-game && $<TARGET_FILE:ui_shots> ${CMAKE_SOURCE_DIR}/assets/fonts ui-shots/games ui-shots/settings ui-shots/out")
+  set_tests_properties(ui_shots PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all passed" FAIL_REGULAR_EXPRESSION "FAIL")
   add_executable(strres_test tests/c/strres_test.c)
   target_link_libraries(strres_test PRIVATE mvmz_host quickjs m)
   add_test(NAME c_strres COMMAND strres_test)

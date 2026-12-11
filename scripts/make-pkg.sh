@@ -43,6 +43,14 @@ if [ "$FLAVOR" = spike ]; then
   cp "$OCT"/{base,richards,deltablue,crypto,raytrace,earley-boyer,regexp,splay,navier-stokes,box2d}.js "$OCT/LICENSE" "$OUT/spike/octane/"
   cp -r "$HERE/spike/headless" "$OUT/spike/headless"
 fi
+if [ "$FLAVOR" = app ]; then
+  # UI fonts: Inter (OFL, in the repo) and the CJK fallback for game titles (WenQuanYi Micro Hei,
+  # Apache-2.0 / GPLv3; from the mkxp-z checkout, MVMZ_CJK_FONT), as mkxp-z-ps4 ships it
+  mkdir -p "$OUT/fonts"
+  cp "$HERE"/assets/fonts/*.ttf "$HERE/assets/fonts/LICENSE-Inter.txt" "$OUT/fonts/"
+  CJK="${MVMZ_CJK_FONT:-$HOME/ps4/src/mkxp-z/assets/wqymicrohei.ttf}"
+  if [ -f "$CJK" ]; then cp "$CJK" "$OUT/fonts/wqymicrohei.ttf"; else echo "note: no CJK font ($CJK): CJK titles show as boxes"; fi
+fi
 cp "$SAMPLE/sce_module/libc.prx" "$SAMPLE/sce_module/libSceFios2.prx" "$OUT/sce_module/"
 cp "$SAMPLE/sce_sys/about/right.sprx" "$OUT/sce_sys/about/"
 if [ "$FLAVOR" = spike ]; then python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" spike; else python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png"; fi

@@ -2581,6 +2581,23 @@ static int blit_init(void)
 
 void mvmz_webgl_present(int sw, int sh)
 {
+    mvmz_webgl_present_ex(sw, sh, 0, NULL, NULL);
+}
+
+unsigned mvmz_webgl_shown_frame(int *w, int *h)
+{
+    WglCtx *c = g_main;
+    if (!c || !c->fbo) {
+        *w = *h = 0;
+        return 0;
+    }
+    *w = c->fb_w;
+    *h = c->fb_h;
+    return c->ring_tex[c->shown_i];
+}
+
+void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud), void *ud)
+{
     WglCtx *c = g_main;
     if (!c || !c->fbo || sw <= 0 || sh <= 0)
         return;
@@ -2638,16 +2655,40 @@ void mvmz_webgl_present(int sw, int sh)
         glColorMask(1, 1, 1, 1);
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
-        // fit the canvas into the screen, keeping its aspect ratio
+        // fit the canvas into the screen, keeping its aspect ratio (or not: stretch); integer:
+        // the largest whole factor that fits (fit when the canvas is bigger than the screen)
         double sx = (double)sw / c->fb_w, sy = (double)sh / c->fb_h, s = sx < sy ? sx : sy;
+        if (scaling == 2 && s >= 1)
+            s = (double)(int)s;
         double w = c->fb_w * s / sw * 2, h = c->fb_h * s / sh * 2;
+        if (scaling == 3)
+            w = h = 2;
         glUseProgram(g_blit_prog);
         glUniform4f(g_blit_rect, (GLfloat)(-w / 2), (GLfloat)(-h / 2), (GLfloat)w, (GLfloat)h);
         glBindTexture(GL_TEXTURE_2D, c->ring_tex[c->shown_i]);
+        GLint filt = scaling == 1 || scaling == 2 ? GL_NEAREST : GL_LINEAR;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
         glBindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if (overlay) {
+            // the overlay blends and uploads text: keep the script's blend and unpack state
+            GLint bs_rgb, bd_rgb, bs_a, bd_a, be_rgb, be_a, unpack;
+            glGetIntegerv(GL_BLEND_SRC_RGB, &bs_rgb);
+            glGetIntegerv(GL_BLEND_DST_RGB, &bd_rgb);
+            glGetIntegerv(GL_BLEND_SRC_ALPHA, &bs_a);
+            glGetIntegerv(GL_BLEND_DST_ALPHA, &bd_a);
+            glGetIntegerv(GL_BLEND_EQUATION_RGB, &be_rgb);
+            glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &be_a);
+            glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpack);
+            overlay(ud);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBlendFuncSeparate((GLenum)bs_rgb, (GLenum)bd_rgb, (GLenum)bs_a, (GLenum)bd_a);
+            glBlendEquationSeparate((GLenum)be_rgb, (GLenum)be_a);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, unpack);
+        }
     }
 
     glBindTexture(GL_TEXTURE_2D, (GLuint)tex);

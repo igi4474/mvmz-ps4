@@ -1,108 +1,327 @@
-// PS4 app: runs one MV/MZ game on the runtime (src/js/runtime.c) until it quits. Until the game
-// picker exists (Phase 4): the game named in /data/mvmz-ps4/launch.txt (a folder name in
-// games/), else the first folder in /data/mvmz-ps4/games (by name) that holds index.html or
-// www/index.html.
+// PS4 app: the game picker (src/ui/picker.c), then the chosen game on the runtime
+// (src/js/runtime.c) with the in-game menu on the touchpad (src/ui/menu.c).
 //
-// Everything written stays inside /data/mvmz-ps4: the game's own folder (MV/MZ saves go to
-// save/ next to index.html, as in the Windows build), the game's user folder
-// /data/mvmz-ps4/user/<game> (drive C: of its Windows paths, localStorage.json) and the log
+// Start-up: if /data/mvmz-ps4/show-picker exists (written by "Quit to game list" before the app
+// restarts itself) it is removed and the picker shows. Else /data/mvmz-ps4/launch.txt, if it
+// names a game folder, starts that game directly (test runs). Else the picker.
+//
+// Everything written stays inside /data/mvmz-ps4: the game's own folder (MV/MZ saves go to save/
+// next to index.html, as in the Windows build), the game's user folder /data/mvmz-ps4/user/<game>
+// (drive C: of its Windows paths, localStorage.json), settings (src/ui/settings.h) and the log
 // (/data/mvmz-ps4/log.txt, appended to, and klog).
 //
 // Threads, as in mkxp-z: the main thread owns SDL (events, controllers) and samples the pads;
 // the runtime runs on a thread with a 16 MB stack that takes the GL context over (QuickJS may use
-// 4 MB of stack; the main thread has 2 MB). Audio: an SDL device at 48 kHz pulls the mixer.
-#include <dirent.h>
+// 4 MB of stack; the main thread has 2 MB). The in-game menu runs inside present, on the runtime
+// thread, so the game is paused while it is open. Audio: an SDL device at 48 kHz pulls the picker
+// music or the mixer.
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <SDL.h>
 
 #include "audio/audio_js.h"
 #include "audio/mixer.h"
+#include "gl/gl.h"
 #include "gl/glctx.h"
 #include "host/clock.h"
+#include "host/fileio.h"
 #include "host/log.h"
 #include "js/runtime.h"
 #include "platform/ps4/ps4.h"
+#include "ui/music.h"
+#include "ui/ui.h"
 #include "webgl/webgl.h"
+
+#define GAMES MVMZ_PS4_DATA "/games"
+#define MARKER MVMZ_PS4_DATA "/show-picker"
+
+enum { AUDIO_SILENT, AUDIO_MUSIC, AUDIO_GAME };
 
 static pthread_mutex_t g_pad_lock = PTHREAD_MUTEX_INITIALIZER;
 static MvmzPad g_pads[4];
-static volatile int g_quit, g_done;
-static int g_have_gl, g_paced;
+static unsigned g_ui_buttons;         // UI_B_* of all pads (for the UI screens)
+static volatile int g_menu_req;       // touchpad (or L3+R3) pressed in game
+static volatile int g_quit, g_done, g_audio_mode, g_audio_paused;
+static int g_have_gl;
 static MvmzRuntimeConfig g_cfg;
 static int g_rc = 1;
+static int g_after = UI_MENU_RESUME;  // what the menu asked for when the game ended
+static UiGlobal g_global;
+static UiGame g_game;
+static char g_folder[256], g_title[256];
+static int g_engine;
+static int g_swap_interval = 1;       // accepted swap interval (FPS limit through vsync), else 0
+static double g_last_swap, g_fps, g_frame_ms, g_fps_t0;
+static int g_fps_frames;
+static SDL_GameController *g_ctl[4];
+static int g_pad_block;   // after the menu: the game sees no buttons until all are released
 
-// ------------------------------------------------------------------ game choice
-static int has_index(const char *dir)
+// ------------------------------------------------------------------ pads (main thread)
+static float axis(SDL_GameController *c, SDL_GameControllerAxis a)
 {
-    char idx[1024];
-    return mvmz_runtime_find_index(dir, idx, sizeof idx) == 0;
+    float v = SDL_GameControllerGetAxis(c, a) / 32767.0f;
+    return v < -1 ? -1 : v > 1 ? 1 : v;
 }
 
-static int cmp_name(const void *a, const void *b)
+// SDL game controller -> W3C standard mapping (buttons 0-16, axes 0-3). Cross is button 0 (MV/MZ:
+// OK), circle 1 (cancel), square 2 (shift), triangle 3 (menu), L1/R1 4/5 (page up/down); the
+// per-game "Confirm: Circle" setting swaps 0 and 1.
+static void read_pad(SDL_GameController *c, MvmzPad *p, unsigned *ui, int *menu)
 {
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
-// Fills name (folder in games/); 0 if found.
-static int pick_game(char *name, size_t sz)
-{
-    char path[600];
-    FILE *f = fopen(MVMZ_PS4_DATA "/launch.txt", "rb");
-    if (f) {
-        char line[256] = "";
-        if (fgets(line, sizeof line, f)) {
-            size_t n = strcspn(line, "\r\n");
-            line[n] = 0;
-            while (n && (line[n - 1] == ' ' || line[n - 1] == '/'))
-                line[--n] = 0;
+    static const struct {
+        int std;
+        SDL_GameControllerButton b;
+        unsigned ui;
+    } map[] = {
+        {0, SDL_CONTROLLER_BUTTON_A, UI_B_CROSS},
+        {1, SDL_CONTROLLER_BUTTON_B, UI_B_CIRCLE},
+        {2, SDL_CONTROLLER_BUTTON_X, UI_B_SQUARE},
+        {3, SDL_CONTROLLER_BUTTON_Y, UI_B_TRIANGLE},
+        {4, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, UI_B_L1},
+        {5, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, UI_B_R1},
+        {8, SDL_CONTROLLER_BUTTON_BACK, 0},
+        {9, SDL_CONTROLLER_BUTTON_START, UI_B_OPTIONS},
+        {10, SDL_CONTROLLER_BUTTON_LEFTSTICK, 0},
+        {11, SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0},
+        {12, SDL_CONTROLLER_BUTTON_DPAD_UP, UI_B_UP},
+        {13, SDL_CONTROLLER_BUTTON_DPAD_DOWN, UI_B_DOWN},
+        {14, SDL_CONTROLLER_BUTTON_DPAD_LEFT, UI_B_LEFT},
+        {15, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, UI_B_RIGHT},
+    };
+    memset(p, 0, sizeof *p);
+    p->connected = 1;
+    const char *nm = SDL_GameControllerName(c);
+    snprintf(p->id, sizeof p->id, "%s (STANDARD GAMEPAD)", nm ? nm : "Wireless Controller");
+    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (SDL_GameControllerGetButton(c, map[i].b)) {
+            p->buttons[map[i].std] = 1.0f;
+            *ui |= map[i].ui;
         }
-        fclose(f);
-        snprintf(path, sizeof path, MVMZ_PS4_DATA "/games/%s", line);
-        if (line[0] && !strchr(line, '/') && strcmp(line, "..") && has_index(path)) {
-            snprintf(name, sz, "%s", line);
-            mvmz_log("launcher: launch.txt names %s", name);
-            return 0;
-        }
-        mvmz_log("launcher: launch.txt names \"%s\", which is not a game folder in " MVMZ_PS4_DATA "/games", line);
+    float lt = axis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT), rt = axis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+    p->buttons[6] = lt > 0 ? lt : 0;
+    p->buttons[7] = rt > 0 ? rt : 0;
+    p->axes[0] = axis(c, SDL_CONTROLLER_AXIS_LEFTX);
+    p->axes[1] = axis(c, SDL_CONTROLLER_AXIS_LEFTY);
+    p->axes[2] = axis(c, SDL_CONTROLLER_AXIS_RIGHTX);
+    p->axes[3] = axis(c, SDL_CONTROLLER_AXIS_RIGHTY);
+    // the left stick moves through the UI too
+    if (p->axes[0] < -0.55f)
+        *ui |= UI_B_LEFT;
+    if (p->axes[0] > 0.55f)
+        *ui |= UI_B_RIGHT;
+    if (p->axes[1] < -0.55f)
+        *ui |= UI_B_UP;
+    if (p->axes[1] > 0.55f)
+        *ui |= UI_B_DOWN;
+    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_TOUCHPAD))
+        *ui |= UI_B_TOUCHPAD, *menu = 1;
+    if (p->buttons[10] && p->buttons[11])   // L3 + R3: the menu without the touchpad
+        *menu = 1;
+    if (g_game.confirm_circle) {
+        float t = p->buttons[0];
+        p->buttons[0] = p->buttons[1];
+        p->buttons[1] = t;
     }
-    DIR *d = opendir(MVMZ_PS4_DATA "/games");
-    if (!d)
-        return -1;
-    char *names[256];
-    int n = 0;
-    struct dirent *de;
-    while ((de = readdir(d)) && n < 256)
-        if (de->d_name[0] != '.')
-            names[n++] = strdup(de->d_name);
-    closedir(d);
-    qsort(names, (size_t)n, sizeof *names, cmp_name);
-    int found = -1;
-    for (int i = 0; i < n; i++) {
-        snprintf(path, sizeof path, MVMZ_PS4_DATA "/games/%s", names[i]);
-        int ok = has_index(path);
-        mvmz_log("launcher: games/%s%s", names[i], ok ? "" : " (no index.html: not a game)");
-        if (ok && found < 0) {
-            snprintf(name, sz, "%s", names[i]);
-            found = 0;
-        }
-    }
-    for (int i = 0; i < n; i++)
-        free(names[i]);
-    return found;
 }
 
-// ------------------------------------------------------------------ platform callbacks (runtime thread)
+// Polls SDL and the controllers; updates the shared pad state. Main thread.
+static void pump(void)
+{
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT)
+            g_quit = 1;
+        else if (e.type == SDL_CONTROLLERDEVICEADDED) {
+            for (int i = 0; i < 4; i++)
+                if (!g_ctl[i]) {
+                    g_ctl[i] = SDL_GameControllerOpen(e.cdevice.which);
+                    mvmz_log("launcher: controller %d connected: %s", i, g_ctl[i] ? SDL_GameControllerName(g_ctl[i]) : SDL_GetError());
+                    break;
+                }
+        } else if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+            for (int i = 0; i < 4; i++)
+                if (g_ctl[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_ctl[i])) == e.cdevice.which) {
+                    SDL_GameControllerClose(g_ctl[i]);
+                    g_ctl[i] = NULL;
+                    mvmz_log("launcher: controller %d disconnected", i);
+                }
+        }
+    }
+    MvmzPad now[4];
+    memset(now, 0, sizeof now);
+    unsigned ui = 0;
+    int menu = 0;
+    for (int i = 0; i < 4; i++)
+        if (g_ctl[i])
+            read_pad(g_ctl[i], &now[i], &ui, &menu);
+    static int menu_was;
+    pthread_mutex_lock(&g_pad_lock);
+    memcpy(g_pads, now, sizeof now);
+    g_ui_buttons = ui;
+    if (menu && !menu_was)
+        g_menu_req = 1;
+    pthread_mutex_unlock(&g_pad_lock);
+    menu_was = menu;
+}
+
+// ------------------------------------------------------------------ audio
+static void audio_cb(void *ud, Uint8 *stream, int len)
+{
+    (void)ud;
+    int frames = len / 4;
+    int16_t *out = (int16_t *)stream;
+    if (g_audio_mode == AUDIO_GAME && !g_audio_paused) {
+        mvmz_audio_render(out, frames);
+        return;
+    }
+    if (g_audio_mode == AUDIO_MUSIC) {
+        static float buf[4096 * 2];
+        float vol = g_global.music ? g_global.volume / 100.0f * 0.8f : 0;
+        while (frames > 0) {
+            int n = frames > 4096 ? 4096 : frames;
+            memset(buf, 0, sizeof(float) * 2 * (size_t)n);
+            ui_music_render(buf, n);
+            for (int i = 0; i < 2 * n; i++) {
+                float v = buf[i] * vol;
+                v = v < -1 ? -1 : v > 1 ? 1 : v;
+                *out++ = (int16_t)(v * 32767);
+            }
+            frames -= n;
+        }
+        return;
+    }
+    memset(stream, 0, (size_t)len);
+}
+
+// ------------------------------------------------------------------ UI I/O
+static unsigned io_buttons_main(void *ud)
+{
+    (void)ud;
+    pump();
+    pthread_mutex_lock(&g_pad_lock);
+    unsigned b = g_ui_buttons;
+    pthread_mutex_unlock(&g_pad_lock);
+    return b;
+}
+
+static unsigned io_buttons_game(void *ud)
+{
+    (void)ud;   // the main thread keeps pumping while the game runs
+    pthread_mutex_lock(&g_pad_lock);
+    unsigned b = g_ui_buttons;
+    pthread_mutex_unlock(&g_pad_lock);
+    return b;
+}
+
+static void io_begin(void *ud, int *w, int *h)
+{
+    (void)ud;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    *w = 1920;
+    *h = 1080;
+}
+
+static int io_present(void *ud)
+{
+    (void)ud;
+    mvmz_gl_present();
+    return g_quit;
+}
+
+static double io_now(void *ud)
+{
+    (void)ud;
+    return mvmz_mono_ms() / 1000.0;
+}
+
+// ------------------------------------------------------------------ game: platform callbacks (runtime thread)
+static void apply_fps_limit(void)
+{
+    int interval = 60 / (g_game.fps_limit > 0 ? g_game.fps_limit : 60);
+    g_swap_interval = mvmz_gl_set_swap_interval(interval) == 0 ? interval : 0;
+    if (!g_swap_interval)
+        mvmz_gl_set_swap_interval(1);   // pace by sleeping in present instead
+    mvmz_log("launcher: FPS limit %d (%s)", g_game.fps_limit, g_swap_interval ? "swap interval" : "timed");
+}
+
+static void apply_settings(void *ud)
+{
+    (void)ud;
+    mvmz_audio_set_master(g_global.volume / 100.0);
+    static int fps_applied;
+    if (fps_applied != g_game.fps_limit) {
+        fps_applied = g_game.fps_limit;
+        apply_fps_limit();
+    }
+}
+
+static void overlay(void *ud)
+{
+    (void)ud;
+    if (g_menu_req) {
+        g_menu_req = 0;
+        double t0 = mvmz_mono_ms();
+        g_audio_paused = 1;
+        UiMenu m;
+        memset(&m, 0, sizeof m);
+        m.title = g_title;
+        m.engine = g_engine;
+        m.frame_tex = mvmz_webgl_shown_frame(&m.frame_w, &m.frame_h);
+        m.frame_flip = 1;
+        m.global = &g_global;
+        m.game = &g_game;
+        m.game_folder = g_folder;
+        m.apply = apply_settings;
+        UiIO io = {io_buttons_game, io_begin, io_present, io_now, NULL};
+        int r = ui_menu_run(&io, &m);
+        g_audio_paused = 0;
+        g_menu_req = 0;   // the touchpad press that closed it
+        g_pad_block = 1;
+        mvmz_runtime_pause_clock(mvmz_mono_ms() - t0);
+        mvmz_log("launcher: menu closed after %.1f s: %s", (mvmz_mono_ms() - t0) / 1000,
+                 r == UI_MENU_RESUME ? "resume" : r == UI_MENU_QUIT_TO_LIST ? "quit to the game list" : "quit");
+        if (r != UI_MENU_RESUME) {
+            g_after = r;
+            g_quit = 1;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    if (g_global.fps_corner != UI_FPS_OFF) {
+        ui_begin(1920, 1080);
+        ui_fps_counter(g_global.fps_corner, g_fps, g_frame_ms);
+        ui_end();
+        ui_text_cache_trim();
+    }
+}
+
 static double ps4_present(void)
 {
     double t0 = mvmz_mono_ms();
-    mvmz_webgl_present(1920, 1080);
+    mvmz_webgl_present_ex(1920, 1080, g_global.screen, overlay, NULL);
+    if (!g_swap_interval && g_game.fps_limit < 60) {
+        // timed FPS limit: wait until shortly before the vblank we want, then swap on it
+        double period = 1000.0 / 60 * (60 / g_game.fps_limit);
+        double until = g_last_swap + period - 1000.0 / 60 + 4;
+        while (mvmz_mono_ms() < until)
+            usleep(1000);
+    }
     mvmz_gl_present();
-    return mvmz_mono_ms() - t0;
+    double now = mvmz_mono_ms();
+    if (g_last_swap > 0)
+        g_frame_ms = now - g_last_swap;
+    g_last_swap = now;
+    g_fps_frames++;
+    if (now - g_fps_t0 >= 500) {
+        g_fps = g_fps_frames * 1000.0 / (now - g_fps_t0);
+        g_fps_frames = 0;
+        g_fps_t0 = now;
+    }
+    return now - t0;
 }
 
 static int ps4_poll(void)
@@ -115,66 +334,96 @@ static void ps4_pads(MvmzPad pads[4])
     pthread_mutex_lock(&g_pad_lock);
     memcpy(pads, g_pads, sizeof g_pads);
     pthread_mutex_unlock(&g_pad_lock);
+    if (!g_pad_block)
+        return;
+    int any = 0;
+    for (int i = 0; i < 4; i++)
+        for (int b = 0; b < 17; b++)
+            any |= pads[i].buttons[b] > 0;
+    if (!any) {
+        g_pad_block = 0;
+        return;
+    }
+    for (int i = 0; i < 4; i++)
+        memset(pads[i].buttons, 0, sizeof pads[i].buttons);
 }
 
 static int runtime_thread(void *arg)
 {
     (void)arg;
-    if (!g_have_gl || mvmz_gl_make_current() != 0) {
+    if (mvmz_gl_make_current() != 0) {
         mvmz_log("launcher: no GL context on the runtime thread");
         g_done = 1;
         return 1;
     }
-    g_paced = mvmz_gl_set_swap_interval(1) == 0;
-    MvmzPlatform pf = {ps4_present, ps4_poll, g_paced, ps4_pads};
+    apply_fps_limit();
+    MvmzPlatform pf = {ps4_present, ps4_poll, 1, ps4_pads};
     g_rc = mvmz_runtime_run(&g_cfg, &pf);
     mvmz_gl_release_current();
     g_done = 1;
     return g_rc;
 }
 
-// ------------------------------------------------------------------ main thread: SDL, pads, audio
-static void audio_cb(void *ud, Uint8 *stream, int len)
+// ------------------------------------------------------------------ start-up
+static int has_index(const char *folder)
 {
-    (void)ud;
-    mvmz_audio_render((int16_t *)stream, len / 4);
+    char path[600], idx[1024];
+    snprintf(path, sizeof path, GAMES "/%s", folder);
+    return !strchr(folder, '/') && strcmp(folder, "..") && strcmp(folder, ".") &&
+           mvmz_runtime_find_index(path, idx, sizeof idx) == 0;
 }
 
-static float axis(SDL_GameController *c, SDL_GameControllerAxis a)
+// launch.txt (test runs): the folder name it holds, if that is a game
+static int launch_file(char *name, size_t sz)
 {
-    float v = SDL_GameControllerGetAxis(c, a) / 32767.0f;
-    return v < -1 ? -1 : v > 1 ? 1 : v;
+    FILE *f = fopen(MVMZ_PS4_DATA "/launch.txt", "rb");
+    if (!f)
+        return -1;
+    char line[256] = "";
+    if (fgets(line, sizeof line, f)) {
+        size_t n = strcspn(line, "\r\n");
+        line[n] = 0;
+        while (n && (line[n - 1] == ' ' || line[n - 1] == '/'))
+            line[--n] = 0;
+    }
+    fclose(f);
+    if (line[0] && has_index(line)) {
+        snprintf(name, sz, "%s", line);
+        mvmz_log("launcher: launch.txt names %s", name);
+        return 0;
+    }
+    mvmz_log("launcher: launch.txt names \"%s\", which is not a game folder in " GAMES, line);
+    return -1;
 }
 
-// SDL game controller -> W3C standard mapping (buttons 0-16, axes 0-3). Cross is button 0 (MV/MZ:
-// OK), circle 1 (cancel), square 2 (shift), triangle 3 (menu), L1/R1 4/5 (page up/down).
-static void read_pad(SDL_GameController *c, MvmzPad *p)
+static int run_picker(void)
 {
-    static const struct {
-        int std;
-        SDL_GameControllerButton b;
-    } map[] = {
-        {0, SDL_CONTROLLER_BUTTON_A},          {1, SDL_CONTROLLER_BUTTON_B},
-        {2, SDL_CONTROLLER_BUTTON_X},          {3, SDL_CONTROLLER_BUTTON_Y},
-        {4, SDL_CONTROLLER_BUTTON_LEFTSHOULDER}, {5, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER},
-        {8, SDL_CONTROLLER_BUTTON_BACK},       {9, SDL_CONTROLLER_BUTTON_START},
-        {10, SDL_CONTROLLER_BUTTON_LEFTSTICK}, {11, SDL_CONTROLLER_BUTTON_RIGHTSTICK},
-        {12, SDL_CONTROLLER_BUTTON_DPAD_UP},   {13, SDL_CONTROLLER_BUTTON_DPAD_DOWN},
-        {14, SDL_CONTROLLER_BUTTON_DPAD_LEFT}, {15, SDL_CONTROLLER_BUTTON_DPAD_RIGHT},
-    };
-    memset(p, 0, sizeof *p);
-    p->connected = 1;
-    const char *nm = SDL_GameControllerName(c);
-    snprintf(p->id, sizeof p->id, "%s (STANDARD GAMEPAD)", nm ? nm : "Wireless Controller");
-    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
-        p->buttons[map[i].std] = SDL_GameControllerGetButton(c, map[i].b) ? 1.0f : 0.0f;
-    float lt = axis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT), rt = axis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-    p->buttons[6] = lt > 0 ? lt : 0;
-    p->buttons[7] = rt > 0 ? rt : 0;
-    p->axes[0] = axis(c, SDL_CONTROLLER_AXIS_LEFTX);
-    p->axes[1] = axis(c, SDL_CONTROLLER_AXIS_LEFTY);
-    p->axes[2] = axis(c, SDL_CONTROLLER_AXIS_RIGHTX);
-    p->axes[3] = axis(c, SDL_CONTROLLER_AXIS_RIGHTY);
+    g_audio_mode = AUDIO_MUSIC;
+    ui_music_init((unsigned)mvmz_mono_ms());
+    UiIO io = {io_buttons_main, io_begin, io_present, io_now, NULL};
+    int r = ui_picker_run(&io, GAMES, g_folder, sizeof g_folder);
+    g_audio_mode = AUDIO_SILENT;
+    return r;
+}
+
+static void show_error(void)
+{
+    char tail[2400];
+    mvmz_log_tail(tail, sizeof tail, 10, "STATS");
+    char head[256];
+    // the first line that looks like an error becomes the headline
+    const char *e = strstr(tail, "Error");
+    if (e) {
+        const char *ls = e;
+        while (ls > tail && ls[-1] != '\n')
+            ls--;
+        const char *le = strchr(e, '\n');
+        size_t n = le ? (size_t)(le - ls) : strlen(ls);
+        snprintf(head, sizeof head, "%.*s", (int)(n < sizeof head - 1 ? n : sizeof head - 1), ls);
+    } else
+        snprintf(head, sizeof head, "%s (exit code %d)", g_title, g_rc);
+    UiIO io = {io_buttons_main, io_begin, io_present, io_now, NULL};
+    ui_error_screen(&io, head, tail);
 }
 
 int mvmz_app_main(int argc, char **argv)
@@ -183,35 +432,21 @@ int mvmz_app_main(int argc, char **argv)
     (void)argv;
     mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
     mvmz_log("launcher: ---- start ----");
-    mkdir(MVMZ_PS4_DATA "/games", 0777);
+    mkdir(GAMES, 0777);
     mkdir(MVMZ_PS4_DATA "/user", 0777);
-    char name[256];
-    if (pick_game(name, sizeof name) != 0) {
-        mvmz_log("launcher: no game in " MVMZ_PS4_DATA "/games");
-        mvmz_ps4_notify("mvmz: no game found in " MVMZ_PS4_DATA "/games");
-        mvmz_log_open(NULL);
-        return 1;
-    }
-    static char game_dir[512], user_dir[512], storage[600];
-    snprintf(game_dir, sizeof game_dir, MVMZ_PS4_DATA "/games/%s", name);
-    snprintf(user_dir, sizeof user_dir, MVMZ_PS4_DATA "/user/%s", name);
-    snprintf(storage, sizeof storage, "%s/localStorage.json", user_dir);
-    mkdir(user_dir, 0777);
-    memset(&g_cfg, 0, sizeof g_cfg);
-    g_cfg.game_dir = game_dir;
-    g_cfg.user_dir = user_dir;
-    g_cfg.storage_file = storage;
-    g_cfg.strres = 1;
-    g_cfg.stats_interval = 5;
-    mvmz_log("launcher: game %s, user folder %s", game_dir, user_dir);
+    ui_settings_root(MVMZ_PS4_DATA);
+    ui_global_load(&g_global);
 
     SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO);
     MvmzGlConfig gl = {1920, 1080, 1};
     g_have_gl = mvmz_gl_create(&gl) == 0;
-    if (g_have_gl)
-        mvmz_gl_release_current();
-    else
-        mvmz_ps4_notify("mvmz: no GL (shader compiler modules missing? see the log)");
+    if (!g_have_gl) {
+        mvmz_ps4_notify("mvmz: no GL (shader compiler modules missing? see /data/mvmz-ps4/log.txt)");
+        mvmz_log_open(NULL);
+        return 1;
+    }
+    if (ui_fonts_load("/app0/fonts") != 0 || ui_init() != 0)
+        mvmz_log("launcher: UI fonts or shaders missing: the picker cannot draw text");
 
     SDL_AudioSpec want, have;
     memset(&want, 0, sizeof want);
@@ -220,72 +455,86 @@ int mvmz_app_main(int argc, char **argv)
     want.channels = 2;
     want.samples = 512;
     want.callback = audio_cb;
-    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);   // SDL converts if it must
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (dev) {
-        mvmz_audio_set_device(1);
         SDL_PauseAudioDevice(dev, 0);
         mvmz_log("launcher: audio device %d Hz, %d channels, %d frames per call", have.freq, have.channels, have.samples);
-    } else {
+    } else
         mvmz_log("launcher: no audio device: %s", SDL_GetError());
+
+    int picker = mvmz_file_exists(MARKER) == 1;
+    if (picker)
+        remove(MARKER);
+    if (picker || launch_file(g_folder, sizeof g_folder) != 0) {
+        if (run_picker() != 0) {
+            mvmz_log("launcher: quit from the picker");
+            goto quit;
+        }
     }
 
-    SDL_GameController *pads[4] = {NULL, NULL, NULL, NULL};
-    SDL_Thread *t = g_have_gl ? SDL_CreateThreadWithStackSize(runtime_thread, "runtime", 16 * 1024 * 1024, NULL) : NULL;
+    // ---- the game
+    ui_game_info(GAMES, g_folder, g_title, sizeof g_title, &g_engine);
+    ui_game_load(g_folder, &g_game);
+    static char game_dir[512], user_dir[512], storage[600];
+    snprintf(game_dir, sizeof game_dir, GAMES "/%s", g_folder);
+    snprintf(user_dir, sizeof user_dir, MVMZ_PS4_DATA "/user/%s", g_folder);
+    snprintf(storage, sizeof storage, "%s/localStorage.json", user_dir);
+    mkdir(user_dir, 0777);
+    memset(&g_cfg, 0, sizeof g_cfg);
+    g_cfg.game_dir = game_dir;
+    g_cfg.user_dir = user_dir;
+    g_cfg.storage_file = storage;
+    g_cfg.strres = 1;
+    g_cfg.stats_interval = 5;
+    mvmz_log("launcher: game %s (%s), user folder %s, FPS limit %d, confirm %s", game_dir, g_engine == 'Z' ? "MZ" : "MV",
+             user_dir, g_game.fps_limit, g_game.confirm_circle ? "circle" : "cross");
+    mvmz_audio_set_master(g_global.volume / 100.0);
+    if (dev) {
+        mvmz_audio_set_device(1);
+        g_audio_mode = AUDIO_GAME;
+    }
+    mvmz_gl_release_current();
+    SDL_Thread *t = SDL_CreateThreadWithStackSize(runtime_thread, "runtime", 16 * 1024 * 1024, NULL);
     if (!t) {
-        if (g_have_gl)
-            mvmz_log("launcher: cannot create the runtime thread: %s", SDL_GetError());
+        mvmz_log("launcher: cannot create the runtime thread: %s", SDL_GetError());
         g_done = 1;
     }
     while (!g_done) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT)
-                g_quit = 1;
-            else if (e.type == SDL_CONTROLLERDEVICEADDED) {
-                for (int i = 0; i < 4; i++)
-                    if (!pads[i]) {
-                        pads[i] = SDL_GameControllerOpen(e.cdevice.which);
-                        mvmz_log("launcher: controller %d connected: %s", i, pads[i] ? SDL_GameControllerName(pads[i]) : SDL_GetError());
-                        break;
-                    }
-            } else if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
-                for (int i = 0; i < 4; i++)
-                    if (pads[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[i])) == e.cdevice.which) {
-                        SDL_GameControllerClose(pads[i]);
-                        pads[i] = NULL;
-                        mvmz_log("launcher: controller %d disconnected", i);
-                    }
-            }
-        }
-        MvmzPad now[4];
-        memset(now, 0, sizeof now);
-        for (int i = 0; i < 4; i++)
-            if (pads[i])
-                read_pad(pads[i], &now[i]);
-        pthread_mutex_lock(&g_pad_lock);
-        memcpy(g_pads, now, sizeof now);
-        pthread_mutex_unlock(&g_pad_lock);
+        pump();
         SDL_Delay(4);
     }
     if (t)
         SDL_WaitThread(t, NULL);
+    g_audio_mode = AUDIO_SILENT;
+    mvmz_gl_make_current();
     mvmz_log("launcher: runtime ended with %d", g_rc);
+    int failed = g_rc != 0 && g_after == UI_MENU_RESUME && !g_quit;
+    if (failed)
+        show_error();   // a game that stopped by itself with an error: show why, then the list
+    if (g_after == UI_MENU_QUIT_TO_LIST || failed) {
+        FILE *f = fopen(MARKER, "wb");
+        if (f)
+            fclose(f);
+        if (dev)
+            SDL_CloseAudioDevice(dev);
+        mvmz_gl_destroy();
+        mvmz_log_open(NULL);
+        mvmz_ps4_relaunch();   // returns only if it failed
+        mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
+        mvmz_ps4_notify("mvmz: could not restart; open the app again for the game list");
+        mvmz_log_open(NULL);
+        return 0;
+    }
+
+quit:
     if (dev) {
         SDL_CloseAudioDevice(dev);
         mvmz_audio_set_device(0);
     }
     for (int i = 0; i < 4; i++)
-        if (pads[i])
-            SDL_GameControllerClose(pads[i]);
-    if (g_rc != 0) {
-        char msg[300];
-        snprintf(msg, sizeof msg, "mvmz: %s stopped with an error (see " MVMZ_PS4_DATA "/log.txt)", name);
-        mvmz_ps4_notify(msg);
-    }
-    if (g_have_gl) {
-        mvmz_gl_make_current();
-        mvmz_gl_destroy();
-    }
+        if (g_ctl[i])
+            SDL_GameControllerClose(g_ctl[i]);
+    mvmz_gl_destroy();
     mvmz_log_open(NULL);
-    return g_rc;
+    return g_rc == 0 || g_after != UI_MENU_RESUME ? 0 : g_rc;
 }

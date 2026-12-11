@@ -62,6 +62,18 @@ void mvmz_ps4_exit(int status)
         sleep(1);
 }
 
+void mvmz_ps4_relaunch(void)
+{
+    mvmz_ps4_klog("<mvmz> relaunch");
+    fflush(stdout);
+    fflush(stderr);
+    usleep(200 * 1000);
+    int rc = sceSystemServiceLoadExec("/app0/eboot.bin", NULL);
+    char line[64];
+    snprintf(line, sizeof line, "<mvmz> relaunch failed: %d", rc);
+    mvmz_ps4_klog(line);
+}
+
 __attribute__((noreturn)) void __wrap_exit(int status) { mvmz_ps4_exit(status); }
 __attribute__((noreturn)) void __wrap__exit(int status) { mvmz_ps4_exit(status); }
 __attribute__((noreturn)) void __wrap__Exit(int status) { mvmz_ps4_exit(status); }

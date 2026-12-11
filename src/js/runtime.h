@@ -46,3 +46,6 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf);
 // For tools: the folder MV/MZ code runs from (game_dir, or game_dir/www if index.html is there).
 // Returns 0, or -1 if neither holds index.html.
 int mvmz_runtime_find_index(const char *game_dir, char *out, unsigned outsz);
+// Takes ms out of performance.now() and the frame clock (call from the runtime thread, e.g. in
+// present, after a pause such as the in-game menu): games then do not try to catch up.
+void mvmz_runtime_pause_clock(double ms);

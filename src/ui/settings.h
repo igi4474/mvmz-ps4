@@ -1,0 +1,32 @@
+#pragma once
+// Launcher settings, all inside the data folder (PS4: /data/mvmz-ps4), never in game folders:
+//   settings.ini            volume, screen scaling, FPS counter (all games)
+//   settings/<game>.ini     FPS limit, confirm button (per game)
+//   history.txt             when each game was last started (the picker sorts by it)
+
+enum { UI_SCREEN_FIT_SMOOTH, UI_SCREEN_FIT_SHARP, UI_SCREEN_INTEGER, UI_SCREEN_STRETCH, UI_SCREEN_N };
+enum { UI_FPS_OFF, UI_FPS_TL, UI_FPS_TR, UI_FPS_BL, UI_FPS_BR, UI_FPS_N };
+
+typedef struct {
+    int volume;       // 0-100 (steps of 10)
+    int screen;       // UI_SCREEN_*
+    int fps_corner;   // UI_FPS_*
+    int music;        // picker music on/off
+} UiGlobal;
+
+typedef struct {
+    int fps_limit;        // 60, 30, 20, 15
+    int confirm_circle;   // 1: Circle confirms, Cross cancels (Japanese layout)
+} UiGame;
+
+void ui_settings_root(const char *dir);   // default /data/mvmz-ps4 (PC tests: a temp folder)
+void ui_global_load(UiGlobal *g);
+void ui_global_save(const UiGlobal *g);
+void ui_game_load(const char *folder, UiGame *s);
+void ui_game_save(const char *folder, const UiGame *s);
+long long ui_history_get(const char *folder);   // unix time, 0 = never
+void ui_history_touch(const char *folder);
+
+// The FPS limit steps (divisors of 60 Hz) and helpers for sliders.
+extern const int ui_fps_steps[4];
+int ui_fps_step_index(int fps);

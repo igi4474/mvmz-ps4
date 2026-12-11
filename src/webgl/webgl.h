@@ -25,6 +25,12 @@ int mvmz_webgl_init(JSContext *ctx);
 // Draws the main context's frame to the window-system framebuffer (screen_w x screen_h), keeping
 // the WebGL state as it was. Does not swap (mvmz_gl_present does). No-op without a main context.
 void mvmz_webgl_present(int screen_w, int screen_h);
+// The same with a scaling mode (0 fit smooth, 1 fit sharp, 2 integer scale, 3 stretch; as
+// UI_SCREEN_* in src/ui/settings.h) and an overlay hook called after the blit with the window
+// framebuffer bound, before the WebGL state is restored (FPS counter, in-game menu).
+void mvmz_webgl_present_ex(int screen_w, int screen_h, int scaling, void (*overlay)(void *ud), void *ud);
+// The texture holding the frame shown last (framebuffer orientation) and its size; 0 if none.
+unsigned mvmz_webgl_shown_frame(int *w, int *h);
 // Reads the main context's frame as top-down RGBA (malloc'd, caller frees). NULL if none.
 uint8_t *mvmz_webgl_read_frame(int *w, int *h);
 // Size of the main context's drawing buffer, 0x0 if none.

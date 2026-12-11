@@ -54,6 +54,11 @@ static int64_t rt_date_now(void)
     return mvmz_date_now_ms();
 }
 
+void mvmz_runtime_pause_clock(double ms)
+{
+    g_origin += ms;   // performance.now() and the frame clock skip the pause
+}
+
 int mvmz_runtime_find_index(const char *game_dir, char *out, unsigned outsz)
 {
     char p[1100];
