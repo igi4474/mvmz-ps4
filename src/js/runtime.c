@@ -12,6 +12,7 @@
 #include "host/fileio.h"
 #include "host/jshost.h"
 #include "host/log.h"
+#include "host/workers.h"
 #include "js/loop.h"
 #include "js/prelude.h"
 #include "js/stats.h"
@@ -379,6 +380,7 @@ static void install_host(JSContext *ctx, JSValue host)
     JS_SetPropertyStr(ctx, host, "userDir", JS_NewString(ctx, g_user_dir));
     JS_SetPropertyStr(ctx, host, "engine", JS_NewString(ctx, JS_GetVersion()));
     mvmz_loop_init(ctx, host, rt_now);
+    mvmz_workers_start(2);   // sound decoding (DESIGN 5.5)
     mvmz_text_install(ctx, host);
     mvmz_image_install(ctx, host);
     mvmz_fs_install(ctx, host);
@@ -534,6 +536,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         double frame_start = mvmz_mono_ms();
         double now = rt_now();
         feed_pads(ctx, pf);
+        mvmz_workers_drain(ctx, cfg->virtual_clock);
         mvmz_audio_js_pump(ctx, now / 1000.0);
         mvmz_loop_run_tasks(ctx, now);
         mvmz_loop_run_frame(ctx, now);
@@ -566,6 +569,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     }
     mvmz_log("runtime: stopped after %d frames, exit code %d", frame, g_exit_code);
 out:
+    mvmz_workers_stop(ctx);
     report_rejections(ctx, 0);
     mvmz_audio_js_free(ctx);
     JS_FreeValue(ctx, g_after_frame);

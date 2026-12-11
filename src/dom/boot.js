@@ -64,13 +64,13 @@
         const v = A.vorbisOpen(all);
         if (!v) { G.setTimeout(() => emit({ data: null, sampleRate: 0, eof: false, error: 'not an Ogg Vorbis stream' }), 0); return; }
         const rate = A.vorbisInfo(v)[1];
-        const step = () => {
-          const data = A.vorbisRead(v, CHUNK);
+        // each chunk is decoded on a worker thread; the next read starts when one arrives
+        const got = (data) => {
           if (!data) { emit({ data: null, sampleRate: 0, eof: true, error: null }); return; }
           emit({ data, sampleRate: rate, eof: false, error: null });
-          G.setTimeout(step, 0);
+          A.vorbisReadAsync(v, CHUNK, got);
         };
-        G.setTimeout(step, 0);
+        A.vorbisReadAsync(v, CHUNK, got);
       };
     }
     G.stbvorbis = {

@@ -238,7 +238,7 @@ static MvmzABuf *abuf_from_ogg(const uint8_t *data, size_t len, double stream_se
     b->refs = 1;
     b->rate = (int)vi->rate;
     b->channels = vi->channels >= 2 ? 2 : 1;
-    if (vi->channels > 2 && !warned_channels) {
+    if (vi->channels > 2 && !warned_channels) {   // a benign race between workers: logged twice at worst
         warned_channels = 1;
         mvmz_log("audio: %d-channel Ogg: the first two channels are played", vi->channels);
     }
@@ -252,7 +252,6 @@ static MvmzABuf *abuf_from_ogg(const uint8_t *data, size_t len, double stream_se
         }
         memcpy(b->ogg, data, len);
         b->ogg_len = len;
-        mvmz_audio_stats.pcm_bytes += len;
     } else {
         b->pcm = malloc((size_t)total * b->channels * sizeof(int16_t) + 4);
         if (!b->pcm) {
@@ -277,10 +276,10 @@ static MvmzABuf *abuf_from_ogg(const uint8_t *data, size_t len, double stream_se
             got += n;
         }
         b->frames = got;
-        mvmz_audio_stats.pcm_bytes += (size_t)got * b->channels * 2;
     }
     ov_clear(&vf);
-    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_lock);   // workers decode too
+    mvmz_audio_stats.pcm_bytes += b->ogg ? b->ogg_len : (size_t)b->frames * b->channels * 2;
     mvmz_audio_stats.buffers++;
     pthread_mutex_unlock(&g_lock);
     return b;

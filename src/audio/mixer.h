@@ -74,7 +74,7 @@ typedef struct {
     size_t pcm_bytes;
     float peak[2];   // largest |sample| per channel of the output since the last mvmz_audio_take_peak
     // counters (running totals; the stats line reports differences)
-    int decodes;                    // Ogg decodes on the JS thread: whole sounds, read_channel, stbvorbis
+    int decodes;                    // Ogg decodes (worker threads; read_channel: JS thread): sounds, stbvorbis chunks
     double decode_ms, decode_max_ms;   // their time; the longest single one (since the last snapshot)
     double stream_ms;               // streamed sounds decoded while playing (audio thread, in render_ms)
     int render_calls, render_late;  // mvmz_audio_render calls; late: took longer than the audio they made

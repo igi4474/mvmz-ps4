@@ -1,5 +1,6 @@
 // host.audio: the mixer (mixer.h) for src/audio/webaudio.js.
 //   decode(ArrayBuffer) -> buffer or null          fromFloat([Float32Array], frames, rate) -> buffer
+//   decodeAsync(bytes, fn(buffer | null))          the decode on a worker thread (host/workers.h)
 //   info(buffer) -> [channels, frames, rate]        readChannel(buffer, c) -> Float32Array
 //   node(type, jsId) -> node    destination() -> node    connect(a, b)    disconnect(a, b | null)
 //   param(node, i, type, time, value, tc)   cancel(node, i, time)   paramSet(node, i, v)   paramValue(node, i)
@@ -9,9 +10,11 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "audio/mixer.h"
 #include "host/log.h"
+#include "host/workers.h"
 #include "js/loop.h"
 
 // sounds longer than this keep their Ogg data and decode while playing
@@ -105,6 +108,65 @@ static JSValue a_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     return wrap_buf(ctx, mvmz_abuf_from_ogg(p, len, STREAM_SEC));
 }
 
+// ---- decodes on the worker pool
+typedef struct {
+    uint8_t *bytes;
+    size_t len;
+    MvmzABuf *result;
+    JSValue fn;
+} DecodeJob;
+
+static void decode_run(void *data)
+{
+    DecodeJob *j = data;
+    j->result = mvmz_abuf_from_ogg(j->bytes, j->len, STREAM_SEC);
+    free(j->bytes);
+    j->bytes = NULL;
+}
+
+static void decode_done(JSContext *ctx, void *data, int cancelled)
+{
+    DecodeJob *j = data;
+    free(j->bytes);
+    if (cancelled) {
+        if (j->result)
+            mvmz_abuf_unref(j->result);
+    } else {
+        JSValue b = j->result ? wrap_buf(ctx, j->result) : JS_NULL;
+        JSValue r = JS_Call(ctx, j->fn, JS_UNDEFINED, 1, &b);
+        if (JS_IsException(r))
+            mvmz_loop_report_exception(ctx);
+        JS_FreeValue(ctx, r);
+        JS_FreeValue(ctx, b);
+        mvmz_loop_microtasks(ctx);
+    }
+    JS_FreeValue(ctx, j->fn);
+    free(j);
+}
+
+static JSValue a_decode_async(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    size_t len;
+    uint8_t *p = bytes_of(ctx, argv[0], &len);
+    if (!JS_IsFunction(ctx, argv[1]))
+        return JS_ThrowTypeError(ctx, "decodeAsync: no callback");
+    DecodeJob *j = calloc(1, sizeof *j);
+    if (!j)
+        return JS_ThrowOutOfMemory(ctx);
+    if (p && len) {
+        j->bytes = malloc(len);
+        if (!j->bytes) {
+            free(j);
+            return JS_ThrowOutOfMemory(ctx);
+        }
+        memcpy(j->bytes, p, len);
+        j->len = len;
+    }
+    j->fn = JS_DupValue(ctx, argv[1]);
+    mvmz_workers_submit(decode_run, decode_done, j);
+    return JS_UNDEFINED;
+}
+
 static JSValue a_from_float(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     int64_t nch = 0;
@@ -170,7 +232,9 @@ static JSValue a_read_channel(JSContext *ctx, JSValueConst this_val, int argc, J
 }
 
 // vorbisOpen(bytes) -> stream or null; vorbisInfo(stream) -> [channels, rate];
-// vorbisRead(stream, maxFrames) -> [Float32Array per channel] or null at the end
+// vorbisRead(stream, maxFrames) -> [Float32Array per channel] or null at the end;
+// vorbisReadAsync(stream, maxFrames, fn(result)): the read on a worker thread (one at a time per
+// stream: the job holds the stream object, so it cannot be finalized meanwhile)
 static JSValue a_vorbis_open(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     size_t len;
@@ -233,6 +297,98 @@ static JSValue a_vorbis_read(JSContext *ctx, JSValueConst this_val, int argc, JS
         JS_FreeValue(ctx, ab);
     }
     return a;
+}
+
+static void free_nothing(void *data)
+{
+    (void)data;
+}
+
+typedef struct {
+    MvmzVorbis *v;
+    JSValue stream, fn;
+    long max, got;
+    int ch;
+    float *out[8];
+} ReadJob;
+
+// realloc-style ArrayBuffer callback (the compat API, cmake/quickjs-bellard-api.h.in) for memory
+// from malloc (worker threads cannot use the JS allocator)
+static void *ab_realloc_malloc(JSRuntime *rt, void *opaque, void *ptr, size_t size)
+{
+    if (!size) {
+        free(ptr);
+        return NULL;
+    }
+    return realloc(ptr, size);
+}
+
+static void read_run(void *data)
+{
+    ReadJob *j = data;
+    j->got = mvmz_vorbis_read(j->v, j->out, j->max);
+}
+
+static void read_done(JSContext *ctx, void *data, int cancelled)
+{
+    ReadJob *j = data;
+    JSValue res = JS_NULL;
+    if (!cancelled && j->got > 0) {
+        res = JS_NewArray(ctx);
+        for (int c = 0; c < j->ch; c++) {
+            float *shrunk = realloc(j->out[c], j->got * sizeof(float) + 4);
+            if (shrunk)
+                j->out[c] = shrunk;
+            JSValue ab = JS_NewArrayBuffer(ctx, (uint8_t *)j->out[c], j->got * sizeof(float), 0, ab_realloc_malloc, NULL, 0);
+            j->out[c] = NULL;   // the ArrayBuffer owns it now
+            JS_SetPropertyUint32(ctx, res, c, JS_NewTypedArray(ctx, 1, &ab, JS_TYPED_ARRAY_FLOAT32));
+            JS_FreeValue(ctx, ab);
+        }
+    }
+    for (int c = 0; c < j->ch; c++)
+        free(j->out[c]);
+    if (!cancelled) {
+        JSValue r = JS_Call(ctx, j->fn, JS_UNDEFINED, 1, &res);
+        if (JS_IsException(r))
+            mvmz_loop_report_exception(ctx);
+        JS_FreeValue(ctx, r);
+        mvmz_loop_microtasks(ctx);
+    }
+    JS_FreeValue(ctx, res);
+    JS_FreeValue(ctx, j->fn);
+    JS_FreeValue(ctx, j->stream);
+    free(j);
+}
+
+static JSValue a_vorbis_read_async(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    MvmzVorbis *v = JS_GetOpaque(argv[0], g_vorbis_class);
+    long max = (long)num(ctx, argv[1]);
+    if (!JS_IsFunction(ctx, argv[2]))
+        return JS_ThrowTypeError(ctx, "vorbisReadAsync: no callback");
+    ReadJob *j = calloc(1, sizeof *j);
+    if (!j)
+        return JS_ThrowOutOfMemory(ctx);
+    int ch = 0, rate;
+    if (v)
+        mvmz_vorbis_info(v, &ch, &rate);
+    if (max > 1 << 20)
+        max = 1 << 20;
+    if (v && max > 0 && ch >= 1 && ch <= 8) {
+        j->v = v;
+        j->max = max;
+        j->ch = ch;
+        for (int c = 0; c < ch; c++)
+            if (!(j->out[c] = malloc(max * sizeof(float) + 4)))
+                j->v = NULL;
+    }
+    if (!j->v) {   // nothing to read: complete with null at the next drain
+        j->max = 0;
+    }
+    j->stream = JS_DupValue(ctx, argv[0]);
+    j->fn = JS_DupValue(ctx, argv[2]);
+    mvmz_workers_submit(j->v ? read_run : free_nothing, read_done, j);
+    return JS_UNDEFINED;
 }
 
 // stats() -> {playing, nodes, buffers, frames, pcmBytes, peakL, peakR, limited}; reading resets the
@@ -404,6 +560,7 @@ void mvmz_audio_install(JSContext *ctx, JSValue host)
         {"stop", a_stop, 2},           {"position", a_position, 1},  {"time", a_time, 0},
         {"setEndedHandler", a_set_ended, 1}, {"setMaster", a_set_master, 1},
         {"vorbisOpen", a_vorbis_open, 1}, {"vorbisInfo", a_vorbis_info, 1}, {"vorbisRead", a_vorbis_read, 2},
+        {"vorbisReadAsync", a_vorbis_read_async, 3}, {"decodeAsync", a_decode_async, 2},
         {"stats", a_stats, 0},
     };
     for (size_t i = 0; i < sizeof fns / sizeof fns[0]; i++)

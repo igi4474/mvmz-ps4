@@ -117,6 +117,7 @@ add_library(mvmz_host STATIC
   src/host/log.c
   src/host/fileio.c
   src/host/jshost.c
+  src/host/workers.c
   src/js/strres.c)
 target_include_directories(mvmz_host PUBLIC src)
 target_link_libraries(mvmz_host PUBLIC quickjs)

@@ -318,6 +318,18 @@ test('<audio> element', async () => {
   const err = await bad.play().then(() => null, (x) => x);
   ok(err && bad.error && bad.error.code === 4, 'missing file fails');
 });
+test('decodeAudioData on the worker pool: many at once, all resolve', async () => {
+  const bytes = await load('audio/tone.ogg');
+  let sync = true;
+  const all = [];
+  for (let i = 0; i < 12; i++) all.push(ctx.decodeAudioData(bytes.slice(0)));
+  all.push(ctx.decodeAudioData(new ArrayBuffer(8)).then(() => 'decoded', () => 'rejected'));
+  Promise.resolve().then(() => { sync = false; });
+  const got = await Promise.all(all);
+  ok(!sync, 'resolved after the current task');
+  for (let i = 0; i < 12; i++) eq([got[i].numberOfChannels, got[i].length, got[i].sampleRate], [2, 44100, 44100], 'buffer ' + i);
+  eq(got[12], 'rejected', 'garbage rejects');
+});
 test('stbvorbis substitute: decodeStream', async () => {
   await new Promise((res, rej) => {
     const s = document.createElement('script');

@@ -289,9 +289,8 @@
     createMediaElementSource() { return new MediaElementAudioSourceNode(this); }
     createPeriodicWave() { return {}; }
     decodeAudioData(data, ok, err) {
-      const p = new Promise((res, rej) => I.queueTask(() => {
-        let d = null;
-        if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) d = A.decode(data);
+      // decoded on a worker thread (host/workers.h); the result arrives as a task of a later frame
+      const p = new Promise((res, rej) => A.decodeAsync(data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : null, (d) => {
         if (!d) {
           const e = domError('EncodingError', 'Unable to decode audio data');
           if (err) try { err(e); } catch (x) { I.reportError(x); }
