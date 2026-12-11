@@ -20,7 +20,9 @@ release packages. "Status" says whether a component is already part of the build
 | libogg 1.3.5, libvorbis 1.3.7 | https://xiph.org | BSD-3-Clause | Ogg Vorbis decoding (fetched and built like pixman) | Phase 3 |
 | Effekseer (EffekseerForNative, GL renderer) | https://github.com/effekseer/Effekseer | MIT | native replacement for MZ's effekseer.wasm | planned (Phase 5) |
 | WAMR (WebAssembly Micro Runtime) | https://github.com/bytecodealliance/wasm-micro-runtime | Apache-2.0 WITH LLVM-exception | WebAssembly fallback, only if a game needs it | optional |
-| Noto Sans CJK | https://github.com/notofonts/noto-cjk | SIL Open Font License 1.1 | fallback font for CJK text | planned |
+| Inter 4.1 | https://github.com/rsms/inter | SIL Open Font License 1.1 (`assets/fonts/LICENSE-Inter.txt`) | UI font of the picker and menu (`assets/fonts`, unmodified; shipped in the package's `fonts/`) | Phase 4 |
+| WenQuanYi Micro Hei | http://wenq.org | Apache-2.0 or GPL-3.0 (with font exception), chosen: Apache-2.0 | CJK fallback for game titles in the picker and menu; not in this repository, copied into the package from the mkxp-z checkout, as mkxp-z-ps4 ships it | Phase 4 |
+| Noto Sans CJK | https://github.com/notofonts/noto-cjk | SIL Open Font License 1.1 | fallback font for CJK text drawn by games | planned |
 | DejaVu Sans Mono 2.37 | https://dejavu-fonts.github.io | Bitstream Vera Fonts licence (DejaVu changes public domain), text in `tests/api/fixture/fonts/LICENSE-DejaVu.txt` | test font for the font and Canvas 2D tests only (`tests/api/fixture/fonts`, unmodified); not shipped in packages | tests |
 | libwebm, libvpx | https://chromium.googlesource.com/webm | BSD-3-Clause | WebM video (after the alpha) | optional |
 

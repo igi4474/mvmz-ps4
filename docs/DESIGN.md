@@ -326,15 +326,37 @@ string and can load a native implementation with the same JS API instead:
 - Shader compiler modules: `libScePigletv2VSH.sprx` and `libSceShaccVSH.sprx` looked up in
   `/data/<app>/modules/` first, then `/data/mkxp-z/modules/`, so users don't copy them twice.
 - Only writes inside `/data/<app>/` (saves inside the game folder there, cache, logs, settings).
-- Built (pre-picker): `src/platform/ps4/launcher.c` runs the game named in `/data/<app>/launch.txt`,
-  else the first game folder by name; log in `/data/<app>/log.txt` and klog. The runtime runs on a
-  16 MB-stack thread holding the GL context; SDL audio at 48 kHz pulls the mixer.
+- Built (Phase 4): `src/platform/ps4/launcher.c` shows the **game picker** (`src/ui/picker.c`),
+  then runs the chosen game; `/data/<app>/launch.txt` (a folder name) still starts a game directly
+  for test runs. Log in `/data/<app>/log.txt` and klog. The runtime runs on a 16 MB-stack thread
+  holding the GL context; SDL audio at 48 kHz pulls the picker music or the mixer.
+  - UI drawing (`src/ui/ui_gl.c`): one GLES2 shader (SDF rounded rects with gradients, borders,
+    soft shadows; FreeType text as cached alpha textures; RGBA images), 1920x1080 design space,
+    transform/opacity stack for the transitions. Fonts: Inter (OFL) from the package's `fonts/`,
+    WenQuanYi Micro Hei as CJK fallback for game titles (packaged from the mkxp-z checkout).
+  - Picker: carousel of `games/*/` (title from `data/System.json`, else `package.json`, else the
+    page `<title>`, else the folder; MV/MZ badge; `icon/icon.png` or a generated tile), last played
+    first; per-game FPS limit and confirm button set right there; folders that are not games are
+    listed with a note. Generated ambient music (`src/ui/music.c`: synthesised at run time, so no
+    recording and no licence), quieter with the global volume, off with `music=0`.
+  - In-game menu (`src/ui/menu.c`): **touchpad press** (or L3+R3) inside the present overlay hook
+    (`mvmz_webgl_present_ex`, WebGL state kept): the frozen frame behind a glass panel; game, audio
+    and the game clock (`mvmz_runtime_pause_clock`) paused; Resume, FPS limit, volume, screen
+    scaling (fit smooth, fit sharp, integer, stretch), FPS counter corner, confirm button, quit to
+    game list (writes `show-picker` and restarts the app with `sceSystemServiceLoadExec`), quit.
+    Buttons held when it closes are not passed to the game until released.
+  - Settings (`src/ui/settings.c`): `settings.ini` (volume, screen, fps_counter, music),
+    `settings/<game>.ini` (fps_limit, confirm), `history.txt` (last played); written via rename.
+  - Error screen: a game that stops with an error shows the last log lines, then the game list.
+  - Tests: `tests/ui/ui_shots.c` drives picker and menu with scripted buttons on virtual frames,
+    writes screenshots and checks the saved settings and results.
 - Built: **STATS lines** every 5 s on PS4 (`--stats SEC` on PC, `src/js/stats.c`): frame times
   (mean, p50, p99, max, frames over 16.7/33.3 ms), JS and present time; texture and buffer upload
   bytes per frame; Canvas 2D text time per frame; image decodes; sound decodes (count, total,
   longest), streamed decoding on the audio thread; audio render per device call (mean, longest
   against the audio it made, late calls = audible gaps).
-- **FPS limit slider** (user request, 2026-12-10), in the game picker (default for the game, saved
+- **FPS limit slider** (user request, 2026-12-10; built in Phase 4: swap interval 1/2/3/4 when the
+  driver takes it, else timed presents), in the game picker (default for the game, saved
   per game in the settings file) and in the in-game menu (changes it live, saved the same way).
   Steps at divisors of the 60 Hz refresh so frames stay even (60 / 30 / 20 / 15, maybe "unlocked"
   for >60 Hz output later). The limit throttles rendering and presents; what happens to game logic
