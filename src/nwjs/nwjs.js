@@ -565,13 +565,49 @@
     string_decoder: { StringDecoder: class StringDecoder { constructor(e) { this.e = e; } write(b) { return Buffer.from(b).toString(this.e); } end(b) { return b ? this.write(b) : ''; } } },
     timers: { setTimeout: G.setTimeout, clearTimeout: G.clearTimeout, setInterval: G.setInterval, clearInterval: G.clearInterval, setImmediate: G.setImmediate, clearImmediate: G.clearImmediate },
     assert: Object.assign((v, m) => { if (!v) throw new Error(m || 'Assertion failed'); }, { ok: (v, m) => { if (!v) throw new Error(m || 'Assertion failed'); }, equal: (a, b, m) => { if (a != b) throw new Error(m || a + ' == ' + b); } }) };
+  // Modules implemented in part. Code that feature-detects them (try { require('crypto') } catch
+  // { pure-JS fallback }) must still get its fallback when it needs a missing part, so require
+  // throws MODULE_NOT_FOUND, as before these modules existed, for a calling script whose source
+  // names one of the missing members. Scripts whose names are hidden (encoded strings) get the
+  // module; the missing members throw ENOSYS when called.
+  const PARTIAL = {
+    crypto: /\b(createCipheriv|createDecipheriv|createCipher|createDecipher|scrypt(Sync)?|generateKeyPair(Sync)?|createSign|createVerify|publicEncrypt|privateDecrypt|privateEncrypt|publicDecrypt|createECDH|createDiffieHellman|getDiffieHellman|hkdf(Sync)?|createSecretKey|createPublicKey|createPrivateKey)\b/,
+    zlib: /\b(create(Gunzip|Gzip|Inflate|Deflate|InflateRaw|DeflateRaw|Unzip|BrotliCompress|BrotliDecompress)|brotli(Compress|Decompress)(Sync)?)\b/,
+  };
+  const needsCache = new Map();   // file -> source text, or '' when it cannot be read
+  const sourceOf = (file) => {
+    let src = needsCache.get(file);
+    if (src === undefined) {
+      try { src = H.fsRead(file[0] === '/' ? file : INDEX_DIR + '/' + file, true); } catch (_) { src = ''; }
+      needsCache.set(file, src);
+    }
+    return src;
+  };
+  // the script that called require: the first stack frame outside the prelude and eval'd code
+  const callerFile = () => {
+    for (const line of String(new Error().stack).split('\n')) {
+      const m = /\((.*):\d+:\d+\)$/.exec(line);
+      if (m && !m[1].startsWith('src/') && m[1] !== '<input>') return m[1];
+    }
+    return null;
+  };
+  function partialRefused(name, fromFile) {
+    const re = PARTIAL[name];
+    if (!re) return false;
+    const file = fromFile || callerFile();
+    const m = file ? re.exec(sourceOf(file)) : null;
+    if (!m) return false;
+    I.logOnce('require-partial:' + name + ':' + file, "nwjs: require('" + name + "') from " + file + ': not found (it uses ' + m[0] + ', which is not supported), so its fallback runs');
+    return true;
+  }
   const moduleCache = new Map();
-  function makeRequire(fromDir) {
+  function makeRequire(fromDir, fromFile) {
     const req = function require(name) {
       name = String(name).replace(/^node:/, '');
-      if (Object.prototype.hasOwnProperty.call(builtins, name)) return builtins[name];
-      if (/^(\.{1,2}\/|\/)/.test(name)) return loadFile(path.resolve(fromDir, name));
-      I.logOnce('require:' + name, "nwjs: require('" + name + "'): no such module here");
+      const builtin = Object.prototype.hasOwnProperty.call(builtins, name);
+      if (builtin && !partialRefused(name, fromFile)) return builtins[name];
+      if (!builtin && /^(\.{1,2}\/|\/)/.test(name)) return loadFile(path.resolve(fromDir, name));
+      if (!builtin) I.logOnce('require:' + name, "nwjs: require('" + name + "'): no such module here");
       const e = new Error("Cannot find module '" + name + "'");
       e.code = 'MODULE_NOT_FOUND';
       throw e;
@@ -594,7 +630,7 @@
       moduleCache.set(t, module);
       if (t.endsWith('.json')) { module.exports = JSON.parse(src); return module.exports; }
       const fn = (0, eval)('(function (exports, require, module, __filename, __dirname) {' + src + '\n})');
-      fn.call(module.exports, module.exports, makeRequire(path.dirname(t)), module, t, path.dirname(t));
+      fn.call(module.exports, module.exports, makeRequire(path.dirname(t), t), module, t, path.dirname(t));
       module.loaded = true;
       return module.exports;
     }

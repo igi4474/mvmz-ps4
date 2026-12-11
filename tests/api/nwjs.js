@@ -185,4 +185,13 @@ test('EventEmitter is a plain constructor', () => {
   class New extends EE {} const c = new New(); c.once('b', () => { n++; }); c.emit('b'); c.emit('b'); eq(n, 6);
   eq(c.listenerCount('b'), 0); eq(Object.keys(c), ['_max']);
 });
+const loadScript = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.body.appendChild(s); });
+test("require('crypto'/'zlib') fails for code that needs a part not implemented", async () => {
+  await loadScript('js/node-needs.js');
+  eq(window.__needs, { crypto: 'MODULE_NOT_FOUND', zlib: 'MODULE_NOT_FOUND' }, 'a script naming a cipher / zlib stream');
+  await loadScript('js/node-hash.js');
+  eq(window.__hash, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'hashes still there');
+  eq(window.__inflated, 'abc');
+  eq(window.__fromModule, 'MODULE_NOT_FOUND', 'a CommonJS module that names a cipher');
+});
 runAfterLoad();
