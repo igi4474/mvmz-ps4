@@ -25,7 +25,9 @@
 
 #define MAX_FACES 64
 #define MAX_CHAIN 16
-#define MAX_INST 1024
+#define MAX_LIVE 256          // instances holding FreeType sizes at once (least recently used go)
+#define MAX_INST (1 << 24)    // instance ids (never reused; the glyph cache key has 24 bits for them)
+#define CP_LIMIT 65536        // code point entries before that cache is emptied
 #define SUBPX 4
 
 typedef struct {
@@ -43,7 +45,10 @@ typedef struct {
     double px;
     double ascent, descent;   // of the first face (CSS px)
     double em_ascent, em_descent;
-    char key[200];
+    // what it was resolved from (kept: the chain is rebuilt after an eviction or a new face)
+    char *families;
+    int weight, italic, id;
+    uint64_t used;   // g_tick of the last use
 } Inst;
 
 typedef struct {
@@ -71,8 +76,11 @@ typedef struct {
 static FT_Library g_ft;
 static Face g_face[MAX_FACES];
 static int g_nface;
-static Inst *g_inst[MAX_INST];
-static int g_ninst;
+static Inst **g_inst;    // by id; ids are never reused (JS keeps them)
+static int g_ninst, g_cinst;
+static HMap g_inst_map;  // Inst.hash -> first Inst with that hash
+static int g_live[MAX_LIVE], g_nlive;   // ids whose chain holds FreeType sizes
+static uint64_t g_tick;
 static HMap g_cp;        // (inst << 21 | cp) -> CpInfo*
 static HMap g_glyph;     // see glyph_key -> Rendered*
 static size_t g_cache_bytes;
@@ -171,6 +179,15 @@ static int face_weight(FT_Face f)
     return (f->style_flags & FT_STYLE_FLAG_BOLD) ? 700 : 400;
 }
 
+// Frees an instance's FreeType sizes; inst_get rebuilds the chain on next use. Its code point and
+// glyph cache entries stay valid (keyed by instance id; a rebuilt chain is the same chain).
+static void chain_release(Inst *in)
+{
+    for (int k = 0; k < in->nchain; k++)
+        FT_Done_Size(in->size[k]);
+    in->nchain = -1;
+}
+
 int mvmz_font_add(const char *family, const uint8_t *data, size_t len, int weight, int italic)
 {
     if (init_ft() || g_nface >= MAX_FACES || !len)
@@ -199,13 +216,11 @@ int mvmz_font_add(const char *family, const uint8_t *data, size_t len, int weigh
     fc->italic = italic >= 0 ? italic : !!(fc->face->style_flags & FT_STYLE_FLAG_ITALIC);
     mvmz_log("font: \"%s\" = %s %s (%ld glyphs, weight %d%s)", family, fc->face->family_name ? fc->face->family_name : "?",
              fc->face->style_name ? fc->face->style_name : "", fc->face->num_glyphs, fc->weight, fc->italic ? ", italic" : "");
-    // instances resolved before this face existed may now resolve differently
-    for (int i = 0; i < g_ninst; i++) {
-        Inst *in = g_inst[i];
-        for (int k = 0; k < in->nchain; k++)
-            FT_Done_Size(in->size[k]);
-        in->nchain = -1;   // re-resolved on next use (key kept)
-    }
+    // instances resolved before this face existed may now resolve differently: every chain is
+    // rebuilt on next use
+    for (int i = 0; i < g_nlive; i++)
+        chain_release(g_inst[g_live[i]]);
+    g_nlive = 0;
     hm_clear(&g_cp, free);
     hm_clear(&g_glyph, free_rendered);
     g_cache_bytes = 0;
@@ -265,10 +280,15 @@ static void chain_add(Inst *in, int f, int weight, int italic)
     in->nchain++;
 }
 
-static void build_chain(Inst *in, const char *families, int weight, int italic)
+static void build_chain(Inst *in)
 {
     in->nchain = 0;
-    const char *p = families;
+    const char *p = in->families;
+    const int weight = in->weight, italic = in->italic;
+    if (in->px <= 0) {   // 0px: no faces, nothing drawn, every metric 0
+        in->ascent = in->descent = in->em_ascent = in->em_descent = 0;
+        return;
+    }
     while (*p) {
         while (*p == ' ' || *p == ',' || *p == '\t')
             p++;
@@ -322,33 +342,77 @@ static void build_chain(Inst *in, const char *families, int weight, int italic)
     in->em_descent = round(in->px * 64) / 64 - in->em_ascent;
 }
 
+static uint64_t inst_hash(const char *families, double px, int weight, int italic)
+{
+    uint64_t h = 1469598103934665603ULL;   // FNV-1a over the fields
+    for (const char *c = families; *c; c++)
+        h = (h ^ (uint8_t)*c) * 1099511628211ULL;
+    uint64_t bits;
+    memcpy(&bits, &px, sizeof bits);
+    h = hm_hash(h ^ bits);
+    return hm_hash(h ^ ((uint64_t)weight << 1 | (uint64_t)(italic != 0)));
+}
+
+// Builds in's chain, first making room: with MAX_LIVE chains built, the least recently used one is
+// released.
+static void chain_build_live(Inst *in, int id)
+{
+    if (g_nlive >= MAX_LIVE) {
+        int lru = 0;
+        for (int i = 1; i < g_nlive; i++)
+            if (g_inst[g_live[i]]->used < g_inst[g_live[lru]]->used)
+                lru = i;
+        chain_release(g_inst[g_live[lru]]);
+        g_live[lru] = g_live[--g_nlive];
+    }
+    build_chain(in);
+    g_live[g_nlive++] = id;
+}
+
 int mvmz_font_resolve(const char *families, double px, int weight, int italic)
 {
     if (init_ft())
         return -1;
-    if (!(px > 0))
+    if (!(px >= 0))   // NaN, negative: the 10px default; 0px is a real (empty) size
         px = 10;
     if (px > 1000)
         px = 1000;
-    char key[200];
-    snprintf(key, sizeof key, "%s|%.4f|%d|%d", families, px, weight, italic);
-    for (int i = 0; i < g_ninst; i++)
-        if (!strcmp(g_inst[i]->key, key)) {
-            if (g_inst[i]->nchain < 0)
-                build_chain(g_inst[i], families, weight, italic);
-            return i;
+    px = round(px * 10000) / 10000;   // sizes closer than this share an instance
+    uint64_t h = inst_hash(families, px, weight, italic);
+    Inst *hit = hm_get(&g_inst_map, h);
+    if (hit && hit->px == px && hit->weight == weight && hit->italic == italic && !strcmp(hit->families, families))
+        return hit->id;
+    if (hit)   // a hash collision (or no map entry): look through every instance
+        for (int i = 0; i < g_ninst; i++) {
+            Inst *in = g_inst[i];
+            if (in->px == px && in->weight == weight && in->italic == italic && !strcmp(in->families, families))
+                return i;
         }
-    if (g_ninst >= MAX_INST) {
-        mvmz_log("font: more than %d font sizes/styles in use; reusing the first", MAX_INST);
+    if (g_ninst >= MAX_INST) {   // not reachable in practice (16M distinct fonts)
+        mvmz_log("font: more than %d font sizes/styles; reusing the first", MAX_INST);
         return 0;
     }
+    if (g_ninst == g_cinst) {
+        int nc = g_cinst ? g_cinst * 2 : 64;
+        Inst **ni = realloc(g_inst, sizeof *ni * nc);
+        if (!ni)
+            return -1;
+        g_inst = ni;
+        g_cinst = nc;
+    }
     Inst *in = calloc(1, sizeof *in);
-    if (!in)
+    if (!in || !(in->families = strdup(families))) {
+        free(in);
         return -1;
-    snprintf(in->key, sizeof in->key, "%s", key);
+    }
     in->px = px;
-    build_chain(in, families, weight, italic);
+    in->weight = weight;
+    in->italic = italic;
+    in->id = g_ninst;
+    in->nchain = -1;   // built on first use
     g_inst[g_ninst] = in;
+    if (!hit)
+        hm_put(&g_inst_map, h, in);
     return g_ninst++;
 }
 
@@ -358,18 +422,9 @@ static Inst *inst_get(int id)
     if (id < 0 || id >= g_ninst)
         return NULL;
     Inst *in = g_inst[id];
-    if (in->nchain < 0) {   // faces were added since: rebuild from the key
-        char fam[200];
-        double px;
-        int w, it;
-        const char *bar = strchr(in->key, '|');
-        size_t n = bar ? (size_t)(bar - in->key) : 0;
-        memcpy(fam, in->key, n);
-        fam[n] = 0;
-        if (!bar || sscanf(bar, "|%lf|%d|%d", &px, &w, &it) != 3)
-            return NULL;
-        build_chain(in, fam, w, it);
-    }
+    in->used = ++g_tick;
+    if (in->nchain < 0)   // new, released (least recently used) or faces were added since
+        chain_build_live(in, id);
     return in;
 }
 
@@ -461,9 +516,9 @@ static Rendered *render(Inst *in, int inst, const CpInfo *ci, int phase, double 
     int sq = stroke > 0 ? (int)lround(stroke * 16) : 0;
     if (sq > 4095)
         sq = 4095;
-    // gid 20 bits | chain index 4 | instance 10 | stroke (1/16 px) 12 | join 2 | phase 2
-    uint64_t key = (uint64_t)(ci->gid & 0xfffff) | ((uint64_t)(ci->fi & 15) << 20) | ((uint64_t)(inst & 1023) << 24) |
-                   ((uint64_t)sq << 34) | ((uint64_t)(join & 3) << 46) | ((uint64_t)(phase & 3) << 48);
+    // gid 20 bits | chain index 4 | instance 24 (MAX_INST) | stroke (1/16 px) 12 | join 2 (0-2) | phase 2
+    uint64_t key = (uint64_t)(ci->gid & 0xfffff) | ((uint64_t)(ci->fi & 15) << 20) | ((uint64_t)(inst & 0xffffff) << 24) |
+                   ((uint64_t)sq << 48) | ((uint64_t)(join & 3) << 60) | ((uint64_t)(phase & 3) << 62);
     Rendered *r = hm_get(&g_glyph, key);
     if (r)
         return r;
@@ -507,9 +562,17 @@ static Rendered *render(Inst *in, int inst, const CpInfo *ci, int phase, double 
     return r;
 }
 
+// Empties the code point cache when it is large: only between runs (a run keeps CpInfo pointers).
+static void cp_cache_trim(void)
+{
+    if (g_cp.n > CP_LIMIT)
+        hm_clear(&g_cp, free);
+}
+
 void mvmz_font_measure(int inst, const uint32_t *cp, int n, MvmzTextMetrics *m)
 {
     memset(m, 0, sizeof *m);
+    cp_cache_trim();
     Inst *in = inst_get(inst);
     if (!in)
         return;
@@ -555,8 +618,9 @@ pixman_image_t *mvmz_font_run_mask(int inst, const uint32_t *cp, int n, double s
     Inst *in = inst_get(inst);
     if (!in || !in->nchain || n <= 0)
         return NULL;
-    // The cache is emptied here, between runs, never inside render(): the run below keeps pointers
-    // to its glyphs until it has composited them. One run may take the cache past the limit.
+    // The caches are emptied here, between runs, never inside render(): the run below keeps
+    // pointers to its glyphs until it has composited them. One run may take the cache past the limit.
+    cp_cache_trim();
     if (g_cache_bytes > g_cache_limit) {
         hm_clear(&g_glyph, free_rendered);
         g_cache_bytes = 0;

@@ -97,6 +97,7 @@ static int play_buf(MvmzABuf *b)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     const char *path = argc > 1 ? argv[1] : "tests/api/fixture/audio/chained.ogg";
     size_t len;
     uint8_t *data = read_file(path, &len);

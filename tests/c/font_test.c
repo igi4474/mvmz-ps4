@@ -1,6 +1,7 @@
 // Tests for the FreeType font layer (src/canvas/font.c), built with AddressSanitizer so that a
 // freed glyph read during a run fails at once. Uses the fixture's DejaVu Sans Mono.
 // Prints "RESULT: all N passed" on success.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +73,7 @@ static int same_mask(int inst_a, int inst_b, const char *text, double stroke)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     const char *path = argc > 1 ? argv[1] : "tests/api/fixture/fonts/DejaVuSansMono.ttf";
     size_t len;
     uint8_t *data = read_file(path, &len);
@@ -115,7 +117,67 @@ int main(int argc, char **argv)
     free(tight);
     check("cache shrinks back under the limit", mvmz_font_cache_bytes() < 64 * 1024);
     mvmz_font_set_cache_limit((size_t)-1);
-    (void)same_mask;
+
+    // Review finding 8: many font sizes, long family lists. DejaVu Sans Mono's advance is
+    // 1233/2048 em, so "abcd" is 4 * px * that wide.
+    const double MONO = 1233.0 / 2048;
+    uint32_t *abcd;
+    int nab = n_cps("abcd", &abcd);
+    MvmzTextMetrics m;
+    int first = mvmz_font_resolve("Mono", 7.25, 400, 0);
+    uint8_t *first_mask = mask_bytes(first, "abcd", 0, &w, &h, &ox, &oy);
+    int all_distinct = 1, all_right = 1, last = -1;
+    for (int i = 0; i < 1500; i++) {
+        double px = 8 + i / 64.0;   // FreeType sizes are in 1/64 px
+        int id = mvmz_font_resolve("Mono", px, 400, 0);
+        if (id == first || id == last || id < 0)
+            all_distinct = 0;
+        last = id;
+        mvmz_font_measure(id, abcd, nab, &m);
+        if (fabs(m.width - 4 * px * MONO) > 1e-3)
+            all_right = 0;
+    }
+    check("1500 more sizes each get their own instance", all_distinct);
+    check("and each measures at its own size", all_right);
+    mvmz_font_measure(first, abcd, nab, &m);
+    check("the first size still measures right", fabs(m.width - 4 * 7.25 * MONO) < 1e-3);
+    int w2, h2, ox2, oy2;
+    uint8_t *again = mask_bytes(first, "abcd", 0, &w2, &h2, &ox2, &oy2);
+    check("and draws the same pixels", first_mask && again && w == w2 && h == h2 && ox == ox2 && oy == oy2 &&
+                                           !memcmp(first_mask, again, (size_t)w * h));
+    free(first_mask);
+    free(again);
+    check("same font, same instance", mvmz_font_resolve("Mono", 8.5, 400, 0) == mvmz_font_resolve("Mono", 8.5, 400, 0));
+
+    char longfam[400] = "Mono";
+    for (int i = 0; i < 12; i++)
+        strcat(longfam, ", \"Some Missing Family\"");
+    check("family list longer than 200 bytes", strlen(longfam) > 200);
+    int l10 = mvmz_font_resolve(longfam, 10, 400, 0), l20 = mvmz_font_resolve(longfam, 20, 400, 0);
+    check("long family list: two sizes, two instances", l10 != l20);
+    mvmz_font_measure(l20, abcd, nab, &m);
+    check("long family list: measured at its size", fabs(m.width - 4 * 20 * MONO) < 1e-3);
+    // adding a face makes every instance re-resolve
+    size_t len2;
+    uint8_t *data2 = read_file(path, &len2);
+    check("second face added", data2 && mvmz_font_add("Other", data2, len2, 0, -1) >= 0);
+    free(data2);
+    mvmz_font_measure(l20, abcd, nab, &m);
+    check("long family list: still measured after a face is added", fabs(m.width - 4 * 20 * MONO) < 1e-3);
+    uint8_t *lm = mask_bytes(l20, "abcd", 0, &w, &h, &ox, &oy);
+    check("long family list: still drawn after a face is added", lm != NULL);
+    free(lm);
+
+    // minor finding: 0px draws and measures nothing (NaN and negative sizes are 10px)
+    int z = mvmz_font_resolve("Mono", 0, 400, 0);
+    mvmz_font_measure(z, abcd, nab, &m);
+    check("0px: width 0", m.width == 0 && m.ascent == 0 && m.descent == 0);
+    uint8_t *zm = mask_bytes(z, "abcd", 0, &w, &h, &ox, &oy);
+    check("0px: nothing drawn", zm == NULL);
+    free(zm);
+    mvmz_font_measure(mvmz_font_resolve("Mono", NAN, 400, 0), abcd, nab, &m);
+    check("NaN px: 10px", fabs(m.width - 40 * MONO) < 1e-3);
+    free(abcd);
 
     if (g_fail) {
         printf("RESULT: %d failed, %d passed\n", g_fail, g_pass);
