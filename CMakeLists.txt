@@ -187,7 +187,7 @@ add_custom_command(
   COMMENT "Embedding the JS prelude"
   VERBATIM)
 add_library(mvmz_runtime STATIC
-  src/js/runtime.c src/js/loop.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c src/nwjs/zlib.c src/nwjs/hash.c
+  src/js/runtime.c src/js/loop.c src/js/stats.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c src/nwjs/zlib.c src/nwjs/hash.c
   src/canvas/c2d.c src/canvas/font.c src/audio/mixer.c src/audio/audio_js.c
   ${CMAKE_BINARY_DIR}/prelude_gen.c)
 target_include_directories(mvmz_runtime PUBLIC src ${CMAKE_SOURCE_DIR}/third_party)
@@ -215,7 +215,7 @@ if(NOT PS4)
   # API tests: each tests/api/*.js (but lib.js) runs in the runtime against a copy of the fixture
   # game (the fs tests write into it)
   file(GLOB API_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/api/*.js)
-  list(FILTER API_TESTS EXCLUDE REGEX "/(lib|saves)\\.js$")
+  list(FILTER API_TESTS EXCLUDE REGEX "/(lib|saves|pads)\\.js$")
   foreach(t IN LISTS API_TESTS)
     get_filename_component(n ${t} NAME_WE)
     add_test(NAME api_${n}
@@ -233,6 +233,10 @@ if(NOT PS4)
               sh -c "rm -rf saves-${n} && mkdir -p ${d}/games && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ${d}/games/fixture && $<TARGET_FILE:mvmz> --virtual-clock --frames 20000 --user ${d}/${user} --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${CMAKE_SOURCE_DIR}/tests/api/saves.js ${d}/games/fixture")
     set_tests_properties(api_saves_${n} PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
   endforeach()
+  add_test(NAME api_pads
+    COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY MVMZ_TEST_PADS=1
+            sh -c "rm -rf api-pads && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture api-pads && $<TARGET_FILE:mvmz> --virtual-clock --frames 20000 --stats 1 --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${CMAKE_SOURCE_DIR}/tests/api/pads.js api-pads")
+  set_tests_properties(api_pads PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
   add_executable(strres_test tests/c/strres_test.c)
   target_link_libraries(strres_test PRIVATE mvmz_host quickjs m)
   add_test(NAME c_strres COMMAND strres_test)

@@ -1,0 +1,15 @@
+#pragma once
+// Frame statistics and performance counters, logged as STATS lines every few seconds (PS4: to
+// klog, always on; PC: --stats SEC). Per interval:
+//   STATS  frame times (start to start, so vsync waits count), JS time (tasks + animation frames),
+//          present time (blit + swap)
+//   STATS  GPU uploads per frame (texture and buffer bytes, mean and largest frame), Canvas 2D
+//          text time per frame, image decodes
+//   STATS  sound decodes (JS thread: count, total, longest), streamed decoding (audio thread),
+//          audio render per device call (mean, longest, against the time of audio it made; late
+//          = longer than that, which is heard as a gap)
+
+// interval_s 0 = off.
+void mvmz_stats_init(double interval_s);
+// Once per frame, after present: when the frame started, its JS and present time (ms).
+void mvmz_stats_frame(double frame_start_ms, double js_ms, double present_ms);

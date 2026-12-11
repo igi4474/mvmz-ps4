@@ -755,6 +755,7 @@ FN(bufferData)
         void *z = calloc(1, (size_t)n ? (size_t)n : 1);
         TIMED(glBufferData(target, (GLsizeiptr)n, z, usage));
         free(z);
+        mvmz_webgl_stats.buf_bytes += (uint64_t)n;
         shadow_set(o, NULL, (size_t)n, usage);
         return JS_UNDEFINED;
     }
@@ -763,6 +764,7 @@ FN(bufferData)
     if (get_bytes(ctx, argv[1], &p, &len))
         return TYPE_ERR();
     TIMED(glBufferData(target, (GLsizeiptr)len, p, usage));
+    mvmz_webgl_stats.buf_bytes += len;
     shadow_set(o, p, len, usage);
     return JS_UNDEFINED;
 }
@@ -784,10 +786,12 @@ FN(bufferSubData)
             o->upload_serial = g_draw_serial;
             mvmz_webgl_stats.realloc_n++;
             mvmz_webgl_stats.realloc_bytes += o->size;
+            mvmz_webgl_stats.buf_bytes += o->size;
             return JS_UNDEFINED;
         }
     }
     TIMED(glBufferSubData(target, (GLintptr)off, (GLsizeiptr)len, p));
+    mvmz_webgl_stats.buf_bytes += len;
     return JS_UNDEFINED;
 }
 
@@ -1968,6 +1972,19 @@ static const uint8_t *view_pixels(JSContext *ctx, WglCtx *c, JSValueConst view, 
 
 static int g_warned_format;
 
+// bytes of a w x h upload in format fmt/type (for the counters)
+static uint64_t upload_bytes(int32_t w, int32_t h, uint32_t fmt, uint32_t type)
+{
+    if (w <= 0 || h <= 0)
+        return 0;
+    uint64_t bpp = fmt == GL_RGBA ? 4 : fmt == GL_RGB ? 3 : fmt == GL_LUMINANCE_ALPHA ? 2 : 1;
+    if (type == GL_FLOAT)
+        bpp *= 4;
+    else if (type != GL_UNSIGNED_BYTE)
+        bpp = 2;   // packed 16-bit formats
+    return (uint64_t)w * (uint64_t)h * bpp;
+}
+
 FN(texImage2D)
 {
     CTX;
@@ -1994,8 +2011,10 @@ FN(texImage2D)
             }
         }
         TIMED(glTexImage2D(target, level, (GLint)ifmt, w, h, border, fmt, type, px));
-        if (px)
+        if (px) {
             mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
+            mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, fmt, type);
+        }
         return JS_UNDEFINED;
     }
     uint32_t fmt = U(ctx, argv[3]), type = U(ctx, argv[4]);
@@ -2007,6 +2026,7 @@ FN(texImage2D)
     const uint8_t *px = source_pixels(ctx, c, argv[5], &w, &h);
     TIMED(glTexImage2D(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px));
     mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
+    mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE);
     return JS_UNDEFINED;
 }
 
@@ -2024,12 +2044,15 @@ FN(texSubImage2D)
             return TYPE_ERR();
         TIMED(glTexSubImage2D(target, level, x, y, w, h, fmt, type, px));
         mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
+        mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, fmt, type);
         return JS_UNDEFINED;
     }
     int w, h;
     const uint8_t *px = source_pixels(ctx, c, argv[6], &w, &h);
-    if (px)
+    if (px) {
         TIMED(glTexSubImage2D(target, level, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px));
+        mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE);
+    }
     mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
     return JS_UNDEFINED;
 }

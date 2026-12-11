@@ -8,6 +8,9 @@
 //     --no-strres        do not resolve obfuscated plugin strings
 //     --log-scripts      log each game script's compile and run time
 //     --user DIR         the game's user folder (APPDATA and the rest; default <game>/mvmz-user)
+//     --stats SEC        log STATS lines (frame times, counters) every SEC seconds
+// MVMZ_TEST_PADS=1: pad 0 is a test pad (tests/api/pads.js): button 0 held for 30 frames in every
+// 60, left stick at (0.5, -0.25); pad 1 unplugged.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,10 +30,20 @@ static double pc_present(void)
     return mvmz_mono_ms() - t0;
 }
 
+static void test_pads(MvmzPad pads[4])
+{
+    static int frame;
+    pads[0].connected = 1;
+    snprintf(pads[0].id, sizeof pads[0].id, "mvmz test pad");
+    pads[0].buttons[0] = (frame++ % 60) < 30 ? 1.0f : 0.0f;
+    pads[0].axes[0] = 0.5f;
+    pads[0].axes[1] = -0.25f;
+}
+
 static int usage(const char *argv0)
 {
     fprintf(stderr, "usage: %s [--frames N] [--virtual-clock] [--test FILE.js] [--shots DIR] [--storage FILE]\n"
-                    "          [--user DIR] [--no-strres] [--log-scripts] <game folder>\n", argv0);
+                    "          [--user DIR] [--no-strres] [--log-scripts] [--stats SEC] <game folder>\n", argv0);
     return 64;
 }
 
@@ -57,6 +70,8 @@ int main(int argc, char **argv)
             cfg.strres = 0;
         else if (!strcmp(a, "--log-scripts"))
             cfg.log_scripts = 1;
+        else if (!strcmp(a, "--stats") && i + 1 < argc)
+            cfg.stats_interval = atof(argv[++i]);
         else if (a[0] == '-')
             return usage(argv[0]);
         else
@@ -74,7 +89,7 @@ int main(int argc, char **argv)
     MvmzGlConfig gl = {1920, 1080, 0};
     if (mvmz_gl_create(&gl) != 0)
         return 1;
-    MvmzPlatform pf = {pc_present, NULL, 0};
+    MvmzPlatform pf = {pc_present, NULL, 0, getenv("MVMZ_TEST_PADS") ? test_pads : NULL};
     int rc = mvmz_runtime_run(&cfg, &pf);
     mvmz_gl_destroy();
     free(abs);

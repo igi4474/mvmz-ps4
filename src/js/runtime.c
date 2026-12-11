@@ -14,6 +14,7 @@
 #include "host/log.h"
 #include "js/loop.h"
 #include "js/prelude.h"
+#include "js/stats.h"
 #include "js/strres.h"
 #include "audio/audio_js.h"
 #include "canvas/c2d.h"
@@ -36,6 +37,8 @@ static char g_index_dir[1024];
 static char g_user_dir[PATH_MAX];
 static char g_shot_pending[128];
 static JSValue g_after_frame = JS_UNDEFINED;
+static JSValue g_set_pad = JS_UNDEFINED;   // the prelude's I.setGamepad
+static MvmzPad g_pads_sent[4];
 static double g_script_ms;
 
 static double rt_now(void)
@@ -385,6 +388,38 @@ static void install_host(JSContext *ctx, JSValue host)
     mvmz_audio_install(ctx, host);
 }
 
+// Hands the platform's pads to the Gamepad objects; only changes are sent.
+static void feed_pads(JSContext *ctx, const MvmzPlatform *pf)
+{
+    if (!pf->pads || !JS_IsFunction(ctx, g_set_pad))
+        return;
+    MvmzPad pads[4];
+    memset(pads, 0, sizeof pads);
+    pf->pads(pads);
+    for (int i = 0; i < 4; i++) {
+        if (!memcmp(&pads[i], &g_pads_sent[i], sizeof pads[i]))
+            continue;
+        g_pads_sent[i] = pads[i];
+        JSValue args[3] = {JS_NewInt32(ctx, i), JS_NewString(ctx, pads[i].id), JS_NULL};
+        if (pads[i].connected) {
+            JSValue st = JS_NewObject(ctx), b = JS_NewArray(ctx), a = JS_NewArray(ctx);
+            for (int k = 0; k < 17; k++)
+                JS_SetPropertyUint32(ctx, b, k, JS_NewFloat64(ctx, pads[i].buttons[k]));
+            for (int k = 0; k < 4; k++)
+                JS_SetPropertyUint32(ctx, a, k, JS_NewFloat64(ctx, pads[i].axes[k]));
+            JS_SetPropertyStr(ctx, st, "buttons", b);
+            JS_SetPropertyStr(ctx, st, "axes", a);
+            args[2] = st;
+        }
+        JSValue r = JS_Call(ctx, g_set_pad, JS_UNDEFINED, 3, args);
+        if (JS_IsException(r))
+            mvmz_loop_report_exception(ctx);
+        JS_FreeValue(ctx, r);
+        for (int k = 0; k < 3; k++)
+            JS_FreeValue(ctx, args[k]);
+    }
+}
+
 int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
 {
     g_cfg = cfg;
@@ -442,6 +477,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue host = JS_NewObject(ctx);
     install_host(ctx, host);
+    JSValue host_keep = JS_DupValue(ctx, host);
     // the prelude takes __mvmz into its closures and deletes the global
     JS_SetPropertyStr(ctx, global, "__mvmz", host);
     double tp = mvmz_mono_ms();
@@ -449,21 +485,26 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         if (mvmz_js_eval(ctx, f->src, f->len, f->name) != 0) {
             mvmz_log("runtime: prelude %s failed", f->name);
             JS_FreeValue(ctx, global);
+            JS_FreeValue(ctx, host_keep);
             g_exit_code = 1;
             goto out;
         }
     }
     mvmz_log("runtime: prelude ready in %.1f ms", mvmz_mono_ms() - tp);
+    g_set_pad = JS_GetPropertyStr(ctx, host_keep, "setGamepad");
+    memset(g_pads_sent, 0, sizeof g_pads_sent);
     for (int i = 0; i < 8 && cfg->test_scripts[i]; i++) {
         if (mvmz_js_eval_file(ctx, cfg->test_scripts[i]) != 0) {
             mvmz_log("runtime: test script %s failed", cfg->test_scripts[i]);
             JS_FreeValue(ctx, global);
+            JS_FreeValue(ctx, host_keep);
             g_exit_code = 1;
             goto out;
         }
     }
     JSValue boot = JS_GetPropertyStr(ctx, global, "__mvmzBoot");
     JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, host_keep);
     double tb = mvmz_mono_ms();
     JSValue r = JS_Call(ctx, boot, JS_UNDEFINED, 0, NULL);
     JS_FreeValue(ctx, boot);
@@ -477,6 +518,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
 
     int frame = 0;
     double next = mvmz_mono_ms();
+    mvmz_stats_init(cfg->stats_interval);
     while (g_exit_code < 0) {
         if (cfg->max_frames && frame >= cfg->max_frames) {
             mvmz_log("runtime: frame limit %d reached", cfg->max_frames);
@@ -489,14 +531,18 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         }
         if (cfg->virtual_clock)
             g_vnow += FRAME_MS;
+        double frame_start = mvmz_mono_ms();
         double now = rt_now();
+        feed_pads(ctx, pf);
         mvmz_audio_js_pump(ctx, now / 1000.0);
         mvmz_loop_run_tasks(ctx, now);
         mvmz_loop_run_frame(ctx, now);
         report_rejections(ctx, 1);
         mvmz_webgl_check_errors("during the frame");
+        double js_ms = mvmz_mono_ms() - frame_start, present_ms = 0;
         if (pf->present)
-            pf->present();
+            present_ms = pf->present();
+        mvmz_stats_frame(frame_start, js_ms, present_ms);
         take_shot();
         if (JS_IsFunction(ctx, g_after_frame)) {
             JSValue a = JS_NewInt32(ctx, frame);
@@ -524,6 +570,8 @@ out:
     mvmz_audio_js_free(ctx);
     JS_FreeValue(ctx, g_after_frame);
     g_after_frame = JS_UNDEFINED;
+    JS_FreeValue(ctx, g_set_pad);
+    g_set_pad = JS_UNDEFINED;
     mvmz_loop_free(ctx);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);

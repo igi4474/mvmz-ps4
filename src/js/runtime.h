@@ -3,6 +3,14 @@
 // passes its GL presentation and pacing in MvmzPlatform.
 #include <stdint.h>
 
+// A gamepad as the platform reads it, in the standard Gamepad mapping (DESIGN 5.6).
+typedef struct {
+    int connected;
+    char id[64];
+    float buttons[17];   // 0..1
+    float axes[4];       // -1..1: left x, left y, right x, right y
+} MvmzPad;
+
 typedef struct {
     // Draws the frame to the screen and swaps (PS4: waits for vsync). Returns ms spent.
     double (*present)(void);
@@ -10,6 +18,8 @@ typedef struct {
     int (*poll)(void);
     // 1 if present() already paces at the display rate (vsync); 0: the runtime sleeps to 60 Hz.
     int paced_by_present;
+    // Optional: fills the four pads once per frame, before the tasks (PS4: DS4 through SDL).
+    void (*pads)(MvmzPad pads[4]);
 } MvmzPlatform;
 
 typedef struct {
@@ -26,6 +36,7 @@ typedef struct {
     int max_frames;             // 0 = no limit
     int strres;                 // obfuscator.io string resolver (default on)
     int log_scripts;            // log each game script's compile and run time
+    double stats_interval;      // seconds between STATS lines (js/stats.h); 0 = none
 } MvmzRuntimeConfig;
 
 // Returns the exit code: the game's nw.App.quit()/window.close() -> 0, the test API's exit(n) -> n,

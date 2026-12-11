@@ -25,6 +25,7 @@
     for (let i = 0; i < 4; i++) p.axes[i] = state.axes[i] || 0;
     p.timestamp = H.now();
   };
+  H.setGamepad = I.setGamepad;   // the runtime calls it with the platform's pads (runtime.c feed_pads)
 
   // ---------------------------------------------------------------- keyboard (PC tests)
   const KEYS = {

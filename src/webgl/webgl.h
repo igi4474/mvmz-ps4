@@ -14,6 +14,8 @@ typedef struct {
     uint64_t heavy_ns;    // time inside the heavy GL calls (draws, uploads, clears, compiles)
     uint64_t realloc_n;   // bufferSubData calls turned into a whole-buffer bufferData (see webgl.c)
     uint64_t realloc_bytes;
+    uint64_t tex_bytes;   // bytes sent by texImage2D/texSubImage2D
+    uint64_t buf_bytes;   // bytes sent by bufferData/bufferSubData (whole-buffer re-uploads included)
 } MvmzWebglStats;
 
 extern MvmzWebglStats mvmz_webgl_stats;

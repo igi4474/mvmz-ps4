@@ -102,6 +102,29 @@ static int16_t to16(float v)
 
 static int warned_channels;
 
+static MvmzABuf *abuf_from_ogg(const uint8_t *data, size_t len, double stream_sec);
+
+// JS thread: one Ogg decode took mvmz_mono_ms() - t0
+static void decode_done(double t0)
+{
+    double ms = mvmz_mono_ms() - t0;
+    pthread_mutex_lock(&g_lock);
+    mvmz_audio_stats.decodes++;
+    mvmz_audio_stats.decode_ms += ms;
+    if (ms > mvmz_audio_stats.decode_max_ms)
+        mvmz_audio_stats.decode_max_ms = ms;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mvmz_audio_stats_snapshot(MvmzAudioStats *out)
+{
+    pthread_mutex_lock(&g_lock);
+    *out = mvmz_audio_stats;
+    mvmz_audio_stats.decode_max_ms = 0;
+    mvmz_audio_stats.render_max_ms = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
 // Channel c of what ov_read_float returned for link sec. A chained file's links can have fewer
 // channels than the first (stereo, then mono): its last channel stands in for the missing ones.
 static const float *link_ch(OggVorbis_File *vf, int sec, float **pcm, int c)
@@ -112,6 +135,15 @@ static const float *link_ch(OggVorbis_File *vf, int sec, float **pcm, int c)
 }
 
 MvmzABuf *mvmz_abuf_from_ogg(const uint8_t *data, size_t len, double stream_sec)
+{
+    double t0 = mvmz_mono_ms();
+    MvmzABuf *b = abuf_from_ogg(data, len, stream_sec);
+    if (b)
+        decode_done(t0);
+    return b;
+}
+
+static MvmzABuf *abuf_from_ogg(const uint8_t *data, size_t len, double stream_sec)
 {
     MemFile mf = {data, len, 0};
     OggVorbis_File vf;
@@ -223,6 +255,7 @@ int mvmz_abuf_read_channel(MvmzABuf *b, int c, float *out, int64_t frames)
             out[i] = b->pcm[i * b->channels + c] / 32768.0f;
         return 0;
     }
+    double t0 = mvmz_mono_ms();
     MemFile mf = {b->ogg, b->ogg_len, 0};
     OggVorbis_File vf;
     if (ov_open_callbacks(&mf, &vf, NULL, 0, k_mem_cb) < 0)
@@ -244,6 +277,7 @@ int mvmz_abuf_read_channel(MvmzABuf *b, int c, float *out, int64_t frames)
     ov_clear(&vf);
     if (got < frames)
         memset(out + got, 0, (frames - got) * sizeof(float));
+    decode_done(t0);
     return 0;
 }
 
@@ -288,6 +322,7 @@ void mvmz_vorbis_info(const MvmzVorbis *v, int *channels, int *rate)
 
 long mvmz_vorbis_read(MvmzVorbis *v, float **out, long max)
 {
+    double t0 = mvmz_mono_ms();
     long got = 0;
     int sec;
     while (got < max) {
@@ -301,6 +336,7 @@ long mvmz_vorbis_read(MvmzVorbis *v, float **out, long max)
             memcpy(out[c] + got, link_ch(&v->vf, sec, pcm, c), n * sizeof(float));
         got += n;
     }
+    decode_done(t0);
     return got;
 }
 
@@ -732,6 +768,8 @@ static void src_end(MvmzANode *n)
         g_ended[g_nended++] = n->js_id;
 }
 
+static void stream_window(MvmzANode *n, int64_t f);
+
 // Frame f of the buffer into s[0..1] (mono duplicated). 0 past the end.
 static int buf_frame(MvmzANode *n, int64_t f, float s[2])
 {
@@ -747,46 +785,10 @@ static int buf_frame(MvmzANode *n, int64_t f, float s[2])
         return 1;
     }
     if (f < n->win_start || f >= n->win_start + n->win_len) {
-        if (!n->vf) {
-            n->vf = calloc(1, sizeof *n->vf);
-            n->win = malloc(sizeof(float) * 2 * STREAM_WIN);
-            n->mf.d = b->ogg;
-            n->mf.n = b->ogg_len;
-            n->mf.pos = 0;
-            if (!n->vf || !n->win || ov_open_callbacks(&n->mf, n->vf, NULL, 0, k_mem_cb) < 0) {
-                free(n->vf);
-                n->vf = NULL;
-                s[0] = s[1] = 0;
-                return 0;
-            }
-            n->vf_next = 0;
-        }
-        if (f != n->vf_next) {
-            if (ov_pcm_seek(n->vf, f)) {
-                s[0] = s[1] = 0;
-                return 0;
-            }
-            n->vf_next = f;
-        }
-        n->win_start = f;
-        n->win_len = 0;
-        int sec;
-        while (n->win_len < STREAM_WIN) {
-            float **pcm;
-            long got = ov_read_float(n->vf, &pcm, STREAM_WIN - n->win_len, &sec);
-            if (got == OV_HOLE)
-                continue;
-            if (got <= 0)
-                break;
-            const float *l = pcm[0], *r = b->channels == 2 ? link_ch(n->vf, sec, pcm, 1) : pcm[0];
-            for (long i = 0; i < got; i++) {
-                n->win[(n->win_len + i) * 2] = l[i];
-                n->win[(n->win_len + i) * 2 + 1] = r[i];
-            }
-            n->win_len += (int)got;
-        }
-        n->vf_next = n->win_start + n->win_len;
-        if (f >= n->win_start + n->win_len) {
+        double t0 = mvmz_mono_ms();
+        stream_window(n, f);
+        mvmz_audio_stats.stream_ms += mvmz_mono_ms() - t0;
+        if (f < n->win_start || f >= n->win_start + n->win_len) {
             s[0] = s[1] = 0;
             return 0;
         }
@@ -795,6 +797,50 @@ static int buf_frame(MvmzANode *n, int64_t f, float s[2])
     s[0] = p[0];
     s[1] = p[1];
     return 1;
+}
+
+// Decodes the window of a streamed buffer that starts at frame f (audio thread, under g_lock).
+// On failure the window does not hold f.
+static void stream_window(MvmzANode *n, int64_t f)
+{
+    MvmzABuf *b = n->buf;
+    if (!n->vf) {
+        n->vf = calloc(1, sizeof *n->vf);
+        if (!n->win)
+            n->win = malloc(sizeof(float) * 2 * STREAM_WIN);
+        n->mf.d = b->ogg;
+        n->mf.n = b->ogg_len;
+        n->mf.pos = 0;
+        if (!n->vf || !n->win || ov_open_callbacks(&n->mf, n->vf, NULL, 0, k_mem_cb) < 0) {
+            free(n->vf);
+            n->vf = NULL;
+            return;
+        }
+        n->vf_next = 0;
+    }
+    if (f != n->vf_next) {
+        if (ov_pcm_seek(n->vf, f))
+            return;
+        n->vf_next = f;
+    }
+    n->win_start = f;
+    n->win_len = 0;
+    int sec;
+    while (n->win_len < STREAM_WIN) {
+        float **pcm;
+        long got = ov_read_float(n->vf, &pcm, STREAM_WIN - n->win_len, &sec);
+        if (got == OV_HOLE)
+            continue;
+        if (got <= 0)
+            break;
+        const float *l = pcm[0], *r = b->channels == 2 ? link_ch(n->vf, sec, pcm, 1) : pcm[0];
+        for (long i = 0; i < got; i++) {
+            n->win[(n->win_len + i) * 2] = l[i];
+            n->win[(n->win_len + i) * 2 + 1] = r[i];
+        }
+        n->win_len += (int)got;
+    }
+    n->vf_next = n->win_start + n->win_len;
 }
 
 // One block of source n. audible 0: the graph does not reach it; time passes and it ends as
@@ -1041,6 +1087,7 @@ static void render_block(void)
 
 void mvmz_audio_render(int16_t *out, int frames)
 {
+    const int frames_asked = frames;
     pthread_mutex_lock(&g_lock);
     double t0 = mvmz_mono_ms();
     float m = (float)g_master;
@@ -1065,7 +1112,13 @@ void mvmz_audio_render(int16_t *out, int frames)
         g_out_used += n;
         frames -= n;
     }
-    mvmz_audio_stats.render_ms += mvmz_mono_ms() - t0;
+    double ms = mvmz_mono_ms() - t0;
+    mvmz_audio_stats.render_ms += ms;
+    mvmz_audio_stats.render_calls++;
+    if (ms > mvmz_audio_stats.render_max_ms)
+        mvmz_audio_stats.render_max_ms = ms;
+    if (ms > frames_asked * 1000.0 / RATE)
+        mvmz_audio_stats.render_late++;
     pthread_mutex_unlock(&g_lock);
 }
 
