@@ -42,7 +42,15 @@
   EventEmitter.defaultMaxListeners = 10;
 
   // ---------------------------------------------------------------- path (posix; '\' read as '/')
+  // Windows drive paths ("C:/...", see windowsEnv) are absolute too, with "C:/" as their root, so
+  // that path.resolve(os.homedir(), ...) stays on drive C: as on Windows. Separators stay '/'.
   const fixSep = (p) => String(p).replace(/\\/g, '/');
+  // [root, rest]: root is 'C:/' (any drive; "C:" alone counts as its root), '/' or ''
+  const splitRoot = (p) => {
+    const m = /^([a-zA-Z]:)(\/+|$)/.exec(p);
+    if (m) return [m[1] + '/', p.slice(m[0].length)];
+    return p[0] === '/' ? ['/', p.slice(1)] : ['', p];
+  };
   function normalizeArray(parts, abs) {
     const out = [];
     for (const p of parts) {
@@ -57,40 +65,42 @@
     normalize(p) {
       p = fixSep(p);
       if (p === '') return '.';
-      const abs = p[0] === '/', trail = p.endsWith('/');
-      let r = normalizeArray(p.split('/'), abs).join('/');
-      if (!r && !abs) r = '.';
+      const [root, rest] = splitRoot(p), trail = rest !== '' && p.endsWith('/');
+      let r = normalizeArray(rest.split('/'), !!root).join('/');
+      if (!r && !root) r = '.';
       if (r && trail) r += '/';
-      return (abs ? '/' : '') + r;
+      return root + r;
     },
     join(...a) { const j = a.map(fixSep).filter((x) => x !== '').join('/'); return j ? path.normalize(j) : '.'; },
     resolve(...a) {
       let r = '';
-      for (let i = a.length - 1; i >= 0 && r[0] !== '/'; i--) { const p = fixSep(a[i]); if (p) r = p + (r ? '/' + r : ''); }
-      if (r[0] !== '/') r = process.cwd() + (r ? '/' + r : '');
-      const n = '/' + normalizeArray(r.split('/'), true).join('/');
-      return n;
+      for (let i = a.length - 1; i >= 0 && !splitRoot(r)[0]; i--) { const p = fixSep(a[i]); if (p) r = p + (r ? '/' + r : ''); }
+      if (!splitRoot(r)[0]) r = process.cwd() + (r ? '/' + r : '');
+      const [root, rest] = splitRoot(r);
+      return root + normalizeArray(rest.split('/'), true).join('/');
     },
-    isAbsolute(p) { p = fixSep(p); return p[0] === '/' || /^[a-zA-Z]:\//.test(p); },
+    isAbsolute(p) { return !!splitRoot(fixSep(p))[0]; },
     dirname(p) {
       p = fixSep(p);
       if (!p) return '.';
-      const e = p.replace(/\/+$/, '');
-      if (!e) return '/';
+      const [root, rest] = splitRoot(p), e = rest.replace(/\/+$/, '');
       const i = e.lastIndexOf('/');
-      return i < 0 ? '.' : i === 0 ? '/' : e.slice(0, i);
+      return i < 0 ? root || '.' : root + e.slice(0, i);
     },
     basename(p, ext) { const b = fixSep(p).replace(/\/+$/, '').split('/').pop() || ''; return ext && b.endsWith(ext) && b !== ext ? b.slice(0, -ext.length) : b; },
     extname(p) { const b = path.basename(p), i = b.lastIndexOf('.'); return i <= 0 ? '' : b.slice(i); },
     relative(from, to) {
-      const f = path.resolve(from).split('/').filter(Boolean), t = path.resolve(to).split('/').filter(Boolean);
+      const [fr, fp] = splitRoot(path.resolve(from)), [tr, tp] = splitRoot(path.resolve(to));
+      if (fr.toLowerCase() !== tr.toLowerCase()) return tr + tp;   // another drive: Node gives the target
+      const f = fp.split('/').filter(Boolean), t = tp.split('/').filter(Boolean);
+      const same = fr === '/' ? (x, y) => x === y : (x, y) => x.toLowerCase() === y.toLowerCase();   // Windows: any case
       let i = 0;
-      while (i < f.length && i < t.length && f[i] === t[i]) i++;
+      while (i < f.length && i < t.length && same(f[i], t[i])) i++;
       return f.slice(i).map(() => '..').concat(t.slice(i)).join('/');
     },
     parse(p) {
       p = fixSep(p);
-      const root = p[0] === '/' ? '/' : '', base = path.basename(p), ext = path.extname(p);
+      const root = splitRoot(p)[0], base = path.basename(p), ext = path.extname(p);
       let dir = path.dirname(p); if (dir === '.' && !p.includes('/')) dir = '';
       return { root, dir, base, ext, name: ext ? base.slice(0, -ext.length) : base };
     },
@@ -170,12 +180,14 @@
   const fsPath = (p) => {
     if (p instanceof G.URL || (p && typeof p === 'object' && typeof p.href === 'string')) p = I.fileOf(p.href) ? I.fileOf(p.href).abs : String(p.href);
     else if (p instanceof Uint8Array) p = utf8dec.decode(p);
-    p = fixSep(p);
+    // Resolved first (a relative path after process.chdir to a drive path is on that drive).
     // Windows drive paths: C:\ is the game's user folder (the stand-in profile, see windowsEnv);
-    // other drives are empty folders inside it. Game files keep their real paths.
-    const m = /^([a-zA-Z]):(\/|$)(.*)$/.exec(p);
-    if (m) return path.resolve(USER_FS + (m[1].toUpperCase() === 'C' ? '' : '/drive-' + m[1].toLowerCase()) + '/' + m[3]);
-    return path.resolve(p);
+    // other drives are folders inside it. Their ".." stop at the drive's root (path.resolve), so a
+    // drive path never leaves the user folder. Game files keep their real paths.
+    p = path.resolve(p);
+    const [root, rest] = splitRoot(p);
+    if (root.length === 3) return USER_FS + (root[0].toUpperCase() === 'C' ? '' : '/drive-' + root[0].toLowerCase()) + (rest ? '/' + rest : '');
+    return p;
   };
   const encOf = (o) => (typeof o === 'string' ? o : o && o.encoding ? o.encoding : null);
   const statsOf = (s) => {

@@ -414,7 +414,11 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         user_ok = mvmz_mkdir_p(sub) == 0;
     }
     if (user_ok && realpath(user_want, g_user_dir)) {
-        if (strncmp(g_user_dir, g_index_dir, strlen(g_index_dir)) != 0)
+        // a root of its own unless it lies inside the index folder (a whole path component: a
+        // sibling such as /games/Foo-user next to /games/Foo is outside)
+        size_t n = strlen(g_index_dir);
+        int inside = !strncmp(g_user_dir, g_index_dir, n) && (g_user_dir[n] == 0 || g_user_dir[n] == '/');
+        if (!inside)
             mvmz_files_add_root(g_user_dir);
     } else {
         mvmz_log("runtime: cannot create the user folder %s: %s", user_want, strerror(errno));
