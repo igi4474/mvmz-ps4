@@ -3,7 +3,7 @@
 ## HANDOFF (read first)
 
 - **Latest:** Ultrareview checkpoint 1 fixed, PS4 app on the runtime built (2026-12-11); next the
-  mv-coffin PS4 run (needs the user at the console). The newest dated HANDOFF at the end of this
+  mv-coffin PS4 run 7 done (works, 60 fps mostly, saves and audio good). The newest dated HANDOFF at the end of this
   file is the place to start.
 - **Phase:** 2 (PC core runtime, MV first), go given 2026-12-10 after the Phase 1 gate
   (`docs/PHASE1-GATE.md`). Repo `mvmz-ps4` (private on GitHub once created; GPL-3.0-or-later).
@@ -260,8 +260,24 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
 - STATS every 5 s (PS4) / `--stats SEC` (PC): frame times, JS, present, texture + buffer upload
   bytes per frame, text ms, image decodes, sound decodes, streamed decoding, audio render per call
   with late count. PC mz-visu at 60 fps: render 0.005 ms mean per 2.67 ms call, late 0.
-- Next: PS4 run 7 with mv-coffin (`launch.txt` = its folder name): read STATS (frame, uploads, text,
-  decode, audio late), listen, try saves (they must land in the game's `save/` or the user folder).
+- **PS4 run 7 (2026-12-11, mv-coffin, first run of the app):** works. Starts in ~0.7 s (game
+  scripts 0.5 s), DS4 as gamepad, mostly a steady 60 fps, no visible bugs (user). Saves: the game
+  writes autosaves, global and config into its %APPDATA% = `/data/mvmz-ps4/user/mv-coffin/Users/
+  player/AppData/Roaming/...`; loading after a restart works (user). Music "sounds great" (user);
+  audio render late 0 in the whole run. The game has no battle system. Klog
+  `~/ps4/out/klog/mvmz-app-run7-20261211.log`. STATS findings (Phase 6 material, no bugs):
+  1) one ~45 s stretch at 30 fps (~4.5-5.5 min in): JS 15.4 ms + present 18 ms per frame, no
+     uploads or decodes -> GPU-heavy scene; misses every vsync.
+  2) Scene-change hitches: image decodes + big texture uploads (one frame 113 MB, 588 ms); sound
+     decodes on the JS thread up to ~130 per 5 s (~0.75 s, longest 8.7 ms) -> candidate for the
+     worker pool (DESIGN 5.5).
+  3) Audio render up to 3.9 ms per 10.67 ms call in one scene (0.6-1.7 elsewhere; drops at scene
+     change, so not a leak): mixer cost per source worth profiling.
+- Still open for the user: the PC WAVs in `$MVMZ_WORK/out/listen-20261211/` (PS4 listening done in
+  run 7).
+- Next: Phase 4 (game picker, runtime menu) or Phase 6 tuning from the run 7 STATS, as the user
+  decides; MZ games on the app (mz-visu, mz-plain are on the console) to compare with run 6.
 - Open: as before (MZ GL errors 0x0501/0x0502, MZ render share, OfflineAudioContext/oscillators
   silent, video).
-- klog: no capture running (console was off the network at wrap-up); `~/ps4/tools/klog.sh`.
+- klog: capture of run 7 still running at the end of the session (`pkill -f klog.sh` stops it);
+  `~/ps4/tools/klog.sh` starts one.
