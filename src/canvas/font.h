@@ -34,3 +34,5 @@ pixman_image_t *mvmz_font_run_mask(int inst, const uint32_t *cp, int n, double s
 int mvmz_font_utf8_to_cps(const char *s, size_t len, uint32_t **out);
 // Glyph cache statistics (bytes held), for the counters.
 size_t mvmz_font_cache_bytes(void);
+// Glyph cache size at which it is emptied (default 24 MB); for tests and tuning.
+void mvmz_font_set_cache_limit(size_t bytes);

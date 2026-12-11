@@ -27,7 +27,6 @@
 #define MAX_CHAIN 16
 #define MAX_INST 1024
 #define SUBPX 4
-#define CACHE_LIMIT (24u << 20)
 
 typedef struct {
     char family[96];
@@ -77,6 +76,7 @@ static int g_ninst;
 static HMap g_cp;        // (inst << 21 | cp) -> CpInfo*
 static HMap g_glyph;     // see glyph_key -> Rendered*
 static size_t g_cache_bytes;
+static size_t g_cache_limit = 24u << 20;   // glyph cache flush threshold (bytes)
 static FT_Stroker g_stroker;
 
 // ------------------------------------------------------------------ hash map (uint64 -> pointer)
@@ -467,10 +467,6 @@ static Rendered *render(Inst *in, int inst, const CpInfo *ci, int phase, double 
     Rendered *r = hm_get(&g_glyph, key);
     if (r)
         return r;
-    if (g_cache_bytes > CACHE_LIMIT) {
-        hm_clear(&g_glyph, free_rendered);
-        g_cache_bytes = 0;
-    }
     r = calloc(1, sizeof *r);
     if (!r)
         return NULL;
@@ -559,6 +555,12 @@ pixman_image_t *mvmz_font_run_mask(int inst, const uint32_t *cp, int n, double s
     Inst *in = inst_get(inst);
     if (!in || !in->nchain || n <= 0)
         return NULL;
+    // The cache is emptied here, between runs, never inside render(): the run below keeps pointers
+    // to its glyphs until it has composited them. One run may take the cache past the limit.
+    if (g_cache_bytes > g_cache_limit) {
+        hm_clear(&g_glyph, free_rendered);
+        g_cache_bytes = 0;
+    }
     typedef struct {
         Rendered *r;
         int x;
@@ -656,4 +658,9 @@ int mvmz_font_utf8_to_cps(const char *s, size_t len, uint32_t **out)
 size_t mvmz_font_cache_bytes(void)
 {
     return g_cache_bytes;
+}
+
+void mvmz_font_set_cache_limit(size_t bytes)
+{
+    g_cache_limit = bytes;
 }
