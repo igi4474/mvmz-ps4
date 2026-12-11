@@ -39,6 +39,8 @@
 
 #define GAMES MVMZ_PS4_DATA "/games"
 #define MARKER MVMZ_PS4_DATA "/show-picker"
+#define PS4_RAW_OPTIONS 4    // raw joystick buttons of the SDL2 PS4 driver (see read_pad)
+#define PS4_RAW_TOUCHPAD 6
 
 enum { AUDIO_SILENT, AUDIO_MUSIC, AUDIO_GAME };
 
@@ -70,7 +72,12 @@ static float axis(SDL_GameController *c, SDL_GameControllerAxis a)
 
 // SDL game controller -> W3C standard mapping (buttons 0-16, axes 0-3). Cross is button 0 (MV/MZ:
 // OK), circle 1 (cancel), square 2 (shift), triangle 3 (menu), L1/R1 4/5 (page up/down); the
-// per-game "Confirm: Circle" setting swaps 0 and 1.
+// per-game "Confirm: Circle" setting swaps 0 and 1. Share (8) belongs to the system.
+//
+// Options and the touchpad are read as raw joystick buttons: the PacBrew SDL2 PS4 driver
+// (src/joystick/ps4/SDL_sysjoystick.c) puts Options at b4 and the touchpad click at b6, and its
+// default controller mapping calls those "back" and "start" (SDL_CONTROLLER_BUTTON_TOUCHPAD never
+// fires). Found on run 8: the touchpad opened nothing.
 static void read_pad(SDL_GameController *c, MvmzPad *p, unsigned *ui, int *menu)
 {
     static const struct {
@@ -84,8 +91,6 @@ static void read_pad(SDL_GameController *c, MvmzPad *p, unsigned *ui, int *menu)
         {3, SDL_CONTROLLER_BUTTON_Y, UI_B_TRIANGLE},
         {4, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, UI_B_L1},
         {5, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, UI_B_R1},
-        {8, SDL_CONTROLLER_BUTTON_BACK, 0},
-        {9, SDL_CONTROLLER_BUTTON_START, UI_B_OPTIONS},
         {10, SDL_CONTROLLER_BUTTON_LEFTSTICK, 0},
         {11, SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0},
         {12, SDL_CONTROLLER_BUTTON_DPAD_UP, UI_B_UP},
@@ -118,7 +123,12 @@ static void read_pad(SDL_GameController *c, MvmzPad *p, unsigned *ui, int *menu)
         *ui |= UI_B_UP;
     if (p->axes[1] > 0.55f)
         *ui |= UI_B_DOWN;
-    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_TOUCHPAD))
+    SDL_Joystick *j = SDL_GameControllerGetJoystick(c);
+    if (SDL_JoystickGetButton(j, PS4_RAW_OPTIONS)) {
+        p->buttons[9] = 1.0f;
+        *ui |= UI_B_OPTIONS;
+    }
+    if (SDL_JoystickGetButton(j, PS4_RAW_TOUCHPAD) || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_TOUCHPAD))
         *ui |= UI_B_TOUCHPAD, *menu = 1;
     if (p->buttons[10] && p->buttons[11])   // L3 + R3: the menu without the touchpad
         *menu = 1;
