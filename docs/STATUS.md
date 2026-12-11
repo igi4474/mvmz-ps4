@@ -281,3 +281,32 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   silent, video).
 - klog: capture of run 7 still running at the end of the session (`pkill -f klog.sh` stops it);
   `~/ps4/tools/klog.sh` starts one.
+
+### HANDOFF 2026-12-11 (night) — Phase 4 on the console; start here
+- User's order (2026-12-11): 1) PS4 run of mz-plain + mz-visu on the app (done: run 8). 2) Phase 4
+  picker + touchpad menu incl. the FPS limit slider (done, below). Alongside: sound decoding on the
+  worker pool (done) and the cursor-burst clipping (done). Leave the GPU-heavy scene and the
+  mixer cost for the tuning phase. After Phase 4: plan the first public alpha, Ultrareview 2
+  before it (the user starts it). Push after each session.
+- Audio: look-ahead limiter on the output (1 ms, -0.3 dBFS, 60 ms release): listen scenario
+  clipped samples mv-yep 72 -> 0, mz-plain 82 -> 0, otherwise bit-identical (+48 frames).
+  Sound decoding (decodeAudioData, stbvorbis substitute reads) on 2 worker threads
+  (`src/host/workers.c`), completions drained once per frame; TSan clean.
+- Phase 4 (DESIGN 5.12): picker, in-game menu, settings, generated picker music, error screen,
+  FPS limit (swap interval, else timed). `tests/ui/ui_shots.c` in ctest (15/15).
+- **PS4 run 8 (2026-12-11):** user: "the app works correctly", "looks really good". First build:
+  the touchpad opened nothing. The PacBrew SDL2 PS4 driver reports the touchpad as `start` (raw
+  b6) and Options as `back` (raw b4); now read raw (4edf910). Second build: menu Resume, Quit to
+  game list (relaunch into the picker, twice) and Quit all logged as expected; audio late 0
+  everywhere. Not exercised on the console: FPS limit below 60 (no "FPS limit 30" line).
+  Klog `~/ps4/out/klog/mvmz-app-run8-20261211.log`. STATS vs run 6 (tuning phase material):
+  - mz-plain: 60 fps (p50 16.7 ms) outside battle; battle 30 fps (JS 21 + present 12 ms > 16.7;
+    run 6 ~40, which drew no Canvas 2D yet). Scene loads: JS stalls up to 2.3 s.
+  - mz-visu: map ~23-25 fps (JS ~42 ms), as run 6. One earlier scene ran ~60 s at ~10.5 fps:
+    JS ~80 ms, ~300 KB buffer uploads per frame, no texture uploads or text: not identified yet
+    (ask the user what was on screen, or find it on PC with --stats).
+- Next: Phase 4 leftovers (FPS limit 30 check on the console), then plan the public alpha with the
+  user; tuning (GPU-heavy mv-coffin scene, mixer cost, mz-visu 10 fps scene, MZ battle 30 fps,
+  scene-load JS stalls).
+- Console: `launch.txt` renamed to `launch.txt.off` (picker shows); `mz-visu-deob` test folder is
+  still in games/.
