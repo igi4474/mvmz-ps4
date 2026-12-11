@@ -15,6 +15,7 @@
 #include "js/loop.h"
 #include "js/prelude.h"
 #include "js/strres.h"
+#include "canvas/c2d.h"
 #include "media/image.h"
 #include "net/files.h"
 #include "net/text.h"
@@ -371,6 +372,7 @@ static void install_host(JSContext *ctx, JSValue host)
     mvmz_fs_install(ctx, host);
     mvmz_zlib_install(ctx, host);
     mvmz_hash_install(ctx, host);
+    mvmz_c2d_install(ctx, host);
 }
 
 int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)

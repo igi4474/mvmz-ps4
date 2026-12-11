@@ -137,28 +137,78 @@
   G.indexedDB = { open() { throw new Error('IndexedDB is not available'); }, deleteDatabase() { throw new Error('IndexedDB is not available'); } };
 
   // ---------------------------------------------------------------- fonts
-  // Fonts report loaded at once; text is drawn from Phase 3 on (FreeType, DESIGN 5.10).
+  // Faces are read and handed to FreeType (host.c2d.addFont) when they load. Local files load
+  // synchronously; the promises still settle asynchronously, as in a browser.
+  const C2D = H.c2d;
+  const GENERIC = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|emoji|math|fangsong)$/i;
+  const weightOf = (w) => { w = String(w ?? '').trim().toLowerCase(); if (!w) return 0; if (w === 'normal') return 400; if (w === 'bold') return 700; const n = parseInt(w, 10); return n >= 1 && n <= 1000 ? n : 0; };
+  const italicOf = (st) => { st = String(st ?? '').trim().toLowerCase(); return !st ? -1 : st === 'italic' || st.startsWith('oblique') ? 1 : 0; };
+  const unquote = (f) => String(f).trim().replace(/^(['"])(.*)\1$/, '$2');
   class FontFace {
     constructor(family, source, desc) {
-      this.family = String(family); this.style = (desc && desc.style) || 'normal'; this.weight = (desc && desc.weight) || 'normal';
-      this.display = 'auto'; this.status = 'unloaded'; this._src = source;
-      this.loaded = new Promise((res) => { this._res = res; });
+      desc = desc || {};
+      this.family = unquote(family); this.style = desc.style || 'normal'; this.weight = String(desc.weight || 'normal');
+      this.stretch = desc.stretch || 'normal'; this.unicodeRange = desc.unicodeRange || 'U+0-10FFFF'; this.display = desc.display || 'auto';
+      this.featureSettings = 'normal'; this.variant = 'normal';
+      this.status = 'unloaded'; this._src = source; this._desc = desc;
+      this.loaded = new Promise((res, rej) => { this._res = res; this._rej = rej; });
+      this.loaded.catch(() => {});
+      if (typeof source !== 'string') this.load();   // binary data loads at once
     }
-    load() { this.status = 'loaded'; this._res(this); return this.loaded; }
+    load() {
+      if (this.status !== 'unloaded') return this.loaded;
+      this.status = 'loading';
+      let bytes = null;
+      const src = this._src;
+      if (src instanceof ArrayBuffer) bytes = new Uint8Array(src);
+      else if (ArrayBuffer.isView(src)) bytes = new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+      else {
+        const re = /url\(\s*(['"]?)([^'")]+)\1\s*\)(\s*format\(\s*(['"]?)([^'")]+)\4\s*\))?/g;
+        let m;
+        while (!bytes && (m = re.exec(String(src)))) {
+          if (m[5] && /woff2/i.test(m[5])) { I.logOnce('font:woff2', 'font: WOFF2 fonts are not supported yet'); continue; }
+          bytes = I.readBytes(I.resolveUrl(m[2]));
+          if (!bytes) I.logOnce('font:' + m[2], 'font: cannot load ' + m[2]);
+        }
+      }
+      const id = bytes ? C2D.addFont(this.family, bytes, weightOf(this._desc.weight), italicOf(this._desc.style)) : -1;
+      if (id >= 0) {
+        this.status = 'loaded';
+        if (I.fontsChanged) I.fontsChanged();
+        this._res(this);
+      } else {
+        this.status = 'error';
+        const D = G.DOMException;
+        this._rej(D ? new D('A network error occurred.', 'NetworkError') : new Error('A network error occurred.'));
+      }
+      return this.loaded;
+    }
   }
   G.FontFace = FontFace;
   class FontFaceSet extends G.EventTarget {
-    constructor() { super(); this._faces = new Set(); this.status = 'loaded'; this.onloading = null; this.onloadingdone = null; this.onloadingerror = null; }
+    constructor() { super(); this._faces = new Set(); this.onloading = null; this.onloadingdone = null; this.onloadingerror = null; }
+    get status() { for (const f of this._faces) if (f.status === 'loading') return 'loading'; return 'loaded'; }
     get ready() { return Promise.resolve(this); }
     get size() { return this._faces.size; }
-    add(f) { this._faces.add(f); if (f.status === 'unloaded') f.load(); return this; }
+    add(f) { this._faces.add(f); return this; }
     delete(f) { return this._faces.delete(f); }
     has(f) { return this._faces.has(f); }
     clear() { this._faces.clear(); }
-    check() { return true; }
-    load(font) { return Promise.resolve([...this._faces]); }
+    _matching(font) {
+      const p = I.parseCssFont(font);
+      if (!p) throw new (G.DOMException || Error)('Could not resolve \'' + font + '\' as a font.', 'SyntaxError');
+      const fams = p.families.split(',').map(unquote).filter((f) => f && !GENERIC.test(f)).map((f) => f.toLowerCase());
+      return [...this._faces].filter((f) => fams.includes(f.family.toLowerCase()));
+    }
+    // true when no face the font needs is still to be loaded
+    check(font) { return this._matching(font).every((f) => f.status === 'loaded' || f.status === 'error'); }
+    load(font) {
+      let faces;
+      try { faces = this._matching(font); } catch (e) { return Promise.reject(e); }
+      return Promise.all(faces.map((f) => f.load().catch(() => null))).then(() => faces.filter((f) => f.status === 'loaded'));
+    }
     forEach(fn, t) { this._faces.forEach((f) => fn.call(t, f, f, this)); }
-    values() { return this._faces.values(); } entries() { return [...this._faces].map((f) => [f, f])[Symbol.iterator](); }
+    values() { return this._faces.values(); } keys() { return this._faces.values(); } entries() { return [...this._faces].map((f) => [f, f])[Symbol.iterator](); }
     [Symbol.iterator]() { return this._faces.values(); }
   }
   G.FontFaceSet = FontFaceSet;
@@ -170,7 +220,13 @@
     while ((m = re.exec(css))) {
       const fam = /font-family\s*:\s*(['"]?)([^;'"]+)\1/.exec(m[1]);
       const src = /url\(\s*(['"]?)([^'")]+)\1\s*\)/.exec(m[1]);
-      if (fam) G.document.fonts.add(new FontFace(fam[2].trim(), src ? 'url(' + src[2] + ')' : ''));
+      const wt = /font-weight\s*:\s*([^;]+)/.exec(m[1]), st = /font-style\s*:\s*([^;]+)/.exec(m[1]);
+      if (fam) {
+        // CSS faces load at once (local files), so text drawn right after the stylesheet uses them
+        const f = new FontFace(fam[2].trim(), src ? 'url(' + src[2] + ')' : '', { weight: wt ? wt[1].trim() : undefined, style: st ? st[1].trim() : undefined });
+        G.document.fonts.add(f);
+        if (src) f.load();
+      }
     }
   };
 

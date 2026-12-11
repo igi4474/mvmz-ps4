@@ -10,14 +10,14 @@ release packages. "Status" says whether a component is already part of the build
 | QuickJS (Fabrice Bellard), release 2026-06-04 | https://bellard.org/quickjs/ | MIT | JavaScript engine, default (`third_party/quickjs-bellard`, unmodified; our changes in `patches/quickjs-bellard`) | Phase 2 |
 | Khronos EGL/GLES2 headers | https://github.com/KhronosGroup/EGL-Registry, https://github.com/KhronosGroup/OpenGL-Registry | MIT (gl2.h, gl2ext.h), Apache-2.0 (EGL headers, gl2platform.h), MIT-style (khrplatform.h) | GL declarations for the PC build (`third_party/khronos`, pinned commits in its README) | Phase 1 |
 | SDL2 (PacBrew PS4 port) | https://github.com/libsdl-org/SDL, PacBrew ps4 port | zlib | window, GLES2 context, audio, game controller | Phase 1 (PS4) |
-| pixman | https://gitlab.freedesktop.org/pixman/pixman | MIT | Canvas 2D compositing | planned (Phase 3) |
-| FreeType | https://freetype.org | FreeType License (FTL), chosen from its FTL/GPLv2 dual licence | glyph loading, rasterising, stroking | planned (Phase 3) |
+| pixman 0.42.2 | https://gitlab.freedesktop.org/pixman/pixman | MIT | Canvas 2D compositing (sources fetched by `scripts/fetch-deps.sh` at a pinned commit, built by `cmake/deps.cmake`) | Phase 3 |
+| FreeType 2.13.3 | https://freetype.org | FreeType License (FTL), chosen from its FTL/GPLv2 dual licence; includes its zlib copy (zlib licence) for WOFF | glyph loading, rasterising, stroking (fetched and built like pixman) | Phase 3 |
 | HarfBuzz | https://github.com/harfbuzz/harfbuzz | MIT ("Old MIT") | text shaping, only if needed | optional |
 | stb_image, stb_image_write | https://github.com/nothings/stb | MIT or public domain (Unlicense), chosen: MIT | PNG/JPEG decoding and PNG screenshots in the Phase 1 spike (`third_party/stb`, pinned commit in its README) | Phase 1 |
 | libpng | http://www.libpng.org/pub/png/libpng.html | libpng License (PNG Reference Library License v2) | PNG decoding | planned (Phase 2) |
 | zlib | https://zlib.net | zlib | PNG, WOFF fonts | planned (Phase 2) |
 | libjpeg-turbo | https://libjpeg-turbo.org | IJG License + BSD-3-Clause + zlib | JPEG decoding | planned |
-| libogg, libvorbis | https://xiph.org | BSD-3-Clause | Ogg Vorbis decoding | planned (Phase 3) |
+| libogg 1.3.5, libvorbis 1.3.7 | https://xiph.org | BSD-3-Clause | Ogg Vorbis decoding (fetched and built like pixman) | Phase 3 |
 | Effekseer (EffekseerForNative, GL renderer) | https://github.com/effekseer/Effekseer | MIT | native replacement for MZ's effekseer.wasm | planned (Phase 5) |
 | WAMR (WebAssembly Micro Runtime) | https://github.com/bytecodealliance/wasm-micro-runtime | Apache-2.0 WITH LLVM-exception | WebAssembly fallback, only if a game needs it | optional |
 | Noto Sans CJK | https://github.com/notofonts/noto-cjk | SIL Open Font License 1.1 | fallback font for CJK text | planned |

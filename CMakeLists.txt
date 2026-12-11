@@ -122,6 +122,9 @@ target_include_directories(mvmz_host PUBLIC src)
 target_link_libraries(mvmz_host PUBLIC quickjs)
 target_compile_options(mvmz_host PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
+# ---------------------------------------------------------------- libraries compiled from source
+include(cmake/deps.cmake)
+
 # ---------------------------------------------------------------- PS4 platform
 if(PS4)
   file(GLOB PS4_COMPAT_SRC CONFIGURE_DEPENDS src/platform/ps4/compat/*.c)
@@ -185,9 +188,10 @@ add_custom_command(
   VERBATIM)
 add_library(mvmz_runtime STATIC
   src/js/runtime.c src/js/loop.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c src/nwjs/zlib.c src/nwjs/hash.c
+  src/canvas/c2d.c src/canvas/font.c
   ${CMAKE_BINARY_DIR}/prelude_gen.c)
 target_include_directories(mvmz_runtime PUBLIC src ${CMAKE_SOURCE_DIR}/third_party)
-target_link_libraries(mvmz_runtime PUBLIC mvmz_host mvmz_webgl)
+target_link_libraries(mvmz_runtime PUBLIC mvmz_host mvmz_webgl pixman freetype)
 target_compile_options(mvmz_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
 set_source_files_properties(src/media/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w;-O2")
 if(NOT PS4)

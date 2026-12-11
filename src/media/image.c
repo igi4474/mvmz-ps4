@@ -36,6 +36,17 @@ static JSValue i_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         mvmz_log("image: decode failed: %s", stbi_failure_reason());
         return JS_NULL;
     }
+    // premultiplied, as browsers keep decoded images: canvas draws it as is, and WebGL uploads
+    // with UNPACK_PREMULTIPLY_ALPHA (what PIXI asks for) copy it unchanged
+    for (size_t i = 0; i < (size_t)w * h * 4; i += 4) {
+        unsigned a = px[i + 3];
+        if (a != 255) {
+            for (int k = 0; k < 3; k++) {
+                unsigned x = px[i + k] * a + 128;
+                px[i + k] = (stbi_uc)((x + (x >> 8)) >> 8);
+            }
+        }
+    }
     mvmz_image_stats.decoded++;
     JSValue o = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, o, "width", JS_NewInt32(ctx, w));
