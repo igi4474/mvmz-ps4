@@ -43,6 +43,7 @@ typedef struct {
     uint8_t fake_bold[MAX_CHAIN], fake_italic[MAX_CHAIN];
     double px;
     double ascent, descent;   // of the first face (CSS px)
+    double em_ascent, em_descent;
     char key[200];
 } Inst;
 
@@ -302,12 +303,23 @@ static void build_chain(Inst *in, const char *families, int weight, int italic)
         chain_add(in, best_face(g_face[i].family, weight, italic), weight, italic);
     in->ascent = in->px * 0.8;
     in->descent = in->px * 0.2;
+    double ta = in->ascent, td = in->descent;
     if (in->nchain) {
         FT_Face f = g_face[in->face[0]].face;
         double s = in->px / f->units_per_EM;
         in->ascent = f->ascender * s;
         in->descent = -f->descender * s;
+        ta = in->ascent;
+        td = in->descent;
+        TT_OS2 *os2 = FT_Get_Sfnt_Table(f, FT_SFNT_OS2);
+        if (os2 && os2->version != 0xFFFF && (os2->sTypoAscender || os2->sTypoDescender)) {
+            ta = os2->sTypoAscender * s;
+            td = -os2->sTypoDescender * s;
+        }
     }
+    // Blink's NormalizedTypoAscentAndDescent: scaled so ascent + descent is 1 em, in 1/64 px
+    in->em_ascent = ta + td > 0 ? round(ta * in->px / (ta + td) * 64) / 64 : in->px * 0.8;
+    in->em_descent = round(in->px * 64) / 64 - in->em_ascent;
 }
 
 int mvmz_font_resolve(const char *families, double px, int weight, int italic)
@@ -402,7 +414,11 @@ static CpInfo *cp_info(Inst *in, int inst, uint32_t cp)
             break;
         }
     }
-    if (ci->fi < 0 && in->nchain) {   // nobody has it: the first face's .notdef box, as browsers draw
+    // Nobody has it: the first face's .notdef box, as browsers draw. But not for spaces: a
+    // browser finds them in a system font (and there are none on the PS4), so they stay blank:
+    // a quarter em, an em for the ideographic space and the em quad/space.
+    int space = cp == 0x20 || cp == 0xA0 || cp == 0x3000 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F;
+    if (ci->fi < 0 && in->nchain && !space) {
         ci->fi = 0;
         ci->gid = 0;
     }
@@ -420,7 +436,7 @@ static CpInfo *cp_info(Inst *in, int inst, uint32_t cp)
             }
         }
     } else {
-        ci->adv = in->px * 0.5;
+        ci->adv = in->px * (!space ? 0.5 : cp == 0x3000 || cp == 0x2001 || cp == 0x2003 ? 1.0 : cp == 0x2000 || cp == 0x2002 ? 0.5 : 0.25);
     }
     hm_put(&g_cp, key, ci);
     return ci;
@@ -503,6 +519,8 @@ void mvmz_font_measure(int inst, const uint32_t *cp, int n, MvmzTextMetrics *m)
         return;
     m->font_ascent = in->ascent;
     m->font_descent = in->descent;
+    m->em_ascent = in->em_ascent;
+    m->em_descent = in->em_descent;
     double pen = 0;
     int any = 0;
     double x0 = 0, x1 = 0, y0 = 0, y1 = 0;

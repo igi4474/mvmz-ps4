@@ -12,7 +12,8 @@ typedef struct {
     double width;                   // advance width of the run (CSS px)
     double left, right;             // actual bounding box: ink extent from the pen origin (left >= 0 is to the left)
     double ascent, descent;         // ink above / below the baseline
-    double font_ascent, font_descent;
+    double font_ascent, font_descent;   // the first face's ascent/descent (hanging, ideographic)
+    double em_ascent, em_descent;       // em box: typo metrics scaled to 1 em (top, middle, bottom)
 } MvmzTextMetrics;
 
 // Registers a face (TrueType/OpenType/WOFF bytes, copied). weight 0 = read from the font,

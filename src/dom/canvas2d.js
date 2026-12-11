@@ -409,16 +409,16 @@
         if (measureCache.size > 4096) measureCache.clear();
         measureCache.set(key, r);
       }
-      const [w, left, right, asc, desc, fa, fd] = r;
+      const [w, left, right, asc, desc, fa, fd, ea, ed] = r;
       const al = this._S[S_ALIGN], ax = al === 1 ? w / 2 : al === 2 ? w : 0;
-      const b = this._S[S_BASE];
-      const dy = b === 1 ? fa : b === 2 ? fa * 0.8 : b === 3 ? (fa - fd) / 2 : b >= 4 ? -fd : 0;
+      const b = this._S[S_BASE];   // as in c2d.c c_text: top, middle and bottom use the em box
+      const dy = b === 1 ? ea : b === 2 ? fa * 0.8 : b === 3 ? (ea - ed) / 2 : b === 4 ? -fd : b === 5 ? -ed : 0;
       const m = new TextMetrics();
       m.width = w;
       m.actualBoundingBoxLeft = left + ax; m.actualBoundingBoxRight = right - ax;
       m.actualBoundingBoxAscent = asc - dy; m.actualBoundingBoxDescent = desc + dy;
       m.fontBoundingBoxAscent = fa - dy; m.fontBoundingBoxDescent = fd + dy;
-      m.emHeightAscent = fa - dy; m.emHeightDescent = fd + dy;
+      m.emHeightAscent = ea - dy; m.emHeightDescent = ed + dy;
       m.alphabeticBaseline = -dy; m.hangingBaseline = fa * 0.8 - dy; m.ideographicBaseline = -fd - dy;
       return m;
     }
@@ -563,12 +563,16 @@
       if (!ccw) { if (sweep >= TAU) sweep = TAU; else { sweep %= TAU; if (sweep < 0) sweep += TAU; } }
       else { if (sweep <= -TAU) sweep = -TAU; else { sweep %= TAU; if (sweep > 0) sweep -= TAU; } }
       if (mirror) sweep = -sweep;
+      // Chords at most 0.1 device px inside the curve; inner vertices pushed out by half that, so
+      // the polygon straddles the curve (±0.05 px) instead of sitting inside it. Ends stay exact.
       const rr = Math.max(rx, ry) * this._tol(S);
-      const step = rr > 0.25 ? 2 * Math.acos(Math.max(-1, 1 - 0.2 / rr)) : TAU / 4;
+      const step = rr > 0.25 ? 2 * Math.acos(Math.max(-1, 1 - 0.1 / rr)) : TAU / 4;
       const n = Math.min(1024, Math.max(2, Math.ceil(Math.abs(sweep) / step)));
+      const grow = 1 + (1 - Math.cos(Math.abs(sweep) / n / 2)) / 2;
       const cr = Math.cos(rot), sr = Math.sin(rot);
       for (let i = 0; i <= n; i++) {
-        const t = a0 + sweep * i / n, ex = rx * Math.cos(t), ey = ry * Math.sin(t);
+        const g = i === 0 || i === n ? 1 : grow;
+        const t = a0 + sweep * i / n, ex = g * rx * Math.cos(t), ey = g * ry * Math.sin(t);
         const px = x + ex * cr - ey * sr, py = y + ex * sr + ey * cr;
         if (i === 0 && !this.cur) this.moveTo(S, px, py); else this.lineTo(S, px, py);
       }
@@ -601,9 +605,10 @@
     cubicTo(S, c1x, c1y, c2x, c2y, x, y) {
       if (![c1x, c1y, c2x, c2y, x, y].every(isFinite)) return;
       this._ensure(S, c1x, c1y);
+      // chord error <= 3/4 * max second difference / n^2 (device px): at most 0.05 px
       const x0 = this.ux, y0 = this.uy, k = this._tol(S);
-      const len = (Math.hypot(c1x - x0, c1y - y0) + Math.hypot(c2x - c1x, c2y - c1y) + Math.hypot(x - c2x, y - c2y)) * k;
-      const n = Math.min(256, Math.max(2, Math.ceil(Math.sqrt(len * 2))));
+      const d2 = Math.max(Math.hypot(x0 - 2 * c1x + c2x, y0 - 2 * c1y + c2y), Math.hypot(c1x - 2 * c2x + x, c1y - 2 * c2y + y)) * k;
+      const n = Math.min(256, Math.max(2, Math.ceil(Math.sqrt(0.75 * d2 / 0.05))));
       for (let i = 1; i <= n; i++) {
         const t = i / n, u = 1 - t;
         const px = u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x;

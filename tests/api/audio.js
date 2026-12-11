@@ -197,6 +197,18 @@ test('panning: StereoPanner and PannerNode', async () => {
   ok(q.peakR > 0.3 && q.peakL < 0.02, 'position x=1: right only (' + q.peakL + ', ' + q.peakR + ')');
   s2.stop(); await ended(s2);
 });
+test('StereoPanner pan 0.5: equal-power gains from the spec', async () => {
+  // stereo input, pan > 0: outL = L * cos(pan * pi/2), outR = R + L * sin(pan * pi/2)
+  const b = await getTone(), L = b.getChannelData(0), R = b.getChannelData(1), g = Math.SQRT1_2;
+  let wantL = 0, wantR = 0;
+  for (let i = 4410; i < 40000; i++) { wantL = Math.max(wantL, Math.abs(L[i] * g)); wantR = Math.max(wantR, Math.abs(R[i] + L[i] * g)); }
+  const p = ctx.createStereoPanner(); p.pan.value = 0.5; p.connect(ctx.destination);
+  const s = ctx.createBufferSource(); s.buffer = b; s.connect(p);
+  s.start(); await frames(5); peaks(); await frames(40);
+  const q = peaks();
+  near(q.peakL, wantL, 0.02, 'left peak'); near(q.peakR, wantR, 0.03, 'right peak');
+  s.stop(); await ended(s);
+});
 test('finished nodes are released', async () => {
   const b = await getTone();
   await frames(5);

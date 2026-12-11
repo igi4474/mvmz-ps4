@@ -2,7 +2,7 @@
 //
 // Pixels are PIXMAN_a8b8g8r8 (bytes R, G, B, A), premultiplied, as Chrome keeps canvases.
 // Anti-aliased shapes (paths, fractional or rotated rectangles, transformed images) go through a
-// small scanline rasteriser with 4 sub-scanlines and exact horizontal coverage, like Skia's
+// small scanline rasteriser with 16 sub-scanlines and exact horizontal coverage (close to Skia's analytic AA)
 // supersampling. Composite operations map 1:1 to pixman; the ones the spec makes "unbounded"
 // (source-in, source-out, destination-in, destination-atop, copy) also clear the clip area
 // outside the drawn shape, as Chrome does.
@@ -223,7 +223,7 @@ static pixman_image_t *solid(uint32_t rgba, double alpha)
 }
 
 // ------------------------------------------------------------------ rasteriser
-#define SS 4
+#define SS 16
 typedef struct {
     double x0, y0, x1, y1, dxdy;
     int dir;
@@ -873,10 +873,11 @@ static JSValue c_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     double ax = x - (align == 1 ? w / 2 : align == 2 ? w : 0);
     double ay = y;
     switch ((int)S[S_BASE]) {
-    case 1: ay += m.font_ascent; break;                                // top
+    case 1: ay += m.em_ascent; break;                                  // top (em box, as Blink)
     case 2: ay += m.font_ascent * 0.8; break;                          // hanging
-    case 3: ay += (m.font_ascent - m.font_descent) / 2; break;         // middle
-    case 4: case 5: ay -= m.font_descent; break;                       // ideographic, bottom
+    case 3: ay += (m.em_ascent - m.em_descent) / 2; break;             // middle
+    case 4: ay -= m.font_descent; break;                               // ideographic
+    case 5: ay -= m.em_descent; break;                                 // bottom
     default: break;
     }
     double lw = S[S_LINEW];
@@ -949,8 +950,8 @@ static JSValue c_measure(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     mvmz_font_measure(font, cps, n, &m);
     free(cps);
     JSValue a = JS_NewArray(ctx);
-    double v[7] = {m.width, m.left, m.right, m.ascent, m.descent, m.font_ascent, m.font_descent};
-    for (int i = 0; i < 7; i++)
+    double v[9] = {m.width, m.left, m.right, m.ascent, m.descent, m.font_ascent, m.font_descent, m.em_ascent, m.em_descent};
+    for (int i = 0; i < 9; i++)
         JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, v[i]));
     return a;
 }
