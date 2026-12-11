@@ -242,6 +242,9 @@
     // a key press: down now, up `frames` frames later (default 4)
     press(k, frames) { I.key(k, 'down'); this.after(frames || 4, () => I.key(k, 'up')); },
     mouse: (type, x, y) => I.mouse(type, x, y),
+    // the mixer's counters and output peaks since the last call (src/audio/audio_js.c)
+    audioStats: () => H.audio.stats(),
+    gc: () => H.gc(),
     setGamepad: (index, state) => I.setGamepad(index, 'Wireless Controller (STANDARD GAMEPAD)', state),
     // fn(frame) after every frame; return true to stop being called
     onFrame(fn) { frameFns.push(fn); },

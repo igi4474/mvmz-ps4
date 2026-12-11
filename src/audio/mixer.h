@@ -72,5 +72,8 @@ typedef struct {
     double render_ms;
     int64_t frames;
     size_t pcm_bytes;
+    float peak[2];   // largest |sample| per channel of the output since the last mvmz_audio_take_peak
 } MvmzAudioStats;
 extern MvmzAudioStats mvmz_audio_stats;
+// Reads and resets the output peaks (tests, the PS4 overlay).
+void mvmz_audio_take_peak(float peak[2]);

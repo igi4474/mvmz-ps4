@@ -342,8 +342,7 @@
     for (const el of active) {
       const a = el._a;
       if (!a || !a.src) continue;
-      const g = el.muted ? 0 : Math.max(0, Math.min(1, +el.volume || 0));
-      if (g !== a.vol) { a.vol = g; a.gain.gain.value = g; }
+      syncVolume(el);
       if (el.loop !== a.loop) { a.loop = el.loop; a.src.loop = el.loop; }
       if (el._seekTo !== undefined) { const t = el._seekTo; el._seekTo = undefined; startSource(el, t); continue; }
       const pos = A.position(a.src._h);
@@ -352,8 +351,13 @@
     }
     if (!active.size) { G.clearInterval(ticker); ticker = 0; }
   }
+  function syncVolume(el) {
+    const a = el._a, g = el.muted ? 0 : Math.max(0, Math.min(1, +el.volume || 0));
+    if (g !== a.vol) { a.vol = g; a.gain.gain.value = g; }
+  }
   function startSource(el, offset) {
     const a = el._a, ctx = ctxFor();
+    syncVolume(el);
     if (a.src) { a.src.onended = null; try { a.src.stop(); } catch (_) {} a.src.disconnect(); }
     const s = ctx.createBufferSource();
     s.buffer = a.buf; s.loop = !!el.loop; a.loop = s.loop;

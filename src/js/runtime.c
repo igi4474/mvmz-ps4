@@ -243,6 +243,13 @@ static JSValue h_exit(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
 }
 
 // shot(name): PNG of this frame, written after it is drawn (test API; needs a shot folder)
+// gc(): a full collection now (tests: finalizers of dropped native objects)
+static JSValue h_gc(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    JS_RunGC(JS_GetRuntime(ctx));
+    return JS_UNDEFINED;
+}
+
 static JSValue h_shot(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     if (!g_cfg->shot_dir)
@@ -357,6 +364,7 @@ static void install_host(JSContext *ctx, JSValue host)
     JS_SetPropertyStr(ctx, host, "storageSave", JS_NewCFunction(ctx, h_storage_save, "storageSave", 1));
     JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
     JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
+    JS_SetPropertyStr(ctx, host, "gc", JS_NewCFunction(ctx, h_gc, "gc", 0));
     JS_SetPropertyStr(ctx, host, "setAfterFrame", JS_NewCFunction(ctx, h_set_after_frame, "setAfterFrame", 1));
     JS_SetPropertyStr(ctx, host, "memoryUsage", JS_NewCFunction(ctx, h_mem, "memoryUsage", 0));
 #ifdef MVMZ_PS4

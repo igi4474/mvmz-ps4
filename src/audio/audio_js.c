@@ -235,6 +235,22 @@ static JSValue a_vorbis_read(JSContext *ctx, JSValueConst this_val, int argc, JS
     return a;
 }
 
+// stats() -> {playing, nodes, buffers, frames, pcmBytes, peakL, peakR}; reading resets the peaks
+static JSValue a_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    float peak[2];
+    mvmz_audio_take_peak(peak);
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "playing", JS_NewInt32(ctx, mvmz_audio_stats.sources_playing));
+    JS_SetPropertyStr(ctx, o, "nodes", JS_NewInt32(ctx, mvmz_audio_stats.nodes));
+    JS_SetPropertyStr(ctx, o, "buffers", JS_NewInt32(ctx, mvmz_audio_stats.buffers));
+    JS_SetPropertyStr(ctx, o, "frames", JS_NewFloat64(ctx, (double)mvmz_audio_stats.frames));
+    JS_SetPropertyStr(ctx, o, "pcmBytes", JS_NewFloat64(ctx, (double)mvmz_audio_stats.pcm_bytes));
+    JS_SetPropertyStr(ctx, o, "peakL", JS_NewFloat64(ctx, peak[0]));
+    JS_SetPropertyStr(ctx, o, "peakR", JS_NewFloat64(ctx, peak[1]));
+    return o;
+}
+
 static JSValue a_node(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     int type = (int)num(ctx, argv[0]);
@@ -386,6 +402,7 @@ void mvmz_audio_install(JSContext *ctx, JSValue host)
         {"stop", a_stop, 2},           {"position", a_position, 1},  {"time", a_time, 0},
         {"setEndedHandler", a_set_ended, 1}, {"setMaster", a_set_master, 1},
         {"vorbisOpen", a_vorbis_open, 1}, {"vorbisInfo", a_vorbis_info, 1}, {"vorbisRead", a_vorbis_read, 2},
+        {"stats", a_stats, 0},
     };
     for (size_t i = 0; i < sizeof fns / sizeof fns[0]; i++)
         JS_SetPropertyStr(ctx, o, fns[i].name, JS_NewCFunction(ctx, fns[i].fn, fns[i].name, fns[i].n));
