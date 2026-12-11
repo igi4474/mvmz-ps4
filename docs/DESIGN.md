@@ -96,6 +96,12 @@ The big unknown is **JS execution speed** in an interpreter on the PS4's Jaguar 
 ### 3.3 Paths, files, NW.js identity
 
 - Game folder on PS4: `/data/<app>/games/<game>/` (layout like a Windows deployment: `www/` or flat).
+- Built: the game's user folder (`/data/<app>/user/<game>` on PS4, `--user` on PC) is drive `C:` of
+  its Windows paths (`os.homedir()`, `%APPDATA%`); `path.*` handles drive letters as Windows does,
+  and `fs` maps `C:` to the user folder and other drives below it. Whatever path a plugin builds
+  from `os.homedir()`, `process.env.APPDATA`, `nw.App.dataPath` or the game folder, writes land
+  inside `/data/<app>/` or are refused (`tests/api/saves.js`, run with the PS4 layout and with the
+  user folder inside the game folder).
 - `process.mainModule.filename` = `<game>/[www/]index.html` (real path), so MV/MZ compute
   `save/` themselves: **PC saves copied into `save/` just work, and vice versa.**
 - File lookup is case-insensitive with a per-folder cache: games ship from Windows and mix cases.
@@ -202,8 +208,11 @@ the JS object points to the new name, the old one returns to the pool after the 
 ### 5.4 Images, Blob, URL, XHR, fetch
 
 - `Image`/`HTMLImageElement`: decode on the worker pool, then `onload` (or `onerror`) as a task;
-  `width/height/naturalWidth/naturalHeight/complete`. Decoded RGBA premultiplied, ready for both
-  canvas and texture upload.
+  `width/height/naturalWidth/naturalHeight/complete`. Built: decoded RGBA stays straight (not
+  premultiplied), as WebGL uploads expect with `UNPACK_PREMULTIPLY_ALPHA_WEBGL` off (its default;
+  RPG Maker turns it on, raw WebGL plugins and data textures do not). Canvas 2D makes a premultiplied
+  copy the first time it draws an image and keeps it on the image (`__pm`), so only images canvas
+  draws pay for it (review checkpoint 1, finding 5).
 - `Blob` (from ArrayBuffer parts), `URL.createObjectURL/revokeObjectURL` with an in-memory store.
 - `XMLHttpRequest`: local files only; `responseType` '' / 'json' / 'arraybuffer' / 'text',
   `overrideMimeType`, `status` 200/404, async `onload/onerror/onreadystatechange`; sync mode too (some
@@ -236,7 +245,9 @@ the JS object points to the new name, the old one returns to the pool after the 
 - `navigator.getGamepads()` returns one "standard" gamepad from SDL GameController: buttons 0–16,
   axes 0–3, `connected`, `index`, `id`, `mapping="standard"`, `timestamp`. DS4: Cross=0 (ok),
   Circle=1 (cancel), Square=2 (shift), Triangle=3 (menu), L1/R1=4/5 (page), Options=9, d-pad 12–15.
-  `gamepadconnected` event at start.
+  `gamepadconnected` event at start. Built: up to four pads; the platform fills `MvmzPad` per frame
+  (`MvmzPlatform.pads`), the runtime sends changes to the prelude's `setGamepad`. PS4: the launcher's
+  main thread samples SDL GameControllers (L2/R2 analogue as buttons 6/7).
 - Touchpad click opens the **runtime menu** (pause, volume, scaling, quit), as in mkxp-z-ps4.
 - PC builds also send keyboard/mouse events (for tests and differential runs).
 
@@ -315,6 +326,14 @@ string and can load a native implementation with the same JS API instead:
 - Shader compiler modules: `libScePigletv2VSH.sprx` and `libSceShaccVSH.sprx` looked up in
   `/data/<app>/modules/` first, then `/data/mkxp-z/modules/`, so users don't copy them twice.
 - Only writes inside `/data/<app>/` (saves inside the game folder there, cache, logs, settings).
+- Built (pre-picker): `src/platform/ps4/launcher.c` runs the game named in `/data/<app>/launch.txt`,
+  else the first game folder by name; log in `/data/<app>/log.txt` and klog. The runtime runs on a
+  16 MB-stack thread holding the GL context; SDL audio at 48 kHz pulls the mixer.
+- Built: **STATS lines** every 5 s on PS4 (`--stats SEC` on PC, `src/js/stats.c`): frame times
+  (mean, p50, p99, max, frames over 16.7/33.3 ms), JS and present time; texture and buffer upload
+  bytes per frame; Canvas 2D text time per frame; image decodes; sound decodes (count, total,
+  longest), streamed decoding on the audio thread; audio render per device call (mean, longest
+  against the audio it made, late calls = audible gaps).
 - **FPS limit slider** (user request, 2026-12-10), in the game picker (default for the game, saved
   per game in the settings file) and in the in-game menu (changes it live, saved the same way).
   Steps at divisors of the 60 Hz refresh so frames stay even (60 / 30 / 20 / 15, maybe "unlocked"

@@ -2,11 +2,12 @@
 
 ## HANDOFF (read first)
 
-- **Latest:** Phase 3 done on PC (2026-12-11); next Ultrareview checkpoint 1, then the PS4 entry
-  point and a mv-coffin run. The newest dated HANDOFF at the end of this file is the place to start.
+- **Latest:** Ultrareview checkpoint 1 fixed, PS4 app on the runtime built (2026-12-11); next the
+  mv-coffin PS4 run (needs the user at the console). The newest dated HANDOFF at the end of this
+  file is the place to start.
 - **Phase:** 2 (PC core runtime, MV first), go given 2026-12-10 after the Phase 1 gate
   (`docs/PHASE1-GATE.md`). Repo `mvmz-ps4` (private on GitHub once created; GPL-3.0-or-later).
-  Not pushed yet: ask before the first push.
+  Pushed to GitHub (private) at the end of sessions after the pre-push check, when the user asks.
 - **User decisions at the Phase 1 gate (2026-12-10):** Phase 2 includes the three PS4-only MV
   rendering bugs, the glFinish and bufferSubData fixes, and QuickJS error messages. Alongside,
   capped at ~1 day, three MZ measurements: plain MZ without plugins, -O3/LTO/PGO for QuickJS,
@@ -231,3 +232,36 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
 - Open: MZ per-frame GL errors 0x0501/0x0502; MZ render share (Phase 6); OfflineAudioContext and
   oscillators render silence; video still reports ended at once (DESIGN 5.11).
 - klog: no capture running; start one new nc capture for the next PS4 run.
+
+### HANDOFF 2026-12-11 (evening) — review fixed, PS4 app built; start here
+- Ultrareview checkpoint 1 (free review 1 of 3; the user keeps the other 2 for before the first
+  public release): all 9 findings reproduced by a test first, then fixed (one commit each): glyph
+  cache emptied mid-line (use-after-free), saves under a literal `C:` folder and refused when the
+  user folder is inside the game folder, never-connected / stopped sources leaking nodes and never
+  ending, `document.fonts.add()` faces never loading (now on first use), chained Ogg stereo->mono
+  overflow, font instances capped at 1024 (now unlimited ids, 256 live FT sizes, LRU), decoded
+  images premultiplied (now straight; Canvas 2D keeps a premultiplied copy), `require('crypto'/
+  'zlib')` for code that needs a missing part (now MODULE_NOT_FOUND, as plugins expect), 0px fonts
+  (now draw nothing). New tests: `c_font`, `c_audio` (ASan), `api_saves_ps4`, `api_saves_prefix`,
+  `api_pads`. ctest 14/14. Game screenshots before/after the fixes pixel-identical (5 games).
+- Not fixed, known: FreeType sizes are in 1/64 px (8.01 px draws as 8.015625); a FontFace used
+  only through a DOM element's style does not load; chained Ogg with different sample rates per
+  link; the require scan cannot see encoded strings (mv-coffin keeps getting crypto, as wanted).
+- **User items:** 1) Listening: WAVs of all five games (title, map, battle, SE bursts) with cue
+  lists and a guide in `$MVMZ_WORK/out/listen-20261211/LISTEN.md` (scenario
+  `tests/scenarios/listen.js`); waiting for the user's ears. Known before listening: clipping in
+  mv-yep and mz-plain only during the fast cursor bursts. Listen on the PS4 too in the next run.
+  2) Performance counters (user request, accepted): built, see below.
+- PS4 app: `src/platform/ps4/launcher.c`, `scripts/build-ps4.sh` -> `build-ps4/eboot.bin`,
+  `scripts/make-pkg.sh app` -> `IV0001-MVMZ00001_00-MVMZPS4000000000.pkg` (title "mvmz-ps4").
+  Runs the game named in `/data/mvmz-ps4/launch.txt`, else the first folder in
+  `/data/mvmz-ps4/games`; user folder `/data/mvmz-ps4/user/<game>`; log `/data/mvmz-ps4/log.txt`
+  + klog. DS4 -> Gamepad (standard mapping), SDL audio 48 kHz -> mixer. Not run on the console yet.
+- STATS every 5 s (PS4) / `--stats SEC` (PC): frame times, JS, present, texture + buffer upload
+  bytes per frame, text ms, image decodes, sound decodes, streamed decoding, audio render per call
+  with late count. PC mz-visu at 60 fps: render 0.005 ms mean per 2.67 ms call, late 0.
+- Next: PS4 run 7 with mv-coffin (`launch.txt` = its folder name): read STATS (frame, uploads, text,
+  decode, audio late), listen, try saves (they must land in the game's `save/` or the user folder).
+- Open: as before (MZ GL errors 0x0501/0x0502, MZ render share, OfflineAudioContext/oscillators
+  silent, video).
+- klog: no capture running (console was off the network at wrap-up); `~/ps4/tools/klog.sh`.

@@ -21,6 +21,7 @@ release packages. "Status" says whether a component is already part of the build
 | Effekseer (EffekseerForNative, GL renderer) | https://github.com/effekseer/Effekseer | MIT | native replacement for MZ's effekseer.wasm | planned (Phase 5) |
 | WAMR (WebAssembly Micro Runtime) | https://github.com/bytecodealliance/wasm-micro-runtime | Apache-2.0 WITH LLVM-exception | WebAssembly fallback, only if a game needs it | optional |
 | Noto Sans CJK | https://github.com/notofonts/noto-cjk | SIL Open Font License 1.1 | fallback font for CJK text | planned |
+| DejaVu Sans Mono 2.37 | https://dejavu-fonts.github.io | Bitstream Vera Fonts licence (DejaVu changes public domain), text in `tests/api/fixture/fonts/LICENSE-DejaVu.txt` | test font for the font and Canvas 2D tests only (`tests/api/fixture/fonts`, unmodified); not shipped in packages | tests |
 | libwebm, libvpx | https://chromium.googlesource.com/webm | BSD-3-Clause | WebM video (after the alpha) | optional |
 
 Code reused from related projects (origin noted in the commit that adds it):
