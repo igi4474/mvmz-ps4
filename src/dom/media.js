@@ -21,7 +21,7 @@
       this._src = v ? I.resolveUrl(v) : '';
       this.complete = false;
       const seq = ++this._seq;
-      this.__rgba = null; this.__w = 0; this.__h = 0; this.__premul = true;
+      this.__rgba = null; this.__pm = null; this.__w = 0; this.__h = 0; this.__premul = false;   // straight; __pm: Canvas 2D's premultiplied copy
       if (!v) { this.complete = true; return; }
       const url = this._src;
       I.queueTask(() => {
@@ -51,11 +51,11 @@
   }
   G.HTMLImageElement = HTMLImageElement; G.Image = HTMLImageElement; I.TAGS.img = HTMLImageElement;
 
-  G.ImageBitmap = class ImageBitmap { close() { this.__rgba = null; } };
+  G.ImageBitmap = class ImageBitmap { close() { this.__rgba = null; this.__pm = null; } };
   G.createImageBitmap = function createImageBitmap(src) {
     return new Promise((res, rej) => I.queueTask(() => {
       let img = null;
-      if (src instanceof G.Blob) img = H.decodeImage(ownBuffer(src._bytes));
+      if (src instanceof G.Blob) { img = H.decodeImage(ownBuffer(src._bytes)); if (img) img.premul = false; }
       else if (src && src.__rgba) img = { rgba: src.__rgba.slice(0), width: src.__w, height: src.__h, premul: !!src.__premul };
       if (!img) { rej(new Error('createImageBitmap: unsupported source')); return; }
       const b = new G.ImageBitmap();

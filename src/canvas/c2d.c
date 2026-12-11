@@ -706,18 +706,38 @@ static int read_source(JSContext *ctx, JSValueConst src, pixman_image_t **img, u
     if (!px || sw <= 0 || sh <= 0 || len < (size_t)sw * sh * 4)
         return 0;
     if (!premul) {
-        uint8_t *c = malloc((size_t)sw * sh * 4);
-        if (!c)
-            return -1;
-        for (size_t i = 0; i < (size_t)sw * sh * 4; i += 4) {
-            unsigned a = px[i + 3];
-            c[i] = mul255(px[i], a);
-            c[i + 1] = mul255(px[i + 1], a);
-            c[i + 2] = mul255(px[i + 2], a);
-            c[i + 3] = (uint8_t)a;
+        // Straight pixels (decoded images, kept so for WebGL): a premultiplied copy, made on the
+        // first draw and kept on the source as __pm (with __pmOf, the buffer it was made from, so
+        // a new src is not drawn from a stale copy).
+        JSValue pm = JS_GetPropertyStr(ctx, src, "__pm"), of = JS_GetPropertyStr(ctx, src, "__pmOf");
+        rgba = JS_GetPropertyStr(ctx, src, "__rgba");
+        size_t plen = 0;
+        uint8_t *pp = JS_IsObject(pm) && JS_IsObject(of) && JS_VALUE_GET_PTR(of) == JS_VALUE_GET_PTR(rgba) ? typed_bytes(ctx, pm, &plen) : NULL;
+        if (!pp || plen < (size_t)sw * sh * 4) {
+            JS_FreeValue(ctx, pm);
+            pm = JS_NewArrayBufferCopy(ctx, px, (size_t)sw * sh * 4);
+            pp = JS_IsException(pm) ? NULL : typed_bytes(ctx, pm, &plen);
+            if (!pp) {
+                JS_FreeValue(ctx, pm);
+                JS_FreeValue(ctx, of);
+                JS_FreeValue(ctx, rgba);
+                return -1;
+            }
+            for (size_t i = 0; i < (size_t)sw * sh * 4; i += 4) {
+                unsigned a = pp[i + 3];
+                if (a != 255) {
+                    pp[i] = mul255(pp[i], a);
+                    pp[i + 1] = mul255(pp[i + 1], a);
+                    pp[i + 2] = mul255(pp[i + 2], a);
+                }
+            }
+            JS_SetPropertyStr(ctx, src, "__pm", JS_DupValue(ctx, pm));
+            JS_SetPropertyStr(ctx, src, "__pmOf", JS_DupValue(ctx, rgba));
         }
-        px = c;
-        *copy = c;
+        JS_FreeValue(ctx, pm);   // the source object keeps it alive for this call
+        JS_FreeValue(ctx, of);
+        JS_FreeValue(ctx, rgba);
+        px = pp;
     }
     *w = sw;
     *h = sh;

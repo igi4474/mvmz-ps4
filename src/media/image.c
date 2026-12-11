@@ -36,17 +36,9 @@ static JSValue i_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         mvmz_log("image: decode failed: %s", stbi_failure_reason());
         return JS_NULL;
     }
-    // premultiplied, as browsers keep decoded images: canvas draws it as is, and WebGL uploads
-    // with UNPACK_PREMULTIPLY_ALPHA (what PIXI asks for) copy it unchanged
-    for (size_t i = 0; i < (size_t)w * h * 4; i += 4) {
-        unsigned a = px[i + 3];
-        if (a != 255) {
-            for (int k = 0; k < 3; k++) {
-                unsigned x = px[i + k] * a + 128;
-                px[i + k] = (stbi_uc)((x + (x >> 8)) >> 8);
-            }
-        }
-    }
+    // straight alpha, as decoded: WebGL uploads copy it unchanged unless UNPACK_PREMULTIPLY_ALPHA
+    // asks otherwise (exact for transparent texels); Canvas 2D makes a premultiplied copy the
+    // first time it draws the image (c2d.c read_source)
     mvmz_image_stats.decoded++;
     JSValue o = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, o, "width", JS_NewInt32(ctx, w));
