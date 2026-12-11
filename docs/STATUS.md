@@ -2,6 +2,8 @@
 
 ## HANDOFF (read first)
 
+- **Latest:** Phase 3 done on PC (2026-12-11); next Ultrareview checkpoint 1, then the PS4 entry
+  point and a mv-coffin run. The newest dated HANDOFF at the end of this file is the place to start.
 - **Phase:** 2 (PC core runtime, MV first), go given 2026-12-10 after the Phase 1 gate
   (`docs/PHASE1-GATE.md`). Repo `mvmz-ps4` (private on GitHub once created; GPL-3.0-or-later).
   Not pushed yet: ask before the first push.
@@ -56,9 +58,9 @@
   (see the top of `src/webgl/webgl.c`). PC check: `build-pc/spike/headless_gl <game> spike/headless
   <shot dir>`: MV title/map/battlers and MZ title/battlers render correctly; canvas-backed bitmaps
   (windows, text, menu background, empty battlebacks) are blank until Canvas 2D (Phase 3).
-  **Mesa llvmpipe quirk:** MZ's tilemap samples its mipmapped atlas inside an if/else chain and gets
-  a too-high LOD there, so ground tiles (atlas 0) come out black on PC; a -1 LOD bias fixes it, so it
-  is the driver (derivatives in non-uniform control flow), not the binding. Check on PS4 screenshots.
+  **Corrected 2026-12-11:** the black MZ tiles on PC were not an llvmpipe LOD quirk but mediump
+  precision: Mesa runs mediump at 16 bits, too coarse for a 2048 atlas. The binding now runs
+  mediump/lowp at highp when the GPU has 32-bit highp (as desktop Chrome does), see Log.
   On PC most of the rendered frame time is llvmpipe itself (MZ map: 10.5 of 20 ms inside GL calls;
   binding overhead ~1 ms), so PC rendered numbers say nothing about the PS4.
 - **PC baseline (WSL2, QuickJS-ng 0.18.0 -O2):** Octane geometric mean ~2100 (9 benchmarks).
@@ -91,6 +93,12 @@
 Missing from the set: an MV ≤ 1.5 game (PIXI 2.x); skipped for now (user, 2026-12-09).
 
 ## Log
+
+- 2026-12-11 (Phase 3): Canvas 2D on pixman + FreeType; Web Audio on a native mixer with
+  libvorbis and the stbvorbis substitute; QuickJS API fix (JS_NewTypedArray read argv[1..2]
+  past argc); WebGL mediump -> highp (mz-visu map black on PC, tile seams); Canvas 2D
+  differential test vs Chromium with fixes for textBaseline top/middle/bottom, arc/bezier
+  flattening and missing spaces. Details in the HANDOFF at the end.
 
 - 2026-12-10 (Phase 1, PS4 run 2): MZ rendered full scenario on PS4 (screens match PC), MV
   rendered title then hit PIXI 4/Shacc bugs; present/bufferSubData stalls measured; Phase 1 gate
@@ -186,7 +194,7 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   substitute for stbvorbis_stream.js (Phase 3, with Web Audio).
 - GitHub: push only when the user asks.
 
-### HANDOFF 2026-12-10 ~23:00 — start here
+### HANDOFF 2026-12-10 ~23:00
 - State: Phase 2 runtime done on PC (MV, MZ, VisuStella, mv-coffin play to map + save/load).
   PS4 run 6: MV 60 fps everywhere (flush no-op), plain MZ 60 fps except battle ~40, mz-visu map
   ~23 fps (JS-bound). ctest 7/7. Latest commits local, not pushed (push only when asked).
@@ -196,3 +204,30 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
 - Open: MZ per-frame GL errors 0x0501/0x0502 (outside binding calls; present/blit path?);
   MZ render share 18-31 ms (Phase 6); stb deflate ~2x zlib size (miniz if saves matter).
 - klog: capture stopped at wrap-up; start one new nc capture for the next PS4 run.
+
+### HANDOFF 2026-12-11 — Phase 3 done on PC; start here
+- State: Phase 3 (Canvas 2D, fonts, Web Audio, differential tests) done and committed on PC; ctest
+  9/9 (api_audio 20 tests, api_webgl 2). Commits local, not pushed (push only when asked).
+  `tests/scenarios/basic.js` (title -> New Game -> map -> menu -> items) passes on mv-yep, mz-plain,
+  mz-visu; mv-coffin reaches its map (its intro event keeps the menu shut, as before).
+- Canvas 2D: pixman + FreeType (`src/canvas/`), 16 sub-scanline exact-coverage rasteriser, Skia-like
+  fake bold/italic, Blink's em-box baselines. Differential test vs headless Chromium:
+  `. tools/tracer/env.sh; node tools/diff/canvas2d.mjs --font <game font> [--font2 <main font>]`
+  (67 cases + measureText; report in `$MVMZ_WORK/out/diff-canvas2d/report.html`). All within
+  limits with mv-yep's M+ 1m, mz-visu's M+ 1m WOFF and MZ's 2p-subset + 1m pair; measureText equal.
+  Known, deliberately not copied: Skia hairlines for strokes <= 1 px, Chromium's AA variants, and
+  its smoothed drawImage reading outside the source rectangle.
+- Audio: `src/audio/mixer.c` (Web Audio graph, 128-frame blocks, 48 kHz, libvorbis; sounds > 12 s
+  stream-decode), `webaudio.js` (AudioContext etc., `<audio>` through the mixer), stbvorbis
+  substitute in boot.js (mv-coffin's AudioStreaming.js). PC: `MVMZ_AUDIO_WAV=out.wav` writes the
+  mix; checked for all five games (mv-coffin streamed BGM without gaps at chunk joins).
+- WebGL: mediump/lowp promoted to highp (fixed mz-visu's black map and MZ tile seams on PC).
+  Piglet reported highp float in fragment shaders, so the promotion applies on PS4 too: check MZ
+  maps and shader compile times there.
+- Next: 1) Ultrareview checkpoint 1 (DESIGN §9: the user runs `/code-review ultra`). 2) PS4 run
+  with mv-coffin: the PS4 eboot still runs the spike harness (`mvmz_app_main`); it needs the PS4
+  entry on `mvmz_runtime_run` (pads -> Gamepad, a SceAudioOut thread calling
+  `mvmz_audio_render`, `mvmz_audio_set_device` so the frame pump stops rendering, save paths).
+- Open: MZ per-frame GL errors 0x0501/0x0502; MZ render share (Phase 6); OfflineAudioContext and
+  oscillators render silence; video still reports ended at once (DESIGN 5.11).
+- klog: no capture running; start one new nc capture for the next PS4 run.

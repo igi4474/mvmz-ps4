@@ -158,7 +158,9 @@ cover all measured ops and font formats, and are already cross-compiled.
 - `MAX_TEXTURE_IMAGE_UNITS`: report Piglet's real value; PIXI builds its batch shader with one
   branch per unit, so a smaller value also means smaller shaders (Shacc memory, §7).
 - Shaders: WebGL GLSL ES 1.00 → GLES2 GLSL ES 1.00 is a pass-through plus fixes (default precision,
-  `#extension` lines removed). Programs cached as binaries (`glGetProgramBinary` exists in Piglet)
+  `#extension` lines removed, later-GLSL keywords renamed). `mediump`/`lowp` become `highp` when the
+  GPU has a 32-bit fragment highp: desktop Chrome runs every float at 32 bits and games are tested
+  there (a 16-bit mediump broke MZ tilemaps with mipmapped atlases). Programs cached as binaries (`glGetProgramBinary` exists in Piglet)
   under the bytecode cache folder, keyed by source hash: compile once per game per build.
 - Zero-size `bufferData/bufferSubData/texImage2D` are guarded (Piglet crash, mkxp-z patch 0010).
 - The game canvas renders into an FBO at the game's resolution (816×624 MV default, MZ settings);
@@ -210,16 +212,23 @@ the JS object points to the new name, the old one returns to the pool after the 
 
 ### 5.5 Web Audio subset
 
-- Graph: `AudioBufferSourceNode` → `GainNode`/`PannerNode` → destination; `AudioParam` with
-  `value`, `setValueAtTime`, `linearRampToValueAtTime` (fades). Mixed on the SDL audio thread at
-  48 kHz with a lock-free command queue from the JS thread. `currentTime` from the mixer clock.
-- `decodeAudioData`: Ogg Vorbis (libvorbis) on the worker pool. **Memory:** Chrome stores decoded
+- Graph: `AudioBufferSourceNode` → `GainNode`/`PannerNode`/`StereoPannerNode` → destination
+  (other node types pass their input through, logged once); `AudioParam` with `value`,
+  `setValueAtTime`, linear and exponential ramps, `setTargetAtTime`, cancel. Rendered in 128-frame
+  blocks at 48 kHz by the audio thread (`mvmz_audio_render`; on PC the frame pump renders to the
+  clock). Built: one mutex shared by the JS thread and the render (calls are short; a lock-free
+  queue only if PS4 measurements show contention). `currentTime` from the mixer clock. MV never
+  disconnects its per-sound nodes, so finished sources and empty chains nobody references are pruned.
+- `decodeAudioData`: Ogg Vorbis (libvorbis), in a task on the JS thread (built; the worker pool
+  if PS4 decode times call for it). **Memory:** Chrome stores decoded
   audio as 32-bit float; a 3-minute stereo BGM is ~60 MB that way. Our `AudioBuffer` keeps 16-bit
   PCM (or stays compressed and streams for long buffers), and builds float data only if JS calls
   `getChannelData`.
 - `canPlayType`: `probably` for Ogg Vorbis, `''` for mp4/m4a, so MV picks `.ogg` and MZ uses the
   native decode path (no `VorbisDecoder`).
 - `HTMLAudioElement`: minimal (some plugins use `new Audio()` for jingles); same mixer.
+- `stbvorbis.js`/`stbvorbis_stream.js` (Ogg in Wasm inside a Worker, used by AudioStreaming.js) are
+  replaced by name with the same API on the native decoder (§5.7).
 - The PS4 menu volume and focus loss act on the destination gain.
 
 ### 5.6 Input
