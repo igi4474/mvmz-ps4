@@ -259,6 +259,16 @@ static JSValue h_gc(JSContext *ctx, JSValueConst this_val, int argc, JSValueCons
     return JS_UNDEFINED;
 }
 
+static JSValue h_real_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return JS_NewFloat64(ctx, mvmz_mono_ms());   // real ms, also under --virtual-clock (benchmarks)
+}
+
+static JSValue h_gl_time(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return JS_NewFloat64(ctx, mvmz_webgl_time(NULL));   // ms inside WebGL methods (MVMZ_GL_TIME=1)
+}
+
 static JSValue h_shot(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     if (!g_cfg->shot_dir)
@@ -374,6 +384,8 @@ static void install_host(JSContext *ctx, JSValue host)
     JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
     JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
     JS_SetPropertyStr(ctx, host, "gc", JS_NewCFunction(ctx, h_gc, "gc", 0));
+    JS_SetPropertyStr(ctx, host, "realNow", JS_NewCFunction(ctx, h_real_now, "realNow", 0));
+    JS_SetPropertyStr(ctx, host, "glTime", JS_NewCFunction(ctx, h_gl_time, "glTime", 0));
     JS_SetPropertyStr(ctx, host, "setAfterFrame", JS_NewCFunction(ctx, h_set_after_frame, "setAfterFrame", 1));
     JS_SetPropertyStr(ctx, host, "memoryUsage", JS_NewCFunction(ctx, h_mem, "memoryUsage", 0));
 #ifdef MVMZ_PS4

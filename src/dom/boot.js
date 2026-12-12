@@ -245,6 +245,10 @@
     // the mixer's counters and output peaks since the last call (src/audio/audio_js.c)
     audioStats: () => H.audio.stats(),
     gc: () => H.gc(),
+    // real milliseconds (performance.now() is virtual under --virtual-clock)
+    realNow: () => H.realNow(),
+    // ms spent inside WebGL methods so far (only with MVMZ_GL_TIME=1)
+    glTime: () => H.glTime(),
     setGamepad: (index, state) => I.setGamepad(index, 'Wireless Controller (STANDARD GAMEPAD)', state),
     // fn(frame) after every frame; return true to stop being called
     onFrame(fn) { frameFns.push(fn); },

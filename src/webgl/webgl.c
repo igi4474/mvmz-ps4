@@ -100,6 +100,9 @@ static int g_gl_debug;           // MVMZ_GL_DEBUG=1: log GL errors after uniform
 static int g_canvas_buffers = MAX_CANVAS_BUFFERS;   // MVMZ_CANVAS_BUFFERS=n (1 = a single buffer)
 static double g_gl_trace_ms;     // MVMZ_GL_TRACE=ms: wrap every method; log calls slower than ms
                                  // and every GL error with the method that raised it
+static int g_gl_time;            // MVMZ_GL_TIME=1: wrap every method; add up the time spent in them
+static double g_gl_time_ms;
+static unsigned long g_gl_time_calls;
 static int g_trace_slow_logged, g_trace_err_logged;
 static int g_gl_errors_logged;
 
@@ -2424,6 +2427,43 @@ static JSValue trace_call(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     return r;
 }
 
+// MVMZ_GL_TIME: data[0] = the method (benchmarks: render time minus GL time = JS time)
+static JSValue time_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                         JSValue *data)
+{
+    double t0 = mvmz_mono_ms();
+    JSValue r = JS_Call(ctx, data[0], this_val, argc, argv);
+    g_gl_time_ms += mvmz_mono_ms() - t0;
+    g_gl_time_calls++;
+    return r;
+}
+
+static int g_gl_time_forced;
+void mvmz_webgl_set_time(int on)
+{
+    g_gl_time_forced = on;
+}
+
+double mvmz_webgl_time(unsigned long *calls)
+{
+    if (calls)
+        *calls = g_gl_time_calls;
+    return g_gl_time_ms;
+}
+
+static void time_wrap(JSContext *ctx, JSValue proto, const JSCFunctionListEntry *list, int nlist)
+{
+    for (int i = 0; i < nlist; i++) {
+        if (list[i].def_type != JS_DEF_CFUNC)
+            continue;
+        JSValue m = JS_GetPropertyStr(ctx, proto, list[i].name);
+        JSValue w = JS_NewCFunctionData(ctx, time_call, list[i].u.func.length, 0, 1, &m);
+        JS_FreeValue(ctx, m);
+        JS_SetPropertyStr(ctx, proto, list[i].name, w);
+    }
+    mvmz_log("webgl: timing every method (MVMZ_GL_TIME)");
+}
+
 static void trace_wrap(JSContext *ctx, JSValue proto, const JSCFunctionListEntry *list, int nlist)
 {
     int n = 0;
@@ -2449,6 +2489,8 @@ static void define_class(JSContext *ctx, JSValue global, const char *name, JSCla
         JS_SetPropertyFunctionList(ctx, proto, list, nlist);
     if (list && id == g_ctx_class && g_gl_trace_ms > 0)
         trace_wrap(ctx, proto, list, nlist);
+    else if (list && id == g_ctx_class && g_gl_time)
+        time_wrap(ctx, proto, list, nlist);
     JSValue fn = JS_NewCFunction2(ctx, ctor, name, ctor == ctx_constructor ? 2 : 0, JS_CFUNC_constructor, 0);
     JS_SetConstructor(ctx, fn, proto);
     JS_SetClassProto(ctx, id, proto);
@@ -2491,6 +2533,7 @@ int mvmz_webgl_init(JSContext *ctx)
     g_gl_debug = getenv("MVMZ_GL_DEBUG") && atoi(getenv("MVMZ_GL_DEBUG")) > 0;
     g_canvas_buffers = getenv("MVMZ_CANVAS_BUFFERS") ? atoi(getenv("MVMZ_CANVAS_BUFFERS")) : MAX_CANVAS_BUFFERS;
     g_gl_trace_ms = getenv("MVMZ_GL_TRACE") ? atof(getenv("MVMZ_GL_TRACE")) : 0;
+    g_gl_time = g_gl_time_forced || (getenv("MVMZ_GL_TIME") && atoi(getenv("MVMZ_GL_TIME")) > 0);
     g_real_flush = getenv("MVMZ_GL_FLUSH") && atoi(getenv("MVMZ_GL_FLUSH")) > 0;
     // errors left by whatever used the GL before (a previous game in the same process): logged
     // here so they are not blamed on this game's first call

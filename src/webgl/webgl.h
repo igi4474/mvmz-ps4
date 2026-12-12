@@ -40,3 +40,8 @@ void mvmz_webgl_check_errors(const char *where);
 // GLSL source as the binding hands it to the GL (reserved words of later GLSL versions renamed).
 // malloc'd, caller frees; NULL if unchanged.
 char *mvmz_webgl_fix_glsl(const char *src, size_t len);
+
+// MVMZ_GL_TIME=1: total ms spent inside WebGL methods and their count (0 when off).
+double mvmz_webgl_time(unsigned long *calls);
+// The same as MVMZ_GL_TIME=1, for platforms without an environment (PS4 launch.txt); before init.
+void mvmz_webgl_set_time(int on);
