@@ -335,7 +335,10 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     g_exit_requested = -1;
     g_phase.n = 0;
 
+    mvmz_log("jsc_headless: creating the context (JSC initialises here)");
+    double tc = mvmz_mono_ms();
     JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    mvmz_log("jsc_headless: context ready in %.1f ms", mvmz_mono_ms() - tc);
     JSObjectRef global = JSContextGetGlobalObject(ctx);
     JSObjectRef host = JSObjectMake(ctx, NULL, NULL);
     set_fn(ctx, host, "now", h_now);

@@ -1,10 +1,11 @@
 // JSC trial, milestone 1 (docs/JSC-STUDY.md §11): the console app. Runs tools/bench/mz-bench.js
-// headless (null WebGL, no-op Canvas: JS only) on one game, first on QuickJS (spike/headless.c),
-// then on JavaScriptCore with its JIT (spike/jsc/jsc_headless.c), each twice, and logs the BENCH
+// headless (null WebGL, no-op Canvas: JS only) on one game, on JavaScriptCore with its JIT
+// (spike/jsc/jsc_headless.c), then on QuickJS (spike/headless.c), twice each, and logs the BENCH
 // lines of every run. Both engines load the same harness files and run identical JS.
 //
 // PS4: the game is /data/mvmz-ps4/games/<name> from /data/mvmz-ps4/jsc-trial.txt (first line),
-// else mz-visu; the bench and harness come from the package (/app0/jsc/...). The log goes to klog
+// else mz-visu; KEY=VALUE lines after it are set as environment variables first (JSC options:
+// JSC_<name>). The bench and harness come from the package (/app0/jsc/...). The log goes to klog
 // and /data/mvmz-ps4/jsc-trial-log.txt. A notification says when it is done.
 // PC:  jsc_trial <game dir> <harness dir> <mz-bench.js>
 #include <stdio.h>
@@ -33,18 +34,24 @@ static int run_all(const char *game, const char *harness, const char *bench)
     setenv("MVMZ_HEADLESS_BENCH", bench, 1);
     mvmz_log("jsc-trial: game %s, bench %s", game, bench);
     int rc = 0;
+    // JSC first: a failure in JSC shows within seconds; MVMZ_TRIAL_QJS=0 skips QuickJS
+    const char *qe = getenv("MVMZ_TRIAL_QJS");
+    int with_qjs = !(qe && !strcmp(qe, "0"));
     for (int round = 1; round <= 2; round++) {
         double t0 = mvmz_mono_ms();
-        mvmz_log("jsc-trial: ---- QuickJS run %d ----", round);
-        int q = headless_run(game, harness, 20000);
-        mvmz_log("jsc-trial: QuickJS run %d exit %d in %.1f s, peak RSS %ld KB", round, q, (mvmz_mono_ms() - t0) / 1000,
-                 peak_rss_kb());
-        t0 = mvmz_mono_ms();
         mvmz_log("jsc-trial: ---- JSC run %d ----", round);
         int j = jsc_headless_run(game, harness, 20000);
         mvmz_log("jsc-trial: JSC run %d exit %d in %.1f s, peak RSS %ld KB", round, j, (mvmz_mono_ms() - t0) / 1000,
                  peak_rss_kb());
-        rc |= q | j;
+        rc |= j;
+        if (!with_qjs)
+            continue;
+        t0 = mvmz_mono_ms();
+        mvmz_log("jsc-trial: ---- QuickJS run %d ----", round);
+        int q = headless_run(game, harness, 20000);
+        mvmz_log("jsc-trial: QuickJS run %d exit %d in %.1f s, peak RSS %ld KB", round, q, (mvmz_mono_ms() - t0) / 1000,
+                 peak_rss_kb());
+        rc |= q;
     }
     mvmz_log("jsc-trial: done, %s", rc ? "with failures" : "all runs finished");
     return rc;
@@ -64,10 +71,24 @@ int mvmz_app_main(int argc, char **argv)
     mvmz_log_open(MVMZ_PS4_DATA "/jsc-trial-log.txt");
     mvmz_log("jsc-trial: ---- start ----");
     char name[128] = "mz-visu";
+    // the JIT reserves 1 GB for code on x86_64 by default; 64 MB is plenty for one game
+    setenv("JSC_jitMemoryReservationSize", "67108864", 1);
+    // jsc-trial.txt: the game folder on the first line; then KEY=VALUE lines set before JSC starts
+    // (JSC reads JSC_<option> variables), so options can be tried without a rebuild
     FILE *f = fopen(MVMZ_PS4_DATA "/jsc-trial.txt", "rb");
     if (f) {
-        if (fgets(name, sizeof name, f))
-            name[strcspn(name, "\r\n")] = 0;
+        char line[256];
+        for (int n = 0; fgets(line, sizeof line, f); n++) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *eq = strchr(line, '=');
+            if (n == 0 && !eq && line[0])
+                snprintf(name, sizeof name, "%s", line);
+            else if (eq) {
+                *eq = 0;
+                setenv(line, eq + 1, 1);
+                mvmz_log("jsc-trial: %s=%s", line, eq + 1);
+            }
+        }
         fclose(f);
     }
     snprintf(g_game, sizeof g_game, MVMZ_PS4_DATA "/games/%s", name);
