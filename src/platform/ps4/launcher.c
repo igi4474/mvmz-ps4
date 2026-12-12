@@ -636,6 +636,9 @@ int mvmz_app_main(int argc, char **argv)
     int picker = mvmz_file_exists(MARKER) == 1;
     if (picker)
         remove(MARKER);
+    // boot splash on a cold start only: "Quit to game list" leaves the marker before the restart
+    ui_picker_splash(!picker);
+    ui_picker_logo("/app0/logo.png");   // packed only when assets/logo.png exists
     if (picker || launch_file(g_folder, sizeof g_folder) != 0) {
         if (run_picker() != 0) {
             mvmz_log("launcher: quit from the picker");

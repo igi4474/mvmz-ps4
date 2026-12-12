@@ -61,6 +61,8 @@ if [ "$FLAVOR" = app ]; then
   cp "$HERE"/assets/fonts/*.ttf "$HERE/assets/fonts/LICENSE-Inter.txt" "$OUT/fonts/"
   CJK="${MVMZ_CJK_FONT:-$HOME/ps4/src/mkxp-z/assets/wqymicrohei.ttf}"
   if [ -f "$CJK" ]; then cp "$CJK" "$OUT/fonts/wqymicrohei.ttf"; else echo "note: no CJK font ($CJK): CJK titles show as boxes"; fi
+  # optional logo for the boot splash and the picker watermark (text only without it)
+  if [ -f "$HERE/assets/logo.png" ]; then cp "$HERE/assets/logo.png" "$OUT/logo.png"; fi
 fi
 cp "$SAMPLE/sce_module/libc.prx" "$SAMPLE/sce_module/libSceFios2.prx" "$OUT/sce_module/"
 cp "$SAMPLE/sce_sys/about/right.sprx" "$OUT/sce_sys/about/"

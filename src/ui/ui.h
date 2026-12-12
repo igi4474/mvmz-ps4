@@ -69,6 +69,13 @@ void ui_ago(long long t, char *out, int sz);
 // user quits (returns 1). The GL context must be current; music plays through ui_music_render,
 // which the platform's audio callback calls while the picker runs.
 int ui_picker_run(const UiIO *io, const char *games_dir, char *out, int outsz);
+// The next ui_picker_run starts with the boot splash: black, "made by igi4474" fades in and out
+// (about 2 s), then the picker fades in; any button skips it. The games are scanned behind its
+// first black part. The launcher asks for it on a cold start only.
+void ui_picker_splash(int on);
+// Optional logo PNG drawn above the splash text and next to the picker watermark; a missing or
+// unreadable file means text only. NULL = none.
+void ui_picker_logo(const char *png_path);
 // Title (System.json, package.json, <title>, else the folder) and engine ('V', 'Z', 0) of a game.
 int ui_game_info(const char *games_dir, const char *folder, char *title, int tsz, int *engine);
 

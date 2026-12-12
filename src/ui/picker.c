@@ -373,6 +373,67 @@ static void setting_pill(float x, float y, float w, const char *label, const cha
     ui_text("\xE2\x97\x80", vx - 56 - vw, y + 41, 18, 700, can_left ? arrow : arrow_off, UI_CENTER, 0);
 }
 
+// ------------------------------------------------------------------ splash, watermark
+// Boot splash timeline (seconds): black (the game scan happens here), text fades in, holds, then
+// fades out while the picker's own fade-in from black starts.
+#define SPLASH_BLACK 0.3f
+#define SPLASH_IN 0.8f      // fade-in length
+#define SPLASH_OUT_AT 1.4f  // the picker starts fading in here
+#define SPLASH_OUT 0.6f     // text fade-out length
+#define SPLASH_END (SPLASH_OUT_AT + SPLASH_OUT)
+
+static int g_splash;
+static char g_logo_path[512];
+static UiImage g_logo;
+
+void ui_picker_splash(int on)
+{
+    g_splash = on;
+}
+
+void ui_picker_logo(const char *png_path)
+{
+    snprintf(g_logo_path, sizeof g_logo_path, "%s", png_path ? png_path : "");
+}
+
+static float splash_text_alpha(float sp)
+{
+    if (sp < SPLASH_BLACK)
+        return 0;
+    if (sp < SPLASH_BLACK + SPLASH_IN)
+        return ui_ease_in_out((sp - SPLASH_BLACK) / SPLASH_IN);
+    if (sp < SPLASH_OUT_AT)
+        return 1;
+    if (sp < SPLASH_END)
+        return 1 - ui_ease_in_out((sp - SPLASH_OUT_AT) / SPLASH_OUT);
+    return 0;
+}
+
+static void draw_splash(float alpha)
+{
+    if (alpha <= 0)
+        return;
+    const float base = 566;   // text baseline, centred on 1080
+    if (g_logo.tex) {
+        float lh = 180, lw = g_logo.h ? lh * g_logo.w / g_logo.h : lh;
+        ui_image(&g_logo, 960 - lw / 2, base - 44 - 28 - lh, lw, lh, 0, alpha);
+    }
+    ui_text("made by igi4474", 960, base, 40, 600, ui_rgba(244, 245, 252, alpha), UI_CENTER, 0);
+}
+
+// "igi4474" in the top-right corner, above the game count; the logo, if any, to its left
+static void draw_watermark(float alpha)
+{
+    if (alpha <= 0)
+        return;
+    const float right = 1824, base = 66, px = 22;
+    float tw = ui_text("igi4474", right, base, px, 600, ui_rgba(244, 245, 252, 0.6f * alpha), UI_RIGHT, 0);
+    if (g_logo.tex) {
+        float lh = 30, lw = g_logo.h ? lh * g_logo.w / g_logo.h : lh;
+        ui_image(&g_logo, right - tw - 10 - lw, base - 23, lw, lh, 0, 0.6f * alpha);
+    }
+}
+
 static void draw_picker(const char *games_dir, int sel, int focus, const Anim *a, double t, int mode)
 {
     float intro = ui_ease_out(a->intro / 0.9f);
@@ -394,6 +455,7 @@ static void draw_picker(const char *games_dir, int sel, int focus, const Anim *a
         snprintf(cnt, sizeof cnt, "%d game%s", ok, ok == 1 ? "" : "s");
         ui_text(cnt, 1824, 128, 26, 600, UI_DIM, UI_RIGHT, 0);
     }
+    draw_watermark(1);
     ui_pop();
 
     if (!g_n) {
@@ -539,6 +601,20 @@ static void draw_picker(const char *games_dir, int sel, int focus, const Anim *a
 // ------------------------------------------------------------------ loop
 int ui_picker_run(const UiIO *io, const char *games_dir, char *out, int outsz)
 {
+    int w, h;
+    float sp = -1;   // splash time in seconds; < 0: no splash
+    double t_black = 0;
+    if (g_splash) {
+        // the splash's first black frame goes up before the scan, which then costs no extra time
+        io->begin(io->ud, &w, &h);
+        ui_begin(w, h);
+        ui_clear(ui_rgba(0, 0, 0, 1));
+        ui_end();
+        io->present(io->ud);
+        t_black = io->now(io->ud);
+    }
+    if (g_logo_path[0] && !g_logo.tex)
+        g_logo = ui_image_file(g_logo_path);
     scan(games_dir);
     mvmz_log("picker: %d folder(s) in %s", g_n, games_dir);
     UiInput in;
@@ -549,6 +625,12 @@ int ui_picker_run(const UiIO *io, const char *games_dir, char *out, int outsz)
     a.launch = -1;
     int sel = 0, focus = 0, dialog = 0, result = -1;
     double t0 = io->now(io->ud), last = t0;
+    if (g_splash) {
+        double spent = t0 - t_black;   // the scan (and logo) time is the splash's black part
+        sp = spent < SPLASH_BLACK ? (float)spent : SPLASH_BLACK;
+        g_splash = 0;
+        mvmz_log("picker: boot splash (scan %.0f ms)", spent * 1000);
+    }
     for (;;) {
         double now = io->now(io->ud);
         float dt = (float)(now - last);
@@ -559,7 +641,19 @@ int ui_picker_run(const UiIO *io, const char *games_dir, char *out, int outsz)
         last = now;
         ui_input_update(&in, io->buttons(io->ud), now);
         unsigned p = in.pressed;
-        a.intro += dt;
+        if (sp >= 0) {
+            sp += dt;
+            if (p && sp < SPLASH_OUT_AT) {
+                sp = SPLASH_OUT_AT;   // any button skips to the fade into the picker
+                in.swallow = ~0u;     // ... and does nothing in the picker
+            }
+            if (sp < SPLASH_END)
+                p = 0;
+            else
+                sp = -1;
+        }
+        if (sp < 0 || sp >= SPLASH_OUT_AT)
+            a.intro += dt;   // the picker's fade-in from black waits for the splash
         if (a.launch >= 0) {
             a.launch += dt;
             if (a.launch >= 0.85f) {
@@ -645,11 +739,13 @@ int ui_picker_run(const UiIO *io, const char *games_dir, char *out, int outsz)
         for (int k = 0; k < 2; k++)
             a.value_bump[k] = ui_approach(a.value_bump[k], 0, 12, dt);
 
-        int w, h;
         io->begin(io->ud, &w, &h);
         ui_begin(w, h);
         ui_clear(ui_rgba(0, 0, 0, 1));
-        draw_picker(games_dir, sel, focus, &a, now - t0, 0);
+        if (sp < 0 || sp >= SPLASH_OUT_AT)
+            draw_picker(games_dir, sel, focus, &a, now - t0, 0);
+        if (sp >= 0)
+            draw_splash(splash_text_alpha(sp));
         ui_end();
         ui_text_cache_trim();
         if (io->present(io->ud)) {
@@ -659,5 +755,6 @@ int ui_picker_run(const UiIO *io, const char *games_dir, char *out, int outsz)
     }
     for (int i = 0; i < g_n; i++)
         ui_image_free(&g_games[i].icon);
+    ui_image_free(&g_logo);
     return result;
 }

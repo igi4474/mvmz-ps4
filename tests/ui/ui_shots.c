@@ -193,6 +193,23 @@ int main(int argc, char **argv)
         fails++;
     }
 
+    // 1b. boot splash: fade-in, hold, skipped by a button that must not act in the picker,
+    // then the picker; text only unless UI_SHOTS_LOGO names a PNG
+    static const char *const splash[] = {"wait 40", "shot splash-in", "wait 25", "shot splash-hold", "press cross",
+                                         "wait 12", "shot splash-skip", "wait 60", "shot picker-after-splash",
+                                         "press circle", "wait 20", "press cross", "wait 2", "end"};
+    reset(&h, splash);
+    ui_picker_splash(1);
+    // UI_SHOTS_LOGO: a PNG to check the logo layout by eye; by default a path that does not exist
+    ui_picker_logo(getenv("UI_SHOTS_LOGO") ? getenv("UI_SHOTS_LOGO") : "/nonexistent/logo.png");
+    chosen[0] = 0;
+    r = ui_picker_run(&io, argv[2], chosen, sizeof chosen);
+    if (r != 1 || chosen[0]) {
+        printf("FAIL splash: the skipping button acted in the picker (result %d, chosen \"%s\")\n", r, chosen);
+        fails++;
+    }
+    ui_picker_logo(NULL);
+
     // 2. empty picker
     static const char *const empty[] = {"wait 70", "shot picker-empty", "press circle", "wait 20", "press cross", "wait 2", "end"};
     reset(&h, empty);
