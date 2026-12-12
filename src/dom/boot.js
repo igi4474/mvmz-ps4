@@ -255,7 +255,41 @@
     after(n, fn) { const at = this.frame + n; frameFns.push((f) => (f >= at ? (fn(f), true) : false)); },
   };
   const frameFns = [];
+
+  // ---------------------------------------------------------------- engine pacing (menu "When behind")
+  // MV/MZ run extra game updates when a frame took longer than 1/60 s (catch-up). With a cap
+  // (H.maxUpdates(), 0 = the engine's own rule) each rendered frame runs at most that many: heavy
+  // scenes stay smooth but run slower. Installed once the first scene runs (plugins are loaded by
+  // then, so their own replacements of these methods come first); the cap is read every frame.
+  let paced = false;
+  function installPacing() {
+    const SM = G.SceneManager;
+    if (paced || !SM || !SM._scene) return;
+    paced = true;
+    if (typeof SM.determineRepeatNumber === 'function') {   // MZ
+      const repeat = SM.determineRepeatNumber;
+      SM.determineRepeatNumber = function (deltaTime) {
+        const n = repeat.call(this, deltaTime), m = H.maxUpdates();
+        return m > 0 && n > m ? m : n;
+      };
+    } else if (typeof SM.updateMain === 'function' && '_accumulator' in SM) {   // MV
+      const updateMain = SM.updateMain;
+      SM.updateMain = function () {
+        const m = H.maxUpdates();
+        if (m > 0 && typeof this._getTimeInMsWithoutMobileSafari === 'function' && this._deltaTime > 0) {
+          // move the frame's start so the accumulator gets at most m updates (+ half a step)
+          const now = this._getTimeInMsWithoutMobileSafari();
+          const limit = this._deltaTime * (m + 0.5);
+          if (this._accumulator + Math.min((now - this._currentTime) / 1000, 0.25) > limit)
+            this._currentTime = now - Math.max(0, limit - this._accumulator) * 1000;
+        }
+        return updateMain.apply(this, arguments);
+      };
+    }
+  }
+
   H.setAfterFrame((frame) => {
+    if (!paced) installPacing();
     G.__mvmzTest.frame = frame + 1;
     for (const fn of frameFns.slice()) {
       let done = false;

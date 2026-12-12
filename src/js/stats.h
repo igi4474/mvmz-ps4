@@ -13,3 +13,7 @@
 void mvmz_stats_init(double interval_s);
 // Once per frame, after present: when the frame started, its JS and present time (ms).
 void mvmz_stats_frame(double frame_start_ms, double js_ms, double present_ms);
+// 1 when the next mvmz_stats_frame() will log: the caller may then say what is on screen
+// (MV/MZ: scene, map, player position, events), appended to the first STATS line.
+int mvmz_stats_due(void);
+void mvmz_stats_set_where(const char *where);

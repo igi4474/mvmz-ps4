@@ -9,6 +9,7 @@
 //     --log-scripts      log each game script's compile and run time
 //     --user DIR         the game's user folder (APPDATA and the rest; default <game>/mvmz-user)
 //     --stats SEC        log STATS lines (frame times, counters) every SEC seconds
+//     --max-updates N    at most N MV/MZ game updates per frame (the PS4 menu's "When behind")
 // MVMZ_TEST_PADS=1: pad 0 is a test pad (tests/api/pads.js): button 0 held for 30 frames in every
 // 60, left stick at (0.5, -0.25); pad 1 unplugged.
 #include <stdio.h>
@@ -43,7 +44,7 @@ static void test_pads(MvmzPad pads[4])
 static int usage(const char *argv0)
 {
     fprintf(stderr, "usage: %s [--frames N] [--virtual-clock] [--test FILE.js] [--shots DIR] [--storage FILE]\n"
-                    "          [--user DIR] [--no-strres] [--log-scripts] [--stats SEC] <game folder>\n", argv0);
+                    "          [--user DIR] [--no-strres] [--log-scripts] [--stats SEC] [--max-updates N] <game folder>\n", argv0);
     return 64;
 }
 
@@ -70,6 +71,8 @@ int main(int argc, char **argv)
             cfg.strres = 0;
         else if (!strcmp(a, "--log-scripts"))
             cfg.log_scripts = 1;
+        else if (!strcmp(a, "--max-updates") && i + 1 < argc)
+            mvmz_runtime_set_max_updates(atoi(argv[++i]));
         else if (!strcmp(a, "--stats") && i + 1 < argc)
             cfg.stats_interval = atof(argv[++i]);
         else if (a[0] == '-')

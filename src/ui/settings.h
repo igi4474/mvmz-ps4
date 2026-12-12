@@ -17,6 +17,7 @@ typedef struct {
 typedef struct {
     int fps_limit;        // 60, 30, 20, 15
     int confirm_circle;   // 1: Circle confirms, Cross cancels (Japanese layout)
+    int slow_down;        // "When behind": 1 = one game update per frame (slow motion), 0 = catch up
 } UiGame;
 
 void ui_settings_root(const char *dir);   // default /data/mvmz-ps4 (PC tests: a temp folder)

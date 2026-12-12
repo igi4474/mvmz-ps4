@@ -130,12 +130,15 @@ static void game_kv(void *ud, const char *k, const char *v)
         s->fps_limit = ui_fps_steps[ui_fps_step_index(atoi(v))];
     else if (!strcmp(k, "confirm"))
         s->confirm_circle = !strcmp(v, "circle");
+    else if (!strcmp(k, "when_behind"))
+        s->slow_down = !strcmp(v, "slow_down");
 }
 
 void ui_game_load(const char *folder, UiGame *s)
 {
     s->fps_limit = 60;
     s->confirm_circle = 0;
+    s->slow_down = 0;
     char path[600];
     game_file(folder, path, sizeof path);
     read_kv(path, game_kv, s);
@@ -147,7 +150,8 @@ void ui_game_save(const char *folder, const UiGame *s)
     snprintf(dir, sizeof dir, "%s/settings", g_root);
     mvmz_mkdir_p(dir);
     game_file(folder, path, sizeof path);
-    snprintf(text, sizeof text, "fps_limit=%d\nconfirm=%s\n", s->fps_limit, s->confirm_circle ? "circle" : "cross");
+    snprintf(text, sizeof text, "fps_limit=%d\nconfirm=%s\nwhen_behind=%s\n", s->fps_limit,
+             s->confirm_circle ? "circle" : "cross", s->slow_down ? "slow_down" : "catch_up");
     write_file(path, text);
 }
 

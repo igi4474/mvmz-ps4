@@ -7,16 +7,16 @@
 #include "host/log.h"
 #include "ui/ui.h"
 
-enum { M_RESUME, M_FPS, M_VOLUME, M_SCREEN, M_COUNTER, M_CONFIRM, M_LIST, M_QUIT, M_N };
+enum { M_RESUME, M_FPS, M_BEHIND, M_VOLUME, M_SCREEN, M_COUNTER, M_CONFIRM, M_LIST, M_QUIT, M_N };
 
 static const char *k_screen[UI_SCREEN_N] = {"Fit (smooth)", "Fit (sharp)", "Integer scale", "Stretch"};
 static const char *k_corner[UI_FPS_N] = {"Off", "Top left", "Top right", "Bottom left", "Bottom right"};
-static const char *k_labels[M_N] = {"Resume", "FPS limit", "Volume", "Screen", "FPS counter", "Confirm button",
+static const char *k_labels[M_N] = {"Resume", "FPS limit", "When behind", "Volume", "Screen", "FPS counter", "Confirm button",
                                     "Quit to game list", "Quit mvmz-ps4"};
 
 #define PANEL_W 700.0f
-#define ROW_H 76.0f
-#define ROW_Y0 300.0f
+#define ROW_H 68.0f
+#define ROW_Y0 292.0f
 
 static void value_of(const UiMenu *m, int item, char *out, int sz)
 {
@@ -26,6 +26,7 @@ static void value_of(const UiMenu *m, int item, char *out, int sz)
     case M_SCREEN: snprintf(out, (size_t)sz, "%s", k_screen[m->global->screen]); break;
     case M_COUNTER: snprintf(out, (size_t)sz, "%s", k_corner[m->global->fps_corner]); break;
     case M_CONFIRM: snprintf(out, (size_t)sz, "%s", m->game->confirm_circle ? "Circle" : "Cross"); break;
+    case M_BEHIND: snprintf(out, (size_t)sz, "%s", m->game->slow_down ? "Slow down" : "Catch up"); break;
     default: out[0] = 0;
     }
 }
@@ -69,6 +70,13 @@ static int change(UiMenu *m, int item, int dir)
         m->game->confirm_circle = v;
         return 1;
     }
+    case M_BEHIND: {
+        int v = dir > 0;
+        if (v == m->game->slow_down)
+            return 0;
+        m->game->slow_down = v;
+        return 1;
+    }
     }
     return 0;
 }
@@ -92,6 +100,7 @@ static int has_left(const UiMenu *m, int item)
     case M_SCREEN: return m->global->screen > 0;
     case M_COUNTER: return m->global->fps_corner > 0;
     case M_CONFIRM: return m->game->confirm_circle;
+    case M_BEHIND: return m->game->slow_down;
     }
     return 0;
 }
@@ -104,6 +113,7 @@ static int has_right(const UiMenu *m, int item)
     case M_SCREEN: return m->global->screen < UI_SCREEN_N - 1;
     case M_COUNTER: return m->global->fps_corner < UI_FPS_N - 1;
     case M_CONFIRM: return !m->game->confirm_circle;
+    case M_BEHIND: return !m->game->slow_down;
     }
     return 0;
 }
@@ -157,7 +167,7 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
         UiColor lc = is_sel ? UI_TEXT : UI_DIM;
         if (i == M_QUIT || i == M_LIST)
             lc = is_sel ? ui_rgba(255, 150, 160, 1) : ui_rgba(200, 140, 150, 1);
-        ui_text(k_labels[i], 80, y + 46, 28, is_sel ? 700 : 600, lc, UI_LEFT, 0);
+        ui_text(k_labels[i], 80, y + 42, 28, is_sel ? 700 : 600, lc, UI_LEFT, 0);
         char v[64];
         value_of(m, i, v, sizeof v);
         if (!v[0])
@@ -170,22 +180,22 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
         if (i == M_VOLUME) {
             // a bar
             float bw = 180, bx = rx - 30 - bw;
-            ui_rect(bx, y + 31, bw, 10, 5, ui_rgba(255, 255, 255, 0.12f), ui_rgba(255, 255, 255, 0.12f));
+            ui_rect(bx, y + 27, bw, 10, 5, ui_rgba(255, 255, 255, 0.12f), ui_rgba(255, 255, 255, 0.12f));
             float f = m->global->volume / 100.0f;
             if (f > 0)
-                ui_rect(bx, y + 31, bw * f, 10, 5, UI_ACCENT, UI_ACCENT2);
-            ui_text(v, bx - 18, y + 46, 24, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
-            ui_text("\xE2\x97\x80", bx - 92, y + 45, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
-            ui_text("\xE2\x96\xB6", rx, y + 45, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
+                ui_rect(bx, y + 27, bw * f, 10, 5, UI_ACCENT, UI_ACCENT2);
+            ui_text(v, bx - 18, y + 42, 24, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
+            ui_text("\xE2\x97\x80", bx - 92, y + 41, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
+            ui_text("\xE2\x96\xB6", rx, y + 41, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
             continue;
         }
         float vw = ui_text_width(v, 26, 700);
-        ui_text("\xE2\x96\xB6", rx, y + 45, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
+        ui_text("\xE2\x96\xB6", rx, y + 41, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
         float sc = is_sel ? 1 + 0.08f * bump : 1;
-        ui_push(0, 0, sc, rx - 26 - vw / 2, y + 36, 1);
-        ui_text(v, rx - 26, y + 46, 26, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
+        ui_push(0, 0, sc, rx - 26 - vw / 2, y + 32, 1);
+        ui_text(v, rx - 26, y + 42, 26, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
         ui_pop();
-        ui_text("\xE2\x97\x80", rx - 52 - vw, y + 45, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
+        ui_text("\xE2\x97\x80", rx - 52 - vw, y + 41, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
     }
     // note under the list
     const char *note = NULL;
@@ -193,6 +203,8 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
         note = "MZ games that cannot keep up may slow down.";
     else if (sel == M_FPS)
         note = "Fewer frames per second: steadier pacing, less heat and noise.";
+    else if (sel == M_BEHIND)
+        note = "Slow down: smooth, but busy scenes run slower.";
     else if (sel == M_CONFIRM)
         note = "Which button means OK in this game. Saved for this game.";
     else if (sel == M_SCREEN)

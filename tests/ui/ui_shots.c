@@ -216,21 +216,25 @@ int main(int argc, char **argv)
     UiMenu m = {"A Very Long Game Title That Needs Shortening In The Menu", 'Z', frame.tex, frame.w, frame.h, 0, &gl, &game,
                 "demo", apply_nothing, &applied};
     static const char *const menu[] = {"wait 6", "shot menu-opening", "wait 30", "shot menu", "press down", "press left",
-                                       "wait 20", "shot menu-fps", "press down", "press left", "press left", "wait 20",
+                                       "wait 20", "shot menu-fps", "press down", "press right", "wait 20", "shot menu-behind",
+                                       "press down", "press left", "press left", "wait 20",
                                        "press down", "press right", "wait 20", "shot menu-screen", "press down", "press down",
                                        "press down", "wait 20", "press cross", "wait 20", "shot menu-quit-confirm", "press circle",
                                        "wait 10", "press circle", "wait 30", "end"};
     reset(&h, menu);
     r = ui_menu_run(&io, &m);
-    printf("menu: result %d, fps %d volume %d screen %d, %d changes applied\n", r, game.fps_limit, gl.volume, gl.screen,
-           applied);
-    if (r != UI_MENU_RESUME || game.fps_limit != 30 || gl.volume != 80 || gl.screen != 1 || applied != 4) {
+    printf("menu: result %d, fps %d slow down %d volume %d screen %d, %d changes applied\n", r, game.fps_limit,
+           game.slow_down, gl.volume, gl.screen, applied);
+    if (r != UI_MENU_RESUME || game.fps_limit != 30 || !game.slow_down || gl.volume != 80 || gl.screen != 1 ||
+        applied != 5) {
         printf("FAIL menu did not do what the script asked\n");
         fails++;
     }
     UiGlobal gl2;
     ui_global_load(&gl2);
-    if (gl2.volume != 80) {
+    UiGame game2;
+    ui_game_load("demo", &game2);
+    if (gl2.volume != 80 || !game2.slow_down || game2.fps_limit != 30) {
         printf("FAIL menu settings not saved\n");
         fails++;
     }

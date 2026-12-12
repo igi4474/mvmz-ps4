@@ -125,6 +125,7 @@
       if (loopI > s.loop) {
         results.phases[s.name] = { update: stats(rec.u), render: stats(rec.r), updateGl: stats(rec.ugl), renderGl: stats(rec.rgl),
           renderJs: stats(rec.r.map((v, k) => v - rec.rgl[k])), checksum: s.checksum().join(','), scene: scene() };
+        console.log('BENCHPHASE ' + s.name + ' ' + JSON.stringify(results.phases[s.name]));
         rec = null;
         loopI = 0;
         step++;

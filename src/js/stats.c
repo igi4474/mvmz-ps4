@@ -1,6 +1,7 @@
 // Frame statistics and counters (see stats.h).
 #include "js/stats.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +37,7 @@ static double g_text_last;
 static int g_text_calls0, g_img0;
 static double g_img_ms0;
 static MvmzAudioStats g_a0;
+static char g_where[160];      // what was on screen (mvmz_stats_set_where)
 
 void mvmz_stats_init(double interval_s)
 {
@@ -79,9 +81,9 @@ static void report(double now)
         }
         qsort(g_frame_ms, (size_t)n, sizeof(double), cmp_double);
         mvmz_log("STATS %.1f s, %d frames (%.1f fps): frame ms mean %.2f p50 %.2f p99 %.2f max %.2f, >16.7 %d >33.3 %d"
-                 " | js mean %.2f max %.2f | present mean %.2f max %.2f",
+                 " | js mean %.2f max %.2f | present mean %.2f max %.2f%s%s",
                  secs, n, n / secs, sum / n, g_frame_ms[(n - 1) / 2], g_frame_ms[(int)((n - 1) * 0.99)], g_frame_ms[n - 1],
-                 over16, over33, g_js.sum / n, g_js.max, g_present.sum / n, g_present.max);
+                 over16, over33, g_js.sum / n, g_js.max, g_present.sum / n, g_present.max, g_where[0] ? " | " : "", g_where);
         mvmz_log("STATS upload/frame: textures mean %.0f KB max %.0f KB, buffers mean %.0f KB max %.0f KB"
                  " | text mean %.2f ms max %.2f ms, %.1f calls/frame | images decoded %d (%.0f ms)",
                  g_tex.sum / n / 1024, g_tex.max / 1024, g_buf.sum / n / 1024, g_buf.max / 1024, g_text.sum / n, g_text.max,
@@ -98,6 +100,16 @@ static void report(double now)
              a.decodes - g_a0.decodes, a.decode_ms - g_a0.decode_ms, a.decode_max_ms, a.stream_ms - g_a0.stream_ms, calls,
              calls > 0 ? rms / calls : 0, a.render_max_ms, frames_per_call * 1000 / MVMZ_AUDIO_RATE, a.render_late - g_a0.render_late);
     reset_interval(now);
+}
+
+int mvmz_stats_due(void)
+{
+    return g_interval_ms && g_t0 && mvmz_mono_ms() - g_t0 >= g_interval_ms;
+}
+
+void mvmz_stats_set_where(const char *where)
+{
+    snprintf(g_where, sizeof g_where, "%s", where ? where : "");
 }
 
 void mvmz_stats_frame(double frame_start_ms, double js_ms, double present_ms)

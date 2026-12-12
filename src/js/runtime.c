@@ -259,6 +259,36 @@ static JSValue h_gc(JSContext *ctx, JSValueConst this_val, int argc, JSValueCons
     return JS_UNDEFINED;
 }
 
+// STATS: what MV/MZ shows (scene, map id, player tile, events, the map's display name), so slow
+// stretches in a console log can be found again on the PC
+static void stats_where(JSContext *ctx)
+{
+    static const char src[] =
+        "(()=>{try{const S=globalThis.SceneManager,s=S&&S._scene;if(!s)return'';let r=s.constructor.name;"
+        "const m=globalThis.$gameMap,p=globalThis.$gamePlayer;"
+        "if(m&&m._mapId&&r==='Scene_Map')r+=' map '+m._mapId+(p?' ('+p.x+','+p.y+')':'')+' '+m.events().length+' events'"
+        "+(m.displayName&&m.displayName()?' \\''+String(m.displayName()).slice(0,40)+'\\'':'');"
+        "return r}catch(e){return''}})()";
+    JSValue v = JS_Eval(ctx, src, sizeof src - 1, "<stats>", JS_EVAL_TYPE_GLOBAL);
+    const char *w = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+    mvmz_stats_set_where(w);
+    if (w)
+        JS_FreeCString(ctx, w);
+    JS_FreeValue(ctx, v);
+}
+
+// menu "When behind": at most this many game updates per rendered frame (0 = the engine's rule)
+static volatile int g_max_updates;
+void mvmz_runtime_set_max_updates(int n)
+{
+    g_max_updates = n > 0 ? n : 0;
+}
+
+static JSValue h_max_updates(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return JS_NewInt32(ctx, g_max_updates);
+}
+
 static JSValue h_real_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     return JS_NewFloat64(ctx, mvmz_mono_ms());   // real ms, also under --virtual-clock (benchmarks)
@@ -326,6 +356,9 @@ static void take_shot(void)
 // Unhandled rejections are reported like Chrome's "Uncaught (in promise)": only if still
 // unhandled after the microtasks have run (a .catch later in a chain marks them handled).
 #define MAX_REJECTIONS 64
+#ifndef MVMZ_QJS_BELLARD
+typedef bool mvmz_js_bool;   // quickjs-ng: callbacks take bool (Bellard: JS_BOOL, see quickjs-bellard-api.h.in)
+#endif
 static JSValue g_rej_promise[MAX_REJECTIONS], g_rej_reason[MAX_REJECTIONS];
 static int g_nrej;
 
@@ -385,6 +418,7 @@ static void install_host(JSContext *ctx, JSValue host)
     JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
     JS_SetPropertyStr(ctx, host, "gc", JS_NewCFunction(ctx, h_gc, "gc", 0));
     JS_SetPropertyStr(ctx, host, "realNow", JS_NewCFunction(ctx, h_real_now, "realNow", 0));
+    JS_SetPropertyStr(ctx, host, "maxUpdates", JS_NewCFunction(ctx, h_max_updates, "maxUpdates", 0));
     JS_SetPropertyStr(ctx, host, "glTime", JS_NewCFunction(ctx, h_gl_time, "glTime", 0));
     JS_SetPropertyStr(ctx, host, "setAfterFrame", JS_NewCFunction(ctx, h_set_after_frame, "setAfterFrame", 1));
     JS_SetPropertyStr(ctx, host, "memoryUsage", JS_NewCFunction(ctx, h_mem, "memoryUsage", 0));
@@ -562,6 +596,8 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         double js_ms = mvmz_mono_ms() - frame_start, present_ms = 0;
         if (pf->present)
             present_ms = pf->present();
+        if (mvmz_stats_due())
+            stats_where(ctx);
         mvmz_stats_frame(frame_start, js_ms, present_ms);
         take_shot();
         if (JS_IsFunction(ctx, g_after_frame)) {

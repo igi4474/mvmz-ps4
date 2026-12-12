@@ -49,3 +49,6 @@ int mvmz_runtime_find_index(const char *game_dir, char *out, unsigned outsz);
 // Takes ms out of performance.now() and the frame clock (call from the runtime thread, e.g. in
 // present, after a pause such as the in-game menu): games then do not try to catch up.
 void mvmz_runtime_pause_clock(double ms);
+// At most n MV/MZ game updates per rendered frame (menu "When behind": 1 = slow down instead of
+// catching up); 0 = the engine's own rule. Any thread; read every frame.
+void mvmz_runtime_set_max_updates(int n);
