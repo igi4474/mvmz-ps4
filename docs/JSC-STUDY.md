@@ -1,0 +1,138 @@
+# Feasibility study: JavaScriptCore with JIT on the PS4 (no code)
+
+Status: study only (user request 2026-12-12, item 2b). Nothing here has been built. Estimates
+are marked as estimates; facts measured in this project carry their source.
+
+## 1. Why JSC, and what it would buy
+
+- Measured on PC (NOTES "Engine comparison", mz-visu, same frames): JSC with its JIT tiers is
+  **3.7x (map) and 1.7x (battle)** faster than our QuickJS on update + render JS; V8 is 2.5x /
+  2.1x. JSC's interpreter alone (LLInt, `JSC_useJIT=0`) is **1.5x slower** than QuickJS.
+- So the whole gain depends on the JIT tiers running on the console. Without them JSC is worse
+  than what we have.
+- The 30 fps target for mz-visu needs ~2x overall (user's figures: ~2x26 ms update + 18 ms
+  render today vs. 33 ms). JSC's PC gain covers that **if** the PS4 gains as much as the PC
+  (item 2c measures this with `launch.txt jit-bench`).
+
+## 2. Toolchain: Sony SDK vs OpenOrbis
+
+- **The upstream PlayStation port** (Sony, in WebKit since 2018-2019: `PlatformPlayStation.cmake`,
+  JSC first, later WebKit) builds with Sony's official SDK and Sony's libraries. We do not have the SDK,
+  and could not ship anything built with it under GPL-3.0. Its sources are still a useful
+  reference for what JSC needs on this OS (thread, memory and time APIs).
+- **The OpenOrbis route: the JSCOnly port** (CMake `-DPORT=JSCOnly`, "dependency-free except
+  ICU"; build-time tools perl, python, ruby, bison/flex on the host). Cross-compile it with the
+  PacBrew/OpenOrbis clang 18 we already use. Needs from the target:
+  - C++20 and libc++: the toolchain has libc++ (mkxp-z-ps4 and easyrpg-ps4 are C++). Its version
+    has to be checked against what the chosen WebKit release requires. **Risk: medium.**
+  - pthreads, TLS, `mmap`/`madvise`/`mprotect`: present (our runtime and workers use them).
+  - **GC thread suspension:** JSC's conservative GC suspends mutator threads with signals on POSIX
+    (`pthread_kill`, plus a handler that saves registers). Whether the PS4 kernel delivers
+    signals to a chosen thread in a homebrew process is untested. **Risk: high**. A one-day
+    probe settles it, the same way the execmem probe did.
+  - WTF's `OS(UNIX)` / FreeBSD code paths exist (WebKitGTK builds on FreeBSD). Expect a few dozen
+    `#if` changes where the PS4 libc lacks something (`/proc`, `sysconf` values, `getrlimit`).
+
+## 3. Executable memory
+
+- **Proven** (PS4 run 3, PHASE1-GATE.md): anonymous RWX `mmap` works, RW→RX `mprotect` works
+  (0.008 ms), and test code executed. Sony's `sceKernelJitCreateSharedMemory` is refused and not
+  needed.
+- JSC's `ExecutableAllocator` on Linux reserves one large region up front for JIT code (on x86-64
+  the default reservation is hundreds of MB to 1 GB of address space) and can run it RWX.
+  To check: how much RWX address space the PS4 lets one process reserve. JSC's reservation size is
+  a runtime option, so 64-128 MB is plenty for a game. **Risk: low-medium.**
+
+## 4. ICU
+
+- JSC needs ICU even with `Intl` off: string case mapping, normalisation, `localeCompare`
+  (collation), and number/date formatting. MV/MZ use `toLocaleString` (18k calls) and
+  `localeCompare` (DESIGN §2).
+- Plan: cross-build ICU 7x (C/C++, a well-trodden cross-compile) with filtered data: English plus
+  the CJK collation the test games need, roughly 3-6 MB instead of ~30 MB. **Estimate: 2-4 days.**
+  Licence: Unicode-3.0 (permissive).
+
+## 5. Moving our bindings
+
+- Size of the job, measured: the native layer calls the QuickJS API **~1,190 times** through
+  **92 distinct functions**. By folder: WebGL 383, js/runtime 291, audio 164, Canvas 2D 141,
+  NW.js shim 128, host 40, media 26, net 21. About 3,100 lines of our JS (DOM-lite, NW.js shim)
+  are engine-neutral and stay as they are.
+- Two ways to bind:
+  1. **JSC's public C API** (`JSContextRef`, `JSObjectRef`, `JSValueRef`: functions with callbacks,
+     classes with private data, typed arrays without a copy via
+     `JSObjectMakeTypedArrayWithBytesNoCopy` / `JSObjectGetTypedArrayBytesPtr`). It is stable and
+     maps nearly one to one onto what we use. Per-call overhead is higher than the internal C++
+     API, and WebGL makes thousands of host calls per frame. That cost has to be measured early,
+     because host calls are where a JIT gains least (on PC the JS-to-WebGL boundary already
+     dominates MZ's render JS).
+  2. **The internal C++ API** (JSC `NativeFunction`s, custom `JSCell` classes, possibly DOMJIT for
+     hot WebGL calls): fastest, but tied to JSC internals that change every release. Much more work.
+- Recommended structure: one engine header (`mvmz_js.h`) covering the 92 functions, implemented
+  once for QuickJS (today's code moves behind it unchanged) and once for JSC's C API. The
+  bindings are converted mechanically to it. That also gives the fallback below.
+- What our QuickJS patches do, and the JSC equivalent:
+  - `Date.now` hook (monotonic clock anchored once): small patch to WTF's `WallTime`.
+  - Legacy `RegExp.$1-$9`: JSC has them natively.
+  - `error.stack` header line: JSC's stack format (`fn@url:line:col`) differs from V8's and from
+    ours. Check the plugins that parse stacks again.
+  - Interrupt counter (profiler): JSC has a watchdog and terminate API, and its own sampling
+    profiler (`SamplingProfiler`, used by Web Inspector).
+  - Bytecode cache for start-up: JSC has a code cache, but only through its C++ API. Start-up
+    may get slower before that work is done.
+- The obfuscator string resolver (`src/js/strres.c`) runs in its own small QuickJS sandbox and
+  can stay on QuickJS.
+
+## 6. QuickJS as the fallback
+
+- Keep both engines behind `mvmz_js.h` and choose **at run time**: JSC when executable memory and
+  the GC signal mechanism work (both probe-able at start-up), else QuickJS. With LLInt only,
+  JSC is slower than QuickJS (measured), so falling back to QuickJS beats falling back to LLInt.
+- Cost: the eboot grows by JSC + ICU (estimate 20-35 MB static, x86-64, all JIT tiers). QuickJS
+  itself is ~1 MB.
+- A per-game menu switch "JS engine: auto / QuickJS" fits the existing settings, for games
+  that hit a JSC difference.
+
+## 7. Memory
+
+Estimates to verify on the console:
+- Code: JSC + ICU data, 25-40 MB mapped.
+- JIT code: tens of MB for an MZ game with VisuStella (bounded by the reservation, §3).
+- Heap: JSC's tracing GC keeps more headroom than QuickJS's reference counting, typically 1.5-2x
+  the live data between collections. Today's MZ games stay well inside the memory a GoldHEN
+  homebrew process gets (STATS/`memoryUsage` measure this, with the exact figure from a console
+  run), so this is not expected to be the limit. GC pauses are the bigger question: JSC's
+  collector is concurrent and generational, which should help the scene-change hitches.
+
+## 8. Effort estimate (estimates, agent sessions at the current pace)
+
+| step | weeks | gate |
+|---|---|---|
+| 1. Probes on the console: signals to a chosen thread, large RWX reservation | 0.2 | both work, or stop here |
+| 2. JSCOnly + ICU cross-built; `jsc` shell runs on the console, JIT tiers on | 2-3 | Octane and a headless mz-visu update loop on the console with JIT, against QuickJS: **decision point** |
+| 3. `mvmz_js.h`; QuickJS behind it (no behaviour change, ctest green) | 1 | |
+| 4. JSC implementation of `mvmz_js.h`; bindings converted; Date/error/interrupt equivalents | 2-3 | all five test games on PC with JSC |
+| 5. PS4 integration, run-time engine choice, memory/GC tuning, host-call overhead | 1-2 | mz-visu at 30 fps on the console |
+
+Total **~7-10 weeks**, with the go/no-go after step 2 (~3 weeks in). That gate measures the one
+number that matters (PS4 update time with JIT) before any binding work. It also tells whether
+item 2c's microbenchmark predicted the gain correctly.
+
+## 9. Licences
+
+JavaScriptCore: LGPL-2.1-or-later (some files BSD-2-Clause); WTF/bmalloc: BSD-2-Clause;
+ICU: Unicode-3.0. All compatible with GPL-3.0-or-later; `THIRD_PARTY_NOTICES.md` would list them.
+
+## 10. Biggest risks, in order
+
+1. The PS4's gain from a JIT is smaller than the PC's (2c answers this cheaply).
+2. GC thread suspension (signals) on the PS4 kernel (probe, §2).
+3. Host-call overhead of the C API eats the gain in render-heavy frames (measure in step 2/4).
+4. libc++/libc gaps in the OpenOrbis toolchain for a current WebKit release (pin a release; patch).
+5. Maintenance: WebKit moves fast; pin one release tag and update deliberately.
+
+Sources: [PlayStation port intent (webkit-dev, 2018)](https://lists.webkit.org/pipermail/webkit-dev/2018-October/030226.html),
+[Enable building for PlayStation up through JavaScriptCore](https://bugs.webkit.org/show_bug.cgi?id=191072),
+[PlatformPlayStation.cmake](https://webkit.googlesource.com/WebKit/+/d823d9e2eb98aad7803c654f520a4162552a5d26/Source/JavaScriptCore/PlatformPlayStation.cmake),
+[JSCOnly port (trac)](https://trac.webkit.org/wiki/JSCOnly),
+[JSCOnly becomes dependency-free except for ICU](https://lists.webkit.org/pipermail/webkit-dev/2016-April/028187.html).

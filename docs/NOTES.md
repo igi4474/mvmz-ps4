@@ -169,7 +169,57 @@ Run-to-run spread ~10%.
   PC ratios (update /2.1-2.5, render JS /3-3.5) a JIT would give ~11-12 ms per update, so 2 updates
   + render ≈ 22-25 ms + the render's GL share: 30 fps would be within reach **if** the ratios hold
   on Jaguar (2 MB L2 per 4 cores, no L3, vs. the X3D's 96 MB L3; interpreters and JITs suffer
-  differently) **and** a JIT can run on the PS4 at all (executable memory for homebrew: not checked).
-  QuickJS's PS4/PC update ratio here is ~7.7x, more than the 3-4x expected from clock speed.
+  differently). Executable memory is not the obstacle: PS4 run 3 ran code from an RWX mmap and
+  from RW->RX mprotect under GoldHEN (PHASE1-GATE.md; Sony's JIT call is refused, not needed).
+  QuickJS's PS4/PC update ratio here (~7.7x) matches the CPUs: Octane with the same engine
+  2351 (PC) vs 277 (PS4) = 8.5x.
 - Not measured yet: the same benchmark on the console (needed to split the PS4 render into JS and
   GL, and to measure the PS4/PC ratio on identical frames).
+
+### JIT trials (2026-12-12, step 1b): numbers only, nothing integrated
+- **quickjs-jit** (Longbridge, MIT, compatible with GPL-3.0): a Rust crate on quickjs-ng 0fdea21
+  with a Cranelift tier. Trial build outside the repo (a Rust staticlib shim creating the runtime;
+  our engine patches applied on top; hooks kept as a diff in `$MVMZ_WORK/src/`). mz-visu, the same
+  bench scenario as the table above, PC, ms per frame (median; the means are dominated by stalls):
+
+  | quickjs-jit build | map update | map render JS | battle update | battle render JS |
+  |---|---|---|---|---|
+  | compiler off (plain quickjs-ng) | 5.20 | 2.87 | 3.17 | 4.41 |
+  | compiler on | 4.44 | 9.90 | 3.23 | 26.5 |
+  | (our Bellard QuickJS, table above, means) | 3.37 | 2.49 | 2.61 | 2.93 |
+
+  With the compiler on, compiles block the game thread: frames of 2 s (map) and 25 s (battle);
+  the map phase took ~200 s of real time. The JIT's counters at exit: 241 compiled functions
+  installed, 2,774 compile failures (2,254 tier-1 rejections, 516 invalid artifacts), 2,556
+  functions blacklisted, 16 MB of code. Battle checksums equal with and without: correct, but no gain on
+  this workload, and quickjs-ng without the JIT is already slower than our Bellard build. Not
+  worth pursuing in this state.
+- **JavaScriptCore with JIT on PS4**: feasibility study only, `docs/JSC-STUDY.md` (toolchain,
+  ICU, bindings, fallback, memory, ~7-10 weeks with a go/no-go point after ~3).
+- **JIT gain microbenchmark** (`spike/jitbench.c`, PC: `build-pc/spike/jitbench`; PS4: launch.txt
+  `jit-bench`): three kernels in a QuickJS-style stack interpreter (computed goto), a template
+  JIT with an inline cache in an RWX mapping, and native C. PC (clang 18 -O2), ms:
+
+  | kernel | interpreter | template JIT | native |
+  |---|---|---|---|
+  | arith (loop, 4M) | 29.7 | 11.4 (2.6x) | 0.91 (33x) |
+  | props (1024 objects, 2M reads) | 23.1 | 7.5 (3.1x) | 1.33 (17x) |
+  | calls (fib 27) | 4.7 | 1.33 (3.5x) | 0.33 (14x) |
+
+  The console run gives the same ratios on Jaguar: if they are smaller there (branch prediction
+  of the dispatch costs less, or memory dominates), a JIT gains less on the PS4 than on the PC.
+
+### Step 2 started (2026-12-12)
+- STATS name the scene, map, player tile and event count (first line of each interval), and
+  report automatic JS collections (count, total, longest pause, heap). mz-visu PC: pauses of
+  16-18 ms at 68-103 MB heap, so >100 ms on the PS4.
+- GC policy "scene" (test option `gc scene`, PC `MVMZ_GC=scene`): collect at scene start, heap may
+  double before an automatic collection. mz-visu PC: no automatic collection during map or battle.
+- Images decode on the worker pool (`decodeImageAsync`); `<img>` loads arrive a frame later.
+- Upload log (`upload-log KB`, PC `MVMZ_UPLOAD_LOG=KB`): names the file of each big upload. On the
+  PC the mv-coffin opening reaches 15 MB per frame; the 113 MB frame of run 7 came later in the
+  game and needs the console log.
+- Menu "When behind" (MZ "smooth"): slow down instead of running extra updates.
+- MV 30 fps stretches (run 7): js ~15.4 ms + swap, just over a 16.7 ms frame with two display
+  buffers. Test options `pgl-buffers N` and `swap-probe` check whether Piglet's field 0x5C is the
+  buffer count and whether 3 buffers keep ~17 ms frames off 30 fps.

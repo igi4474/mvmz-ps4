@@ -331,3 +331,22 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
 - WebKit: `~/ps4/tools/webkit-libs/` (libraries + MiniBrowser wrapper; Playwright webkit-2388 in
   ~/.cache/ms-playwright).
 
+
+### HANDOFF 2026-12-12 (evening) — JIT trials done; console run pending; start here
+- User's rules for this phase: trials and studies only, no engine port or JIT integration until
+  the user has seen the numbers. Goal: steady 30 fps on mz-visu before any release; MV smoothness
+  first.
+- Done: quickjs-jit trial (no gain, compile stalls; NOTES "JIT trials"), `docs/JSC-STUDY.md`,
+  `spike/jitbench.c` (PC numbers in NOTES). Step 2: STATS scene/map + GC lines, GC policy
+  "scene" (test option), images decoded on workers, upload log, menu "When behind".
+- Console run checklist (PS4 FTP was off all session, nothing uploaded):
+  1. Install the new pkg (`scripts/make-pkg.sh app` after `scripts/build-ps4.sh`).
+  2. Upload `tools/bench/mz-bench.js` to `/data/mvmz-ps4/mz-bench.js` and launch.txt:
+     `mz-visu` / `test /data/mvmz-ps4/mz-bench.js` / `virtual-clock` / `gl-time` / `jit-bench` /
+     `swap-probe` / `upload-log 4096`. BENCH, BENCHPHASE and jitbench lines land in log.txt.
+  3. Second run: the same with `pgl-buffers 3` (log line "Piglet config 0x5C" shows what took).
+  4. A third run with `gc scene` (compare STATS js gc lines and memory).
+  5. MV: play mv-coffin where it dropped to 30/24 fps; the STATS lines now say where.
+  6. Unchecked items: FPS limit 30; fast cursor sounds still clipping after the limiter fix.
+  7. Delete `/data/mvmz-ps4/games/mz-visu-deob` (user allowed).
+  Remove launch.txt afterwards so the picker comes back.
