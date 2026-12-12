@@ -441,10 +441,16 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
 
     static const char *const null_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "scenario.js", NULL};
     static const char *const render_files[] = {"webgl1-consts.js", "browser.js", "webgl-native.js", "scenario.js", NULL};
-    const char *const *harness_files = g_renderer ? render_files : null_files;
+    // bench mode: MVMZ_HEADLESS_BENCH=<script> (tools/bench/mz-bench.js) instead of scenario.js
+    static const char *const bench_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "bench-adapter.js", "", NULL};
+    const char *bench = getenv("MVMZ_HEADLESS_BENCH");
+    const char *const *harness_files = bench ? bench_files : g_renderer ? render_files : null_files;
     for (int i = 0; harness_files[i]; i++) {
         char path[1100];
-        snprintf(path, sizeof path, "%s/%s", harness_dir, harness_files[i]);
+        if (!harness_files[i][0])
+            snprintf(path, sizeof path, "%s", bench);
+        else
+            snprintf(path, sizeof path, "%s/%s", harness_dir, harness_files[i]);
         if (mvmz_js_eval_file(ctx, path) != 0) {
             mvmz_log("headless: harness file failed: %s", harness_files[i]);
             return 1;
