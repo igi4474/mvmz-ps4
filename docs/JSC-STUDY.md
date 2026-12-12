@@ -198,8 +198,11 @@ launch, two rounds each (JSC first in this build). Milliseconds of JS per frame:
   is the JSC one (JSC ran first); QuickJS alone, in the earlier launch, peaked at 84 MB.
 
 Criteria so far:
-- (a) Evidence, not yet proof: a 2.5x to 5x speed-up is far beyond what the interpreter gives
-  (LLInt is around QuickJS speed). The next run logs JSC's compile reports per tier.
+- (a) Strong evidence, proof in the next run: a 2.5x to 5x speed-up is far beyond what the
+  interpreter gives. Measured on the PC with `JSC_useJIT=false` (LLInt only), same bench: map
+  update p50 2.7 ms against QuickJS 3.0 to 3.4 ms, battle about level (1.5 to 1.8 ms against
+  1.4 to 1.5 ms). On the PC with the JIT on, JSC reports compiles in every tier (Baseline ~2250,
+  DFG ~2700, FTL ~430 per run). The next console run logs the same reports.
 - (b) **Met**: map 4.0x to 6.5x, battle 2.2x to 4.2x, against the 1.6x asked.
 - (c) **Open**: the longest frames above 100 ms need explaining (compile, GC or game work). The
   next run gives the frame index of each phase's longest frame on both engines (`maxAt`), logs
