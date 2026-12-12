@@ -100,10 +100,12 @@ static void report(double now)
                  secs, n, n / secs, sum / n, g_frame_ms[(n - 1) / 2], g_frame_ms[(int)((n - 1) * 0.99)], g_frame_ms[n - 1],
                  over16, over33, g_js.sum / n, g_js.max, g_present.sum / n, g_present.max, g_where[0] ? " | " : "", g_where);
         mvmz_log("STATS upload/frame: textures mean %.0f KB max %.0f KB, buffers mean %.0f KB max %.0f KB"
-                 " | text mean %.2f ms max %.2f ms, %.1f calls/frame | images decoded %d (%.0f ms)",
+                 " | text mean %.2f ms max %.2f ms, %.1f calls/frame | images decoded %d (%.0f ms)"
+                 " | textures live %.1f MB in %u%s",
                  g_tex.sum / n / 1024, g_tex.max / 1024, g_buf.sum / n / 1024, g_buf.max / 1024, g_text.sum / n, g_text.max,
                  (double)(mvmz_c2d_stats.text_calls - g_text_calls0) / n, mvmz_image_stats.decoded - g_img0,
-                 mvmz_image_stats.decode_ms - g_img_ms0);
+                 mvmz_image_stats.decode_ms - g_img_ms0, mvmz_webgl_stats.tex_live / 1048576.0,
+                 mvmz_webgl_stats.tex_live_n, mvmz_webgl_stats.tex_oom ? " (GL out of memory seen)" : "");
     }
     if (n > 0)
         mvmz_log("STATS js gc: %d automatic (%.1f ms, longest %.1f ms), heap now %.1f MB", g_gc_n, g_gc_ms, g_gc_max,

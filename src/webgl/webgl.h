@@ -16,6 +16,11 @@ typedef struct {
     uint64_t realloc_bytes;
     uint64_t tex_bytes;   // bytes sent by texImage2D/texSubImage2D
     uint64_t buf_bytes;   // bytes sent by bufferData/bufferSubData (whole-buffer re-uploads included)
+    // Texture storage alive now (level 0 of 2D textures, as allocated by texImage2D): textures go
+    // away with deleteTexture or when their JS object is collected
+    uint64_t tex_live;
+    uint32_t tex_live_n;
+    uint32_t tex_oom;     // texImage2D calls that ran out of GL memory (before the retry)
 } MvmzWebglStats;
 
 extern MvmzWebglStats mvmz_webgl_stats;
@@ -47,3 +52,6 @@ double mvmz_webgl_time(unsigned long *calls);
 void mvmz_webgl_set_time(int on);
 // Log texture uploads from elements of at least kb (0 = off; PC: MVMZ_UPLOAD_LOG=KB).
 void mvmz_webgl_set_upload_log(double kb);
+// Called when a texture upload runs out of GL memory, before one retry: the runtime collects JS
+// garbage there, which deletes the textures of dead objects.
+void mvmz_webgl_set_oom_handler(void (*fn)(void));

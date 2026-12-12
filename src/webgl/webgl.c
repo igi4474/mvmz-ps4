@@ -59,6 +59,8 @@ typedef struct {
     // K_PROGRAM: active uniforms as reported to scripts (built at link, see build_uniforms)
     UniInfo *uni;
     int nuni;
+    // K_TEXTURE: bytes of its level-0 2D storage (counted in mvmz_webgl_stats.tex_live)
+    size_t tex_bytes;
 } GlObj;
 
 typedef struct {
@@ -130,6 +132,24 @@ static void *scratch(size_t n)
     return g_scratch;
 }
 
+// ---- live texture storage (STATS, and the runtime's texture budget)
+static void (*g_oom_handler)(void);
+static GLenum g_pending_error;   // an error other than OUT_OF_MEMORY seen by the upload check
+
+void mvmz_webgl_set_oom_handler(void (*fn)(void))
+{
+    g_oom_handler = fn;
+}
+
+static void tex_forget(GlObj *o)
+{
+    if (o->tex_bytes) {
+        mvmz_webgl_stats.tex_live -= o->tex_bytes;
+        mvmz_webgl_stats.tex_live_n--;
+        o->tex_bytes = 0;
+    }
+}
+
 static void obj_finalizer(JSRuntime *rt, JSValue val)
 {
     JSClassID cid;
@@ -140,7 +160,7 @@ static void obj_finalizer(JSRuntime *rt, JSValue val)
         GLuint n = o->name;
         switch (o->kind) {
         case K_BUFFER: glDeleteBuffers(1, &n); break;
-        case K_TEXTURE: glDeleteTextures(1, &n); break;
+        case K_TEXTURE: glDeleteTextures(1, &n); tex_forget(o); break;
         case K_FRAMEBUFFER: glDeleteFramebuffers(1, &n); break;
         case K_RENDERBUFFER: glDeleteRenderbuffers(1, &n); break;
         case K_SHADER: glDeleteShader(n); break;
@@ -629,7 +649,7 @@ static JSValue delete_obj(JSContext *ctx, JSValueConst this_val, JSValueConst v,
     unshadow(ctx, c, v);
     switch (kind) {
     case K_BUFFER: glDeleteBuffers(1, &n); break;
-    case K_TEXTURE: glDeleteTextures(1, &n); break;
+    case K_TEXTURE: glDeleteTextures(1, &n); tex_forget(o); break;
     case K_FRAMEBUFFER:
         glDeleteFramebuffers(1, &n);
         if (was_fb)   // deleting the bound framebuffer reverts to the default one
@@ -1023,6 +1043,11 @@ void mvmz_webgl_check_errors(const char *where)
 {
     static int logged;
     GLenum e;
+    if (g_pending_error && logged < 20) {
+        logged++;
+        mvmz_log("webgl: GL error 0x%04x (%s)", g_pending_error, where);
+    }
+    g_pending_error = 0;
     while ((e = glGetError()) != GL_NO_ERROR)
         if (logged < 20) {
             logged++;
@@ -2009,6 +2034,40 @@ void mvmz_webgl_set_upload_log(double kb)
     g_upload_log_kb = kb;
 }
 
+// After a glTexImage2D: records the bound 2D texture's new level-0 size; on GL_OUT_OF_MEMORY asks
+// the runtime to collect JS garbage (dead textures go) and says whether to retry once.
+static int tex_uploaded(JSContext *ctx, WglCtx *c, uint32_t target, int32_t level, size_t bytes, int retried)
+{
+    GLenum e = glGetError();
+    if (e == GL_OUT_OF_MEMORY) {
+        mvmz_webgl_stats.tex_oom++;
+        mvmz_log("webgl: texImage2D of %.1f MB out of GL memory (%s), textures live %.1f MB in %u", bytes / 1048576.0,
+                 retried ? "after a collection: giving up" : "collecting JS garbage, then once more",
+                 mvmz_webgl_stats.tex_live / 1048576.0, mvmz_webgl_stats.tex_live_n);
+        if (!retried && g_oom_handler) {
+            g_oom_handler();
+            mvmz_log("webgl: after the collection textures live %.1f MB in %u", mvmz_webgl_stats.tex_live / 1048576.0,
+                     mvmz_webgl_stats.tex_live_n);
+            return 1;
+        }
+        return 0;
+    }
+    if (e != GL_NO_ERROR)
+        g_pending_error = e;   // reported by the frame's check, as before
+    if (target != GL_TEXTURE_2D || level != 0)
+        return 0;
+    GlObj *o = JS_IsObject(c->tex2d[c->unit]) ? JS_GetOpaque(c->tex2d[c->unit], k_class_id[K_TEXTURE]) : NULL;
+    if (!o || o->deleted)
+        return 0;
+    if (!o->tex_bytes && bytes)
+        mvmz_webgl_stats.tex_live_n++;
+    else if (o->tex_bytes && !bytes)
+        mvmz_webgl_stats.tex_live_n--;
+    mvmz_webgl_stats.tex_live += bytes - o->tex_bytes;
+    o->tex_bytes = bytes;
+    return 0;
+}
+
 FN(texImage2D)
 {
     CTX;
@@ -2034,7 +2093,11 @@ FN(texImage2D)
                 px = z;
             }
         }
-        TIMED(glTexImage2D(target, level, (GLint)ifmt, w, h, border, fmt, type, px));
+        for (int retried = 0;; retried = 1) {
+            TIMED(glTexImage2D(target, level, (GLint)ifmt, w, h, border, fmt, type, px));
+            if (!tex_uploaded(ctx, c, target, level, w > 0 && h > 0 ? upload_bytes(w, h, fmt, type) : 0, retried))
+                break;
+        }
         if (px) {
             mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
             mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, fmt, type);
@@ -2049,7 +2112,12 @@ FN(texImage2D)
     int w, h;
     const uint8_t *px = source_pixels(ctx, c, argv[5], &w, &h);
     log_upload(ctx, "texImage2D", argv[5], w, h);
-    TIMED(glTexImage2D(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px));
+    for (int retried = 0;; retried = 1) {
+        TIMED(glTexImage2D(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px));
+        if (!tex_uploaded(ctx, c, target, level, w > 0 && h > 0 ? upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE) : 0,
+                          retried))
+            break;
+    }
     mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
     mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE);
     return JS_UNDEFINED;

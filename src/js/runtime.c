@@ -311,6 +311,39 @@ static void gc_observer(JSRuntime *rt, int end)
 }
 #endif
 
+// ---- texture memory: a WebGL texture goes when its JS object is collected, so with few collections
+// dead textures pile up in GL memory (mv-coffin, 2026-12-12: GL_OUT_OF_MEMORY, map tiles missing).
+// Policy "scene" collects at the end of a frame once live textures pass a budget, and every policy
+// collects at once when an upload runs out of GL memory (the binding then retries it).
+static JSRuntime *g_gc_rt;
+static uint64_t g_tex_next = (uint64_t)192 << 20;   // MVMZ_TEX_BUDGET_MB
+static uint64_t g_tex_budget = (uint64_t)192 << 20;
+
+static void gc_tex_oom(void)
+{
+    if (!g_gc_rt)
+        return;
+    double t0 = mvmz_mono_ms();
+    JS_RunGC(g_gc_rt);
+    mvmz_log("gc: GL out of memory, collected in %.1f ms", mvmz_mono_ms() - t0);
+}
+
+static void gc_tex_budget(JSRuntime *rt)
+{
+    if (g_gc_policy != MVMZ_GC_SCENE || mvmz_webgl_stats.tex_live < g_tex_next)
+        return;
+    double t0 = mvmz_mono_ms(), before = mvmz_webgl_stats.tex_live / 1048576.0;
+    JS_RunGC(rt);
+#ifdef MVMZ_QJS_BELLARD
+    gc_threshold(rt);
+#endif
+    uint64_t after = mvmz_webgl_stats.tex_live, more = (uint64_t)64 << 20;
+    // the next check waits for 64 MB more than what stayed alive (in use), at least the budget
+    g_tex_next = after + more > g_tex_budget ? after + more : g_tex_budget;
+    mvmz_log("gc: textures %.0f MB live, over %.0f MB: collected in %.1f ms, %.0f MB live now", before,
+             g_tex_budget / 1048576.0, mvmz_mono_ms() - t0, after / 1048576.0);
+}
+
 static void gc_scene_change(JSRuntime *rt)
 {
     if (!g_gc_at_frame_end)
@@ -655,8 +688,14 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     JS_SetGCObserver(gc_observer);
     gc_threshold(rt);
 #endif
+    if (getenv("MVMZ_TEX_BUDGET_MB"))
+        g_tex_budget = g_tex_next = (uint64_t)atoi(getenv("MVMZ_TEX_BUDGET_MB")) << 20;
+    g_gc_rt = rt;
+    mvmz_webgl_set_oom_handler(gc_tex_oom);
     if (g_gc_policy == MVMZ_GC_SCENE)
-        mvmz_log("gc: policy scene (collect at scene changes after a fade-out; heap may double between collections)");
+        mvmz_log("gc: policy scene (collect at scene changes after a fade-out, and when textures pass %.0f MB; heap "
+                 "may double between collections)",
+                 g_tex_budget / 1048576.0);
     while (g_exit_code < 0) {
         if (cfg->max_frames && frame >= cfg->max_frames) {
             mvmz_log("runtime: frame limit %d reached", cfg->max_frames);
@@ -698,6 +737,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         }
         mvmz_stats_frame(frame_start, js_ms, present_ms);
         gc_scene_change(rt);
+        gc_tex_budget(rt);
         take_shot();
         if (JS_IsFunction(ctx, g_after_frame)) {
             JSValue a = JS_NewInt32(ctx, frame);
@@ -730,6 +770,8 @@ out:
     g_set_pad = JS_UNDEFINED;
     mvmz_loop_free(ctx);
     sampler_uninstall(rt);
+    mvmz_webgl_set_oom_handler(NULL);
+    g_gc_rt = NULL;
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
     JS_SetDateNowFunc(NULL);
