@@ -59,7 +59,10 @@ static UiGame g_game;
 static char g_folder[256], g_title[256];
 static int g_engine;
 static int g_pad_log;                // launch.txt pad-log: log every raw button change and its mapping
-static int g_late_swap;               // launch.txt late-swap: a frame that missed its vblank swaps at once
+// At 60 fps a frame that missed its vblank swaps at once (swap interval 0) instead of waiting for
+// the next one, so a 17 ms frame costs 17 ms, not 33 (Piglet refuses interval -1). Runs 11-12: map
+// stretches at 30-45 fps went to 55-60, no tearing seen. launch.txt "vsync-strict" turns it off.
+static int g_late_swap = 1;
 static int g_swap_now = 1;            // the swap interval set now (late-swap switches between 1 and 0)
 static double g_last_swap, g_fps, g_frame_ms, g_fps_t0;
 static int g_fps_frames;
@@ -429,9 +432,8 @@ static int has_index(const char *folder)
 //   gl-time          add up the time spent in WebGL methods (MVMZ_GL_TIME=1 on the PC)
 //   pgl-buffers N    Piglet config field 0x5C (SDL sets 2; perhaps the display buffer count)
 //   pad-log          log every raw controller button change and the SDL buttons it maps to
-//   late-swap        at 60 fps, a frame that missed its vblank swaps at once (may tear) instead of
-//                    waiting for the next one (Piglet refuses swap interval -1)
-//   gc scene         collect JS garbage at faded scene changes, fewer collections in play (runtime.h)
+//   vsync-strict     every frame waits for a vblank (default: a late frame at 60 fps swaps at once)
+//   gc auto          QuickJS's own collection rule (default: policy "scene", runtime.h)
 //   upload-log KB    log each texture upload from an image or canvas of at least KB (and its file)
 //   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c)
 //   swap-probe       before the game: frames with a fixed CPU load (10, 15, 17, 20 ms), the frame
@@ -473,11 +475,14 @@ static void read_launch_file(void)
         } else if (!strcmp(opt, "pad-log")) {
             g_pad_log = 1;
             mvmz_log("launcher: launch.txt: logging controller buttons");
-        } else if (!strcmp(opt, "late-swap")) {
-            g_late_swap = 1;
-            mvmz_log("launcher: launch.txt: late frames swap without waiting for the vblank");
-        } else if (!strcmp(opt, "gc scene")) {
-            mvmz_runtime_set_gc_policy(MVMZ_GC_SCENE);
+        } else if (!strcmp(opt, "late-swap") || !strcmp(opt, "gc scene")) {
+            // the defaults since run 12; accepted so older launch.txt files still work
+        } else if (!strcmp(opt, "vsync-strict")) {
+            g_late_swap = 0;
+            mvmz_log("launcher: launch.txt: every frame waits for a vblank (late frames hold to the next one)");
+        } else if (!strcmp(opt, "gc auto")) {
+            mvmz_runtime_set_gc_policy(MVMZ_GC_AUTO);
+            mvmz_log("launcher: launch.txt: QuickJS's own collection rule");
         } else if (!strncmp(opt, "upload-log ", 11) && atof(opt + 11) > 0) {
             mvmz_webgl_set_upload_log(atof(opt + 11));
             mvmz_log("launcher: launch.txt: logging uploads of %s KB and more", opt + 11);
@@ -588,6 +593,9 @@ int mvmz_app_main(int argc, char **argv)
     ui_settings_root(MVMZ_PS4_DATA);
     ui_global_load(&g_global);
 
+    // GC policy "scene" (runtime.h): run 9 removed the 49-108 ms collections from play; launch.txt
+    // "gc auto" restores QuickJS's own rule
+    mvmz_runtime_set_gc_policy(MVMZ_GC_SCENE);
     read_launch_file();   // before the GL starts: pgl-buffers sets an SDL hint for Piglet's config
     SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO);
     MvmzGlConfig gl = {1920, 1080, 1};
