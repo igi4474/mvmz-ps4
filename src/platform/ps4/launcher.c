@@ -58,7 +58,8 @@ static UiGlobal g_global;
 static UiGame g_game;
 static char g_folder[256], g_title[256];
 static int g_engine;
-static int g_swap_interval = 1;       // accepted swap interval (FPS limit through vsync), else 0
+static int g_late_swap;               // launch.txt late-swap: a frame that missed its vblank swaps at once
+static int g_swap_now = 1;            // the swap interval set now (late-swap switches between 1 and 0)
 static double g_last_swap, g_fps, g_frame_ms, g_fps_t0;
 static int g_fps_frames;
 static SDL_GameController *g_ctl[4];
@@ -251,20 +252,27 @@ static double io_now(void *ud)
 }
 
 // ------------------------------------------------------------------ game: platform callbacks (runtime thread)
+// The FPS limit is timed (ps4_present): Piglet accepts swap intervals 2 and 3 but swaps on every
+// vblank anyway (run 10: frames stayed at 16.7 ms with "30").
 static void apply_fps_limit(void)
 {
-    int interval = 60 / (g_game.fps_limit > 0 ? g_game.fps_limit : 60);
-    g_swap_interval = mvmz_gl_set_swap_interval(interval) == 0 ? interval : 0;
-    if (!g_swap_interval)
-        mvmz_gl_set_swap_interval(1);   // pace by sleeping in present instead
-    mvmz_log("launcher: FPS limit %d (%s)", g_game.fps_limit, g_swap_interval ? "swap interval" : "timed");
+    mvmz_gl_set_swap_interval(1);
+    g_swap_now = 1;
+    mvmz_log("launcher: FPS limit %d (timed)", g_game.fps_limit);
+}
+
+// "When behind: slow down" allows the updates one displayed frame stands for (2 at 30 fps, 3 at 20)
+static int max_updates(void)
+{
+    int limit = g_game.fps_limit > 0 ? g_game.fps_limit : 60;
+    return g_game.slow_down ? (60 + limit - 1) / limit : 0;
 }
 
 static void apply_settings(void *ud)
 {
     (void)ud;
     mvmz_audio_set_master(g_global.volume / 100.0);
-    mvmz_runtime_set_max_updates(g_game.slow_down ? 1 : 0);
+    mvmz_runtime_set_max_updates(max_updates());
     static int fps_applied;
     if (fps_applied != g_game.fps_limit) {
         fps_applied = g_game.fps_limit;
@@ -315,12 +323,19 @@ static double ps4_present(void)
 {
     double t0 = mvmz_mono_ms();
     mvmz_webgl_present_ex(1920, 1080, g_global.screen, overlay, NULL);
-    if (!g_swap_interval && g_game.fps_limit < 60) {
+    if (g_game.fps_limit < 60) {
         // timed FPS limit: wait until shortly before the vblank we want, then swap on it
         double period = 1000.0 / 60 * (60 / g_game.fps_limit);
         double until = g_last_swap + period - 1000.0 / 60 + 4;
         while (mvmz_mono_ms() < until)
             usleep(1000);
+    }
+    else if (g_late_swap && g_last_swap > 0) {
+        // vsync, unless this frame has already missed its vblank: then swap at once (may tear)
+        // instead of holding it to the next one (a 17 ms frame would cost 33 ms)
+        int want = mvmz_mono_ms() - g_last_swap > 16.2 ? 0 : 1;
+        if (want != g_swap_now && SDL_GL_SetSwapInterval(want) == 0)
+            g_swap_now = want;
     }
     mvmz_gl_present();
     double now = mvmz_mono_ms();
@@ -390,6 +405,8 @@ static int has_index(const char *folder)
 //   virtual-clock    the clock advances exactly 1/60 s per frame (the PC's --virtual-clock)
 //   gl-time          add up the time spent in WebGL methods (MVMZ_GL_TIME=1 on the PC)
 //   pgl-buffers N    Piglet config field 0x5C (SDL sets 2; perhaps the display buffer count)
+//   late-swap        at 60 fps, a frame that missed its vblank swaps at once (may tear) instead of
+//                    waiting for the next one (Piglet refuses swap interval -1)
 //   gc scene         collect JS garbage at faded scene changes, fewer collections in play (runtime.h)
 //   upload-log KB    log each texture upload from an image or canvas of at least KB (and its file)
 //   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c)
@@ -429,6 +446,9 @@ static void read_launch_file(void)
             mvmz_log("launcher: launch.txt: Piglet config 0x5C = %d", atoi(opt + 12));
         } else if (!strcmp(opt, "swap-probe")) {
             g_swap_probe = 1;
+        } else if (!strcmp(opt, "late-swap")) {
+            g_late_swap = 1;
+            mvmz_log("launcher: launch.txt: late frames swap without waiting for the vblank");
         } else if (!strcmp(opt, "gc scene")) {
             mvmz_runtime_set_gc_policy(MVMZ_GC_SCENE);
         } else if (!strncmp(opt, "upload-log ", 11) && atof(opt + 11) > 0) {
@@ -610,7 +630,7 @@ int mvmz_app_main(int argc, char **argv)
              g_engine == 'Z' ? "MZ" : "MV", user_dir, g_game.fps_limit, g_game.confirm_circle ? "circle" : "cross",
              g_game.slow_down ? "slow down" : "catch up");
     mvmz_audio_set_master(g_global.volume / 100.0);
-    mvmz_runtime_set_max_updates(g_game.slow_down ? 1 : 0);
+    mvmz_runtime_set_max_updates(max_updates());
     if (dev) {
         mvmz_audio_set_device(1);
         g_audio_mode = AUDIO_GAME;
