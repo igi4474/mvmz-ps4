@@ -383,18 +383,37 @@ static int has_index(const char *folder)
            mvmz_runtime_find_index(path, idx, sizeof idx) == 0;
 }
 
-// launch.txt (test runs): the folder name it holds, if that is a game
+// launch.txt (test runs): the folder name it holds, if that is a game. Optional lines after it:
+//   test <file.js>   a test script (the PC's --test; window.__mvmzTest), e.g. tools/bench/mz-bench.js
+//   virtual-clock    the clock advances exactly 1/60 s per frame (the PC's --virtual-clock)
+//   gl-time          add up the time spent in WebGL methods (MVMZ_GL_TIME=1 on the PC)
+static char g_test_script[256];
+static int g_launch_virtual_clock;
 static int launch_file(char *name, size_t sz)
 {
     FILE *f = fopen(MVMZ_PS4_DATA "/launch.txt", "rb");
     if (!f)
         return -1;
-    char line[256] = "";
+    char line[256] = "", opt[256];
     if (fgets(line, sizeof line, f)) {
         size_t n = strcspn(line, "\r\n");
         line[n] = 0;
         while (n && (line[n - 1] == ' ' || line[n - 1] == '/'))
             line[--n] = 0;
+    }
+    while (fgets(opt, sizeof opt, f)) {
+        opt[strcspn(opt, "\r\n")] = 0;
+        if (!strncmp(opt, "test ", 5) && opt[5]) {
+            snprintf(g_test_script, sizeof g_test_script, "%s", opt + 5);
+            mvmz_log("launcher: launch.txt: test script %s", g_test_script);
+        } else if (!strcmp(opt, "virtual-clock")) {
+            g_launch_virtual_clock = 1;
+            mvmz_log("launcher: launch.txt: virtual clock");
+        } else if (!strcmp(opt, "gl-time")) {
+            mvmz_webgl_set_time(1);
+            mvmz_log("launcher: launch.txt: timing WebGL methods");
+        } else if (opt[0])
+            mvmz_log("launcher: launch.txt: unknown line \"%s\"", opt);
     }
     fclose(f);
     if (line[0] && has_index(line)) {
@@ -403,6 +422,7 @@ static int launch_file(char *name, size_t sz)
         return 0;
     }
     mvmz_log("launcher: launch.txt names \"%s\", which is not a game folder in " GAMES, line);
+    g_test_script[0] = 0;   // the picker's choice runs as usual
     return -1;
 }
 
@@ -496,6 +516,10 @@ int mvmz_app_main(int argc, char **argv)
     g_cfg.storage_file = storage;
     g_cfg.strres = 1;
     g_cfg.stats_interval = 5;
+    if (g_test_script[0] && !picker) {
+        g_cfg.test_scripts[0] = g_test_script;
+        g_cfg.virtual_clock = g_launch_virtual_clock;
+    }
     mvmz_log("launcher: game %s (%s), user folder %s, FPS limit %d, confirm %s", game_dir, g_engine == 'Z' ? "MZ" : "MV",
              user_dir, g_game.fps_limit, g_game.confirm_circle ? "circle" : "cross");
     mvmz_audio_set_master(g_global.volume / 100.0);
