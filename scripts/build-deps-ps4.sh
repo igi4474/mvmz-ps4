@@ -3,7 +3,8 @@
 # with -ffile-prefix-map so no local paths end up in the eboot. The shared toolchain in
 # /opt/pacbrew is left untouched.
 #   SDL2: PacBrew's PS4 port at the commit easyrpg-ps4 / mkxp-z-ps4 use, plus easyrpg-ps4's build
-#         fix for newer clang (patches/sdl2).
+#         fix for newer clang (patches/sdl2), and a hint for Piglet's config field 0x5C (perhaps
+#         the display buffer count; launch.txt "pgl-buffers N").
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OO="${OPENORBIS:-/opt/pacbrew/ps4/openorbis}"
@@ -18,7 +19,7 @@ if [ ! -d "$SRC/SDL2" ]; then
 fi
 git -C "$SRC/SDL2" checkout -q bf797a5315c7
 git -C "$SRC/SDL2" checkout -q -- .
-git -C "$SRC/SDL2" apply "$HERE/patches/sdl2/0001-pacbrew-newer-clang.patch"
+for p in "$HERE"/patches/sdl2/*.patch; do git -C "$SRC/SDL2" apply "$p"; done
 rm -rf "$SRC/SDL2/build-mvmz"
 # CFLAGS from the environment are added to the toolchain's own flags (setting CMAKE_C_FLAGS would
 # replace them, include paths included)

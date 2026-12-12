@@ -35,6 +35,7 @@
 #include "platform/ps4/ps4.h"
 #include "ui/music.h"
 #include "ui/ui.h"
+#include "spike/jitbench.h"
 #include "webgl/webgl.h"
 
 #define GAMES MVMZ_PS4_DATA "/games"
@@ -263,6 +264,7 @@ static void apply_settings(void *ud)
 {
     (void)ud;
     mvmz_audio_set_master(g_global.volume / 100.0);
+    mvmz_runtime_set_max_updates(g_game.slow_down ? 1 : 0);
     static int fps_applied;
     if (fps_applied != g_game.fps_limit) {
         fps_applied = g_game.fps_limit;
@@ -387,13 +389,20 @@ static int has_index(const char *folder)
 //   test <file.js>   a test script (the PC's --test; window.__mvmzTest), e.g. tools/bench/mz-bench.js
 //   virtual-clock    the clock advances exactly 1/60 s per frame (the PC's --virtual-clock)
 //   gl-time          add up the time spent in WebGL methods (MVMZ_GL_TIME=1 on the PC)
+//   pgl-buffers N    Piglet config field 0x5C (SDL sets 2; perhaps the display buffer count)
+//   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c)
+//   swap-probe       before the game: frames with a fixed CPU load (10, 15, 17, 20 ms), the frame
+//                    rate each gets through the swap (does a frame just over 16.7 ms drop to 30?)
+// Read before the GL starts (pgl-buffers); the game line is checked once the games are known.
+static char g_launch_game[256];
 static char g_test_script[256];
 static int g_launch_virtual_clock;
-static int launch_file(char *name, size_t sz)
+static int g_swap_probe, g_jit_bench;
+static void read_launch_file(void)
 {
     FILE *f = fopen(MVMZ_PS4_DATA "/launch.txt", "rb");
     if (!f)
-        return -1;
+        return;
     char line[256] = "", opt[256];
     if (fgets(line, sizeof line, f)) {
         size_t n = strcspn(line, "\r\n");
@@ -401,6 +410,7 @@ static int launch_file(char *name, size_t sz)
         while (n && (line[n - 1] == ' ' || line[n - 1] == '/'))
             line[--n] = 0;
     }
+    snprintf(g_launch_game, sizeof g_launch_game, "%s", line);
     while (fgets(opt, sizeof opt, f)) {
         opt[strcspn(opt, "\r\n")] = 0;
         if (!strncmp(opt, "test ", 5) && opt[5]) {
@@ -412,18 +422,63 @@ static int launch_file(char *name, size_t sz)
         } else if (!strcmp(opt, "gl-time")) {
             mvmz_webgl_set_time(1);
             mvmz_log("launcher: launch.txt: timing WebGL methods");
+        } else if (!strncmp(opt, "pgl-buffers ", 12) && atoi(opt + 12) > 0) {
+            SDL_SetHint("SDL_PS4_PIGLET_UNK5C", opt + 12);
+            mvmz_log("launcher: launch.txt: Piglet config 0x5C = %d", atoi(opt + 12));
+        } else if (!strcmp(opt, "swap-probe")) {
+            g_swap_probe = 1;
+        } else if (!strcmp(opt, "jit-bench")) {
+            g_jit_bench = 1;
         } else if (opt[0])
             mvmz_log("launcher: launch.txt: unknown line \"%s\"", opt);
     }
     fclose(f);
-    if (line[0] && has_index(line)) {
-        snprintf(name, sz, "%s", line);
+}
+
+static int launch_file(char *name, size_t sz)
+{
+    if (!g_launch_game[0])
+        return -1;
+    if (has_index(g_launch_game)) {
+        snprintf(name, sz, "%s", g_launch_game);
         mvmz_log("launcher: launch.txt names %s", name);
         return 0;
     }
-    mvmz_log("launcher: launch.txt names \"%s\", which is not a game folder in " GAMES, line);
+    mvmz_log("launcher: launch.txt names \"%s\", which is not a game folder in " GAMES, g_launch_game);
     g_test_script[0] = 0;   // the picker's choice runs as usual
     return -1;
+}
+
+// launch.txt swap-probe: for each CPU load, 120 frames of (spin, clear, present); the swap decides
+// the frame rate. Double buffering with vsync: any load over 16.7 ms gives 30 fps.
+static void swap_probe(void)
+{
+    static const double loads[] = {0, 10, 15, 16, 17, 18, 20, 25};
+    for (int i = 0; i < (int)(sizeof loads / sizeof loads[0]); i++) {
+        double d[120];
+        double prev = mvmz_mono_ms();
+        for (int k = 0; k < 120; k++) {
+            double t0 = mvmz_mono_ms();
+            while (mvmz_mono_ms() - t0 < loads[i]) {
+            }
+            glClearColor((float)(k & 1) * 0.1f, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            mvmz_gl_present();
+            double now = mvmz_mono_ms();
+            d[k] = now - prev;
+            prev = now;
+        }
+        double sum = 0, mx = 0;
+        int over = 0;
+        for (int k = 20; k < 120; k++) {   // the first frames settle
+            sum += d[k];
+            if (d[k] > mx)
+                mx = d[k];
+            over += d[k] > 25;
+        }
+        mvmz_log("swap-probe: load %4.1f ms -> %5.1f fps (frame mean %.2f ms, max %.2f, %d of 100 over 25 ms)",
+                 loads[i], 1000.0 * 100 / sum, sum / 100, mx, over);
+    }
 }
 
 static int run_picker(void)
@@ -467,6 +522,7 @@ int mvmz_app_main(int argc, char **argv)
     ui_settings_root(MVMZ_PS4_DATA);
     ui_global_load(&g_global);
 
+    read_launch_file();   // before the GL starts: pgl-buffers sets an SDL hint for Piglet's config
     SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO);
     MvmzGlConfig gl = {1920, 1080, 1};
     g_have_gl = mvmz_gl_create(&gl) == 0;
@@ -475,6 +531,17 @@ int mvmz_app_main(int argc, char **argv)
         mvmz_log_open(NULL);
         return 1;
     }
+    {
+        // Piglet's config as it took it (the SDL patch logs it to klog only)
+        extern bool scePigletGetConfigurationVSH(void *out_config);
+        uint32_t pc[0x88 / 4] = {0x88};
+        if (scePigletGetConfigurationVSH(pc))
+            mvmz_log("launcher: Piglet config 0x5C = %u", pc[0x5C / 4]);
+    }
+    if (g_jit_bench)
+        jitbench_run();
+    if (g_swap_probe)
+        swap_probe();
     if (ui_fonts_load("/app0/fonts") != 0 || ui_init() != 0)
         mvmz_log("launcher: UI fonts or shaders missing: the picker cannot draw text");
 
@@ -520,9 +587,11 @@ int mvmz_app_main(int argc, char **argv)
         g_cfg.test_scripts[0] = g_test_script;
         g_cfg.virtual_clock = g_launch_virtual_clock;
     }
-    mvmz_log("launcher: game %s (%s), user folder %s, FPS limit %d, confirm %s", game_dir, g_engine == 'Z' ? "MZ" : "MV",
-             user_dir, g_game.fps_limit, g_game.confirm_circle ? "circle" : "cross");
+    mvmz_log("launcher: game %s (%s), user folder %s, FPS limit %d, confirm %s, when behind %s", game_dir,
+             g_engine == 'Z' ? "MZ" : "MV", user_dir, g_game.fps_limit, g_game.confirm_circle ? "circle" : "cross",
+             g_game.slow_down ? "slow down" : "catch up");
     mvmz_audio_set_master(g_global.volume / 100.0);
+    mvmz_runtime_set_max_updates(g_game.slow_down ? 1 : 0);
     if (dev) {
         mvmz_audio_set_device(1);
         g_audio_mode = AUDIO_GAME;

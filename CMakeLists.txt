@@ -201,8 +201,9 @@ target_link_libraries(mvmz_ui PUBLIC mvmz_runtime)
 target_compile_options(mvmz_ui PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(PS4)
   # the PS4 app: picker, then one game on the runtime (src/platform/ps4/launcher.c); eboot.bin by scripts/build-ps4.sh
-  add_executable(mvmz_app src/platform/ps4/launcher.c)
+  add_executable(mvmz_app src/platform/ps4/launcher.c spike/jitbench.c)   # jitbench: launch.txt jit-bench
   target_link_libraries(mvmz_app PRIVATE mvmz_ui mvmz_runtime mvmz_ps4 m)
+  target_include_directories(mvmz_app PRIVATE ${CMAKE_SOURCE_DIR})
   target_compile_options(mvmz_app PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 if(NOT PS4)

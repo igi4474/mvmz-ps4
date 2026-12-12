@@ -1,0 +1,31 @@
+diff --git a/src/video/ps4/SDL_ps4piglet.c b/src/video/ps4/SDL_ps4piglet.c
+index 17016e3c0..32ffd5a86 100644
+--- a/src/video/ps4/SDL_ps4piglet.c
++++ b/src/video/ps4/SDL_ps4piglet.c
+@@ -186,11 +186,25 @@ int PS4_PigletInit() {
+     ps4_pgl_config.dbgPosCmd_0x40 = 1920;
+     ps4_pgl_config.dbgPosCmd_0x44 = 1080;
+     ps4_pgl_config.unk_0x5C = 2;
++    {
++        /* mvmz-ps4: the field at 0x5C is undocumented; samples set 2 and it may be the number of
++           display buffers. The hint lets the application try other values. */
++        const char *h = SDL_GetHint("SDL_PS4_PIGLET_UNK5C");
++        if (h && SDL_atoi(h) > 0)
++            ps4_pgl_config.unk_0x5C = (uint32_t)SDL_atoi(h);
++    }
+ 
+     if (!scePigletSetConfigurationVSH(&ps4_pgl_config)) {
+-        SDL_Log("PS4_PigletInit: scePigletSetConfigurationVSH failed\n");
++        SDL_Log("PS4_PigletInit: scePigletSetConfigurationVSH failed (unk_0x5C %u)\n", ps4_pgl_config.unk_0x5C);
+         return 1;
+     }
++    {
++        OrbisPglConfig got;
++        SDL_memset(&got, 0, sizeof(got));
++        got.size = sizeof(got);
++        if (scePigletGetConfigurationVSH(&got))
++            SDL_Log("PS4_PigletInit: unk_0x5C set %u, read back %u\n", ps4_pgl_config.unk_0x5C, got.unk_0x5C);
++    }
+ 
+     SDL_Log("PS4_PigletInit: Ok\n");
+ 
