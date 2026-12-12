@@ -113,10 +113,13 @@ static void report(double now)
     int calls = a.render_calls - g_a0.render_calls;
     double rms = a.render_ms - g_a0.render_ms;
     double frames_per_call = calls > 0 ? (double)(a.frames - g_a0.frames) / calls : 0;
+    static int limited0;
     mvmz_log("STATS sound decode: %d (%.1f ms, longest %.1f ms), streamed %.1f ms | audio render: %d calls, mean %.3f ms"
-             " max %.2f ms for %.2f ms of audio, late %d",
+             " max %.2f ms for %.2f ms of audio, late %d | output peak %.2f, limiter %d frames, clipped %lld samples",
              a.decodes - g_a0.decodes, a.decode_ms - g_a0.decode_ms, a.decode_max_ms, a.stream_ms - g_a0.stream_ms, calls,
-             calls > 0 ? rms / calls : 0, a.render_max_ms, frames_per_call * 1000 / MVMZ_AUDIO_RATE, a.render_late - g_a0.render_late);
+             calls > 0 ? rms / calls : 0, a.render_max_ms, frames_per_call * 1000 / MVMZ_AUDIO_RATE, a.render_late - g_a0.render_late,
+             mvmz_audio_take_stats_peak(), mvmz_audio_limited - limited0, (long long)(a.clipped - g_a0.clipped));
+    limited0 = mvmz_audio_limited;
     reset_interval(now);
 }
 

@@ -73,6 +73,8 @@ typedef struct {
     int64_t frames;
     size_t pcm_bytes;
     float peak[2];   // largest |sample| per channel of the output since the last mvmz_audio_take_peak
+    float stats_peak;   // largest |sample| of the output since the last STATS line (mvmz_audio_take_stats_peak)
+    int64_t clipped;    // output samples beyond full scale after the limiter (cut off; running total)
     // counters (running totals; the stats line reports differences)
     int decodes;                    // Ogg decodes (worker threads; read_channel: JS thread): sounds, stbvorbis chunks
     double decode_ms, decode_max_ms;   // their time; the longest single one (since the last snapshot)
@@ -85,4 +87,5 @@ extern MvmzAudioStats mvmz_audio_stats;
 void mvmz_audio_stats_snapshot(MvmzAudioStats *out);
 // Reads and resets the output peaks (tests, the PS4 overlay).
 void mvmz_audio_take_peak(float peak[2]);
+float mvmz_audio_take_stats_peak(void);   // reads and resets the STATS line's output peak
 extern int mvmz_audio_limited;   // output frames the limiter turned down (running total)

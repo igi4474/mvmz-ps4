@@ -1179,15 +1179,19 @@ void mvmz_audio_render(int16_t *out, int frames)
         if (n > frames)
             n = frames;
         float pl = mvmz_audio_stats.peak[0], pr = mvmz_audio_stats.peak[1];
+        int clipped = 0;
         for (int i = 0; i < n; i++) {
             float l = g_outL[g_out_used + i], r = g_outR[g_out_used + i];
             pl = fmaxf(pl, fabsf(l));
             pr = fmaxf(pr, fabsf(r));
+            clipped += (fabsf(l) > 1.0f) + (fabsf(r) > 1.0f);
             *out++ = to16(l);
             *out++ = to16(r);
         }
         mvmz_audio_stats.peak[0] = pl;
         mvmz_audio_stats.peak[1] = pr;
+        mvmz_audio_stats.stats_peak = fmaxf(mvmz_audio_stats.stats_peak, fmaxf(pl, pr));
+        mvmz_audio_stats.clipped += clipped;
         g_out_used += n;
         frames -= n;
     }
@@ -1199,6 +1203,15 @@ void mvmz_audio_render(int16_t *out, int frames)
     if (ms > frames_asked * 1000.0 / RATE)
         mvmz_audio_stats.render_late++;
     pthread_mutex_unlock(&g_lock);
+}
+
+float mvmz_audio_take_stats_peak(void)
+{
+    pthread_mutex_lock(&g_lock);
+    float p = mvmz_audio_stats.stats_peak;
+    mvmz_audio_stats.stats_peak = 0;
+    pthread_mutex_unlock(&g_lock);
+    return p;
 }
 
 void mvmz_audio_take_peak(float peak[2])
