@@ -24,20 +24,26 @@
       this.__rgba = null; this.__pm = null; this.__w = 0; this.__h = 0; this.__premul = false;   // straight; __pm: Canvas 2D's premultiplied copy
       if (!v) { this.complete = true; return; }
       const url = this._src;
+      // read now (a later frame), decode on a worker thread: a scene with many big images no
+      // longer stalls the game thread for the whole decode
       I.queueTask(() => {
         if (seq !== this._seq) return;   // src changed meanwhile
         const bytes = I.readBytes(url);
-        const img = bytes ? H.decodeImage(ownBuffer(bytes)) : null;
-        this.complete = true;
-        if (!img) {
-          this.naturalWidth = this.naturalHeight = 0;
-          if (!bytes) I.logOnce('img:' + url, 'image: cannot load ' + url);
-          I.fire(this, 'error');
-          return;
-        }
-        this.__rgba = img.rgba; this.__w = img.width; this.__h = img.height;
-        this.naturalWidth = img.width; this.naturalHeight = img.height;
-        I.fire(this, 'load');
+        const finish = (img) => {
+          if (seq !== this._seq) return;
+          this.complete = true;
+          if (!img) {
+            this.naturalWidth = this.naturalHeight = 0;
+            if (!bytes) I.logOnce('img:' + url, 'image: cannot load ' + url);
+            I.fire(this, 'error');
+            return;
+          }
+          this.__rgba = img.rgba; this.__w = img.width; this.__h = img.height;
+          this.naturalWidth = img.width; this.naturalHeight = img.height;
+          I.fire(this, 'load');
+        };
+        if (bytes) H.decodeImageAsync(ownBuffer(bytes), finish);
+        else finish(null);
       });
     }
     decode() {
