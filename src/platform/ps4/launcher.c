@@ -458,34 +458,46 @@ static int launch_file(char *name, size_t sz)
 
 // launch.txt swap-probe: for each CPU load, 120 frames of (spin, clear, present); the swap decides
 // the frame rate. Double buffering with vsync: any load over 16.7 ms gives 30 fps.
+// Frames with a fixed CPU load through the swap, for each swap interval: 1 (vsync: run 8 showed
+// 17 ms frames held to 30 fps, with 2 and with 3 Piglet buffers), 0 (no vsync, may tear) and
+// -1 (adaptive: vsync unless the frame is late). The game sets its own interval afterwards.
 static void swap_probe(void)
 {
     static const double loads[] = {0, 10, 15, 16, 17, 18, 20, 25};
-    for (int i = 0; i < (int)(sizeof loads / sizeof loads[0]); i++) {
-        double d[120];
-        double prev = mvmz_mono_ms();
-        for (int k = 0; k < 120; k++) {
-            double t0 = mvmz_mono_ms();
-            while (mvmz_mono_ms() - t0 < loads[i]) {
+    static const int intervals[] = {1, 0, -1};
+    for (int v = 0; v < (int)(sizeof intervals / sizeof intervals[0]); v++) {
+        if (SDL_GL_SetSwapInterval(intervals[v]) != 0) {
+            mvmz_log("swap-probe: swap interval %d refused: %s", intervals[v], SDL_GetError());
+            continue;
+        }
+        for (int i = 0; i < (int)(sizeof loads / sizeof loads[0]); i++) {
+            double d[120];
+            double prev = mvmz_mono_ms();
+            for (int k = 0; k < 120; k++) {
+                double t0 = mvmz_mono_ms();
+                while (mvmz_mono_ms() - t0 < loads[i]) {
+                }
+                glClearColor((float)(k & 1) * 0.1f, 0, 0, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+                mvmz_gl_present();
+                double now = mvmz_mono_ms();
+                d[k] = now - prev;
+                prev = now;
             }
-            glClearColor((float)(k & 1) * 0.1f, 0, 0, 1);
-            glClear(GL_COLOR_BUFFER_BIT);
-            mvmz_gl_present();
-            double now = mvmz_mono_ms();
-            d[k] = now - prev;
-            prev = now;
+            double sum = 0, mx = 0;
+            int over = 0;
+            for (int k = 20; k < 120; k++) {   // the first frames settle
+                sum += d[k];
+                if (d[k] > mx)
+                    mx = d[k];
+                over += d[k] > 25;
+            }
+            mvmz_log("swap-probe: interval %2d, load %4.1f ms -> %5.1f fps (frame mean %.2f ms, max %.2f, %d of 100 over "
+                     "25 ms)",
+                     intervals[v], loads[i], 1000.0 * 100 / sum, sum / 100, mx, over);
         }
-        double sum = 0, mx = 0;
-        int over = 0;
-        for (int k = 20; k < 120; k++) {   // the first frames settle
-            sum += d[k];
-            if (d[k] > mx)
-                mx = d[k];
-            over += d[k] > 25;
-        }
-        mvmz_log("swap-probe: load %4.1f ms -> %5.1f fps (frame mean %.2f ms, max %.2f, %d of 100 over 25 ms)",
-                 loads[i], 1000.0 * 100 / sum, sum / 100, mx, over);
     }
+    SDL_GL_SetSwapInterval(1);
 }
 
 static int run_picker(void)

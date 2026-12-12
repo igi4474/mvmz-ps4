@@ -228,3 +228,26 @@ Run-to-run spread ~10%.
 - MV 30 fps stretches (run 7): js ~15.4 ms + swap, just over a 16.7 ms frame with two display
   buffers. Test options `pgl-buffers N` and `swap-probe` check whether Piglet's field 0x5C is the
   buffer count and whether 3 buffers keep ~17 ms frames off 30 fps.
+
+### Console runs 8-9 (2026-12-12)
+- **mz-visu bench on the PS4** (virtual clock, same scenario as the PC table; ms per frame, means):
+  map update 27.8, render 24.1 (JS 18.4 + GL 5.7); battle update 16.0, render 30.9 (JS 16.0 +
+  GL 14.9). PS4/PC: update 8.2x (map) and 6.1x (battle), render JS 7.4x and 5.4x. Battle checksum
+  equal to the PC; the map checksum's last field differs (930 vs 929; to check). 30 fps needs
+  <=33 ms per frame: the map is at ~52 ms, the battle at ~47 ms. With the ~2.3x the PC table gives
+  a JIT on game JS, the map would reach ~26 ms and the battle ~29 ms (its GL share is 15 ms):
+  an estimate, not a measurement.
+- **jitbench on the PS4** (ms; PC ratios in brackets): arith interp 256, JIT 73 (3.5x; PC 2.6x),
+  native 12.6 (20x); props 231 / 66 (3.5x; 3.1x) / 12.0 (19x); calls 38 / 9.0 (4.2x; 3.5x) /
+  2.5 (15x). A template JIT gains somewhat more on Jaguar than on the PC.
+- **Swap probe:** with 2 Piglet buffers (field 0x5C = 2, SDL's default) a frame of 16 ms CPU runs
+  at 59.3 fps and one of 17 ms or more at exactly 30.0. With `pgl-buffers 3` the default
+  framebuffer reports 3 colour buffers and 16 ms frames hold 59.9 fps, but 17 ms frames still run
+  at exactly 30: Piglet's swap waits for a vblank every frame. Next: swap interval 0 and -1.
+- **GC on the PS4:** automatic collections of 49-108 ms (load and battle). With `gc scene`: none
+  during map or battle play; one collection at the map -> battle change, 118 ms at 117 MB, behind
+  the transition. Peak heap 113 MB with and without the policy.
+- One frame uploaded 169 MB of textures when the map loaded; `upload-log 4096` logged nothing in
+  run 8, so it is many smaller uploads or render-target allocations (zero-filled, counted as
+  uploads).
+- GL error 0x0501 once per run during startup (mz-visu).
