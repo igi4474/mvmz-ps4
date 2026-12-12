@@ -1,7 +1,8 @@
 # Feasibility study: JavaScriptCore with JIT on the PS4 (no code)
 
-Status: study only (user request 2026-12-12, item 2b). Nothing here has been built. Estimates
-are marked as estimates; facts measured in this project carry their source.
+Status: study written 2026-12-12 (item 2b); the user approved a trial the same day, structured
+in §11 with its go/no-go criteria. Estimates are marked as estimates; facts measured in this
+project carry their source.
 
 ## 1. Why JSC, and what it would buy
 
@@ -136,3 +137,33 @@ Sources: [PlayStation port intent (webkit-dev, 2018)](https://lists.webkit.org/p
 [PlatformPlayStation.cmake](https://webkit.googlesource.com/WebKit/+/d823d9e2eb98aad7803c654f520a4162552a5d26/Source/JavaScriptCore/PlatformPlayStation.cmake),
 [JSCOnly port (trac)](https://trac.webkit.org/wiki/JSCOnly),
 [JSCOnly becomes dependency-free except for ICU](https://lists.webkit.org/pipermail/webkit-dev/2016-April/028187.html).
+
+## 11. Trial plan and go/no-go criteria (user decision, 2026-12-12)
+
+The trial proves the speed before any binding work.
+
+**Milestone 1, JS only.** JavaScriptCore with its JIT, cross-built for the PS4 with the OpenOrbis
+toolchain, runs `tools/bench/mz-bench.js` headless: no WebGL or Canvas 2D bindings, stubs only
+(as `spike/headless` does for QuickJS). It measures mz-visu map and battle JS (update and render
+JS, same scenario and checksums as the engine table) on the console, against QuickJS running the
+same headless setup. Our bindings are not touched until this number is in.
+
+**Go/no-go criteria**, all four must hold:
+
+| | criterion | how it is measured |
+|---|---|---|
+| a | The JIT runs on the console under GoldHEN | JSC's JIT tiers report compiled code (Baseline, DFG) during the bench run; not only the interpreter (LLInt) |
+| b | Map and battle JS each at least **1.6x** faster than QuickJS on the PS4, so the battle frame lands under ~30 ms with margin | mz-bench headless on the console, both engines, same frames, battle checksums equal |
+| c | No JIT compile stall over ~**100 ms** during play | longest frame in the measured phases (after the bench's warm-up), compile work on the game thread |
+| d | Memory, with a trimmed ICU, fits next to the game with room to spare | process memory on the console during the bench: code + ICU data + JIT code + heap |
+
+**Stop rule.** If any criterion fails at the 3-week mark, the trial stops: QuickJS stays the
+engine, and the release scope becomes MV plus lighter MZ games.
+
+**Constraints.**
+- Nothing from Sony's SDK or devkit; OpenOrbis toolchain only. No firmware details in the repo.
+- QuickJS remains a build option and the fallback. When bindings move (only after a "go"), they
+  go behind an engine layer (`mvmz_js.h`, §5) instead of being rewritten in place.
+- Licences of JSC, WTF/bmalloc and ICU are checked against GPL-3.0-or-later from the pinned
+  release's own licence files and listed in `THIRD_PARTY_NOTICES.md`.
+- Order: the console results of run 12 (late-swap, GC policy, cursor-sound clipping) come first.
