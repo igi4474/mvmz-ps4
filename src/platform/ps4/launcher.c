@@ -58,6 +58,7 @@ static UiGlobal g_global;
 static UiGame g_game;
 static char g_folder[256], g_title[256];
 static int g_engine;
+static int g_pad_log;                // launch.txt pad-log: log every raw button change and its mapping
 static int g_late_swap;               // launch.txt late-swap: a frame that missed its vblank swaps at once
 static int g_swap_now = 1;            // the swap interval set now (late-swap switches between 1 and 0)
 static double g_last_swap, g_fps, g_frame_ms, g_fps_t0;
@@ -126,6 +127,28 @@ static void read_pad(SDL_GameController *c, MvmzPad *p, unsigned *ui, int *menu)
     if (p->axes[1] > 0.55f)
         *ui |= UI_B_DOWN;
     SDL_Joystick *j = SDL_GameControllerGetJoystick(c);
+    if (g_pad_log) {
+        static unsigned char prev[32];
+        static unsigned prev_ui;
+        int nb = SDL_JoystickNumButtons(j);
+        for (int b = 0; b < nb && b < 32; b++) {
+            unsigned char v = SDL_JoystickGetButton(j, b);
+            if (v != prev[b])
+                mvmz_log("pad: raw b%d %s", b, v ? "down" : "up");
+            prev[b] = v;
+        }
+        if (*ui != prev_ui) {
+            char names[160] = "";
+            for (int s = 0; s < SDL_CONTROLLER_BUTTON_MAX; s++)
+                if (SDL_GameControllerGetButton(c, (SDL_GameControllerButton)s)) {
+                    const char *n = SDL_GameControllerGetStringForButton((SDL_GameControllerButton)s);
+                    size_t l = strlen(names);
+                    snprintf(names + l, sizeof names - l, "%s%s", l ? " " : "", n ? n : "?");
+                }
+            mvmz_log("pad: controller buttons now [%s]", names);
+            prev_ui = *ui;
+        }
+    }
     if (SDL_JoystickGetButton(j, PS4_RAW_OPTIONS)) {
         p->buttons[9] = 1.0f;
         *ui |= UI_B_OPTIONS;
@@ -405,6 +428,7 @@ static int has_index(const char *folder)
 //   virtual-clock    the clock advances exactly 1/60 s per frame (the PC's --virtual-clock)
 //   gl-time          add up the time spent in WebGL methods (MVMZ_GL_TIME=1 on the PC)
 //   pgl-buffers N    Piglet config field 0x5C (SDL sets 2; perhaps the display buffer count)
+//   pad-log          log every raw controller button change and the SDL buttons it maps to
 //   late-swap        at 60 fps, a frame that missed its vblank swaps at once (may tear) instead of
 //                    waiting for the next one (Piglet refuses swap interval -1)
 //   gc scene         collect JS garbage at faded scene changes, fewer collections in play (runtime.h)
@@ -446,6 +470,9 @@ static void read_launch_file(void)
             mvmz_log("launcher: launch.txt: Piglet config 0x5C = %d", atoi(opt + 12));
         } else if (!strcmp(opt, "swap-probe")) {
             g_swap_probe = 1;
+        } else if (!strcmp(opt, "pad-log")) {
+            g_pad_log = 1;
+            mvmz_log("launcher: launch.txt: logging controller buttons");
         } else if (!strcmp(opt, "late-swap")) {
             g_late_swap = 1;
             mvmz_log("launcher: launch.txt: late frames swap without waiting for the vblank");
