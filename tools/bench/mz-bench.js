@@ -100,7 +100,10 @@
     const s = a.slice().sort((x, y) => x - y);
     const sum = a.reduce((x, y) => x + y, 0);
     const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))];
-    return { n: a.length, mean: +(sum / a.length).toFixed(3), p50: +q(0.5).toFixed(3), p90: +q(0.9).toFixed(3), max: +s[s.length - 1].toFixed(3) };
+    let at = 0;
+    for (let i = 1; i < a.length; i++) if (a[i] > a[at]) at = i;
+    return { n: a.length, mean: +(sum / a.length).toFixed(3), p50: +q(0.5).toFixed(3), p90: +q(0.9).toFixed(3), max: +s[s.length - 1].toFixed(3),
+      maxAt: at };   // index of the longest frame in the measured frames (compare engines frame for frame)
   };
 
   // called at the start of every update (= every frame)

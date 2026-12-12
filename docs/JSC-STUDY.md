@@ -167,3 +167,44 @@ engine, and the release scope becomes MV plus lighter MZ games.
 - Licences of JSC, WTF/bmalloc and ICU are checked against GPL-3.0-or-later from the pinned
   release's own licence files and listed in `THIRD_PARTY_NOTICES.md`.
 - Order: the console results of run 12 (late-swap, GC policy, cursor-sound clipping) come first.
+
+## 12. Milestone 1 results on the console (2026-12-12)
+
+JavaScriptCore (webkitgtk-2.54.4, JSCOnly, all JIT tiers, our ICU 78.3 trimmed to root/en/ja)
+runs on the PS4 under GoldHEN, cross-built with the OpenOrbis toolchain and our libc++ 18. The
+first console run crashed at JSC start-up (an abort; the build assumed 4 KB pages, the console has
+16 KB); with 16 KB pages and smaller heap/JIT reservations (`patches/webkit-06`, a 64 MB JIT
+reservation) it runs the whole bench. Trial app: `spike/jsc/jsc_trial.c`, pkg flavour `jsc`.
+
+mz-visu, `tools/bench/mz-bench.js` headless (null WebGL, stub canvas), both engines in one app
+launch, two rounds each (JSC first in this build). Milliseconds of JS per frame:
+
+| phase | | QuickJS p50 / mean / p90 | JSC p50 / mean / p90 | speed-up (p50 / mean) |
+|---|---|---|---|---|
+| map | update | 25.2 / 26.9 / 28.8 | 5.6 / 6.8 / 6.6 | 4.5x / 4.0x |
+| map | render JS | 10.4 / 16.3 / 50.4 | 2.1 / 2.5 / 4.1 | 5.0x / 6.5x |
+| battle | update | 11.3 / 14.8 / 26.7 | 4.5 / 6.7 / 11.9 | 2.5x / 2.2x |
+| battle | render JS | 11.4 / 11.8 / 12.4 | 2.7 / 2.8 / 3.1 | 4.2x / 4.2x |
+
+- Checksums equal on both engines in all four runs (map `16,24,8906,929`, battle
+  `2605061,41877,action,2`): the same game state, frame for frame.
+- Battle JS per frame (update + render, mean) drops from 26.6 ms to 9.5 ms.
+- Whole run (boot + both phases): QuickJS 81 s, JSC 31 s. Game scripts compile+run: 1.67 s vs
+  1.10 s. JSC context creation 40 ms (first) / 4 ms.
+- Longest frames in the measured phases: map update 177 ms and 318 ms (JSC rounds 1, 2), 276 ms
+  and 278 ms (QuickJS); battle update 95 / 78 ms (JSC), 162 / 164 ms (QuickJS). On the PC the
+  same frames peak at 7 ms (JSC) and 29 ms (QuickJS), so the console spike is not explained yet.
+- Peak RSS (getrusage high-water mark): 240 MB with JSC. The QuickJS figure in the same launch
+  is the JSC one (JSC ran first); QuickJS alone, in the earlier launch, peaked at 84 MB.
+
+Criteria so far:
+- (a) Evidence, not yet proof: a 2.5x to 5x speed-up is far beyond what the interpreter gives
+  (LLInt is around QuickJS speed). The next run logs JSC's compile reports per tier.
+- (b) **Met**: map 4.0x to 6.5x, battle 2.2x to 4.2x, against the 1.6x asked.
+- (c) **Open**: the longest frames above 100 ms need explaining (compile, GC or game work). The
+  next run gives the frame index of each phase's longest frame on both engines (`maxAt`), logs
+  every frame over 50 ms, and writes JSC's compile-time and GC reports into
+  `/data/mvmz-ps4/jsc-datalog.txt` with a marker per frame.
+- (d) **Open**: about 155 MB more than QuickJS in this headless setup (heap sized by JSC from the
+  machine's RAM; on the PC it reaches 375 to 430 MB). The JS heap is ~49 MB live of a ~190 MB
+  capacity on the PC; JSC's `forceRAMSize` option can cap the heap if the room is needed.

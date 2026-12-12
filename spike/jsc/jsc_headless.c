@@ -26,6 +26,32 @@ static char g_game_dir[1024], g_harness_dir[1024];
 static double g_vnow, g_total_script_ms;
 static int g_exit_requested = -1;
 
+// Set by the trial app, which sends stderr (where JSC's dataLog writes) to a file: a marker line
+// starts every frame there, so compile and GC reports can be matched to frames.
+int jsc_headless_frame_marks;
+#define SLOW_FRAME_MS 50.0
+
+// JavaScriptCore SPI (JSBasePrivate.h, not among the installed headers)
+JSObjectRef JSGetMemoryUsageStatistics(JSContextRef ctx);
+
+static double stat_num(JSContextRef ctx, JSObjectRef o, const char *name)
+{
+    JSStringRef k = JSStringCreateWithUTF8CString(name);
+    JSValueRef v = JSObjectGetProperty(ctx, o, k, NULL);
+    JSStringRelease(k);
+    return v ? JSValueToNumber(ctx, v, NULL) : -1;
+}
+
+static void log_heap(JSContextRef ctx)
+{
+    JSObjectRef st = JSGetMemoryUsageStatistics(ctx);
+    if (!st)
+        return;
+    mvmz_log("jsc_headless: JS heap %.1f MB (capacity %.1f MB, extra %.1f MB), %.0f objects",
+             stat_num(ctx, st, "heapSize") / 1048576.0, stat_num(ctx, st, "heapCapacity") / 1048576.0,
+             stat_num(ctx, st, "extraMemorySize") / 1048576.0, stat_num(ctx, st, "objectCount"));
+}
+
 // ------------------------------------------------------------------ per-phase frame statistics
 typedef struct {
     char name[64];
@@ -409,13 +435,22 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     int frame = 0;
     for (; frame < max_frames && g_exit_requested < 0; frame++) {
         double t0 = mvmz_mono_ms();
+        if (jsc_headless_frame_marks)   // JSC's own reports (compiles, GC) on stderr fall between these
+            fprintf(stderr, "== frame %d\n", frame);
         g_vnow += FRAME_MS;
         while (call_loop(ctx, loop, "runTask", g_vnow) > 0) {
         }
         call_loop(ctx, loop, "runFrame", g_vnow);
-        phase_add(mvmz_mono_ms() - t0);
+        double ms = mvmz_mono_ms() - t0;
+        phase_add(ms);
+        if (ms >= SLOW_FRAME_MS) {
+            mvmz_log("jsc_headless: slow frame %d: %.1f ms", frame, ms);
+            if (jsc_headless_frame_marks)
+                fprintf(stderr, "== slow frame %d: %.1f ms\n", frame, ms);
+        }
         call_loop(ctx, loop, "afterFrame", frame);
     }
+    log_heap(ctx);
     phase_flush();
     if (frame >= max_frames)
         mvmz_log("jsc_headless: frame limit %d reached", max_frames);

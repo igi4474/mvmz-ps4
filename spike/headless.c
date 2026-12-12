@@ -493,6 +493,8 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         double t1 = mvmz_mono_ms();
         sampler_end();
         phase_add(&g_phase, t1 - t0 - g_check_ms);
+        if (t1 - t0 - g_check_ms >= 50.0)
+            mvmz_log("headless: slow frame %d: %.1f ms", frame, t1 - t0 - g_check_ms);
         if (g_renderer)
             phase_add(&g_gpu, g_renderer->present());
         // the scenario's own work (dispatching input, bookkeeping) is outside the measured time

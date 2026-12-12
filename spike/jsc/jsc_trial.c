@@ -22,6 +22,7 @@
 #endif
 
 int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_frames);
+extern int jsc_headless_frame_marks;
 
 static long peak_rss_kb(void)
 {
@@ -34,24 +35,28 @@ static int run_all(const char *game, const char *harness, const char *bench)
     setenv("MVMZ_HEADLESS_BENCH", bench, 1);
     mvmz_log("jsc-trial: game %s, bench %s", game, bench);
     int rc = 0;
-    // JSC first: a failure in JSC shows within seconds; MVMZ_TRIAL_QJS=0 skips QuickJS
+    // QuickJS first in each round, so the peak RSS logged after its first run is its own (getrusage
+    // keeps the process high-water mark); MVMZ_TRIAL_QJS=0 skips QuickJS
     const char *qe = getenv("MVMZ_TRIAL_QJS");
     int with_qjs = !(qe && !strcmp(qe, "0"));
     for (int round = 1; round <= 2; round++) {
-        double t0 = mvmz_mono_ms();
+        double t0;
+        if (with_qjs) {
+            t0 = mvmz_mono_ms();
+            mvmz_log("jsc-trial: ---- QuickJS run %d ----", round);
+            int q = headless_run(game, harness, 20000);
+            mvmz_log("jsc-trial: QuickJS run %d exit %d in %.1f s, peak RSS %ld KB", round, q,
+                     (mvmz_mono_ms() - t0) / 1000, peak_rss_kb());
+            rc |= q;
+        }
+        t0 = mvmz_mono_ms();
         mvmz_log("jsc-trial: ---- JSC run %d ----", round);
+        if (jsc_headless_frame_marks)
+            fprintf(stderr, "== JSC run %d\n", round);
         int j = jsc_headless_run(game, harness, 20000);
         mvmz_log("jsc-trial: JSC run %d exit %d in %.1f s, peak RSS %ld KB", round, j, (mvmz_mono_ms() - t0) / 1000,
                  peak_rss_kb());
         rc |= j;
-        if (!with_qjs)
-            continue;
-        t0 = mvmz_mono_ms();
-        mvmz_log("jsc-trial: ---- QuickJS run %d ----", round);
-        int q = headless_run(game, harness, 20000);
-        mvmz_log("jsc-trial: QuickJS run %d exit %d in %.1f s, peak RSS %ld KB", round, q, (mvmz_mono_ms() - t0) / 1000,
-                 peak_rss_kb());
-        rc |= q;
     }
     mvmz_log("jsc-trial: done, %s", rc ? "with failures" : "all runs finished");
     return rc;
@@ -92,6 +97,13 @@ int mvmz_app_main(int argc, char **argv)
         fclose(f);
     }
     snprintf(g_game, sizeof g_game, MVMZ_PS4_DATA "/games/%s", name);
+    // JSC's dataLog writes to stderr: keep it in a file, with a marker per frame (jsc_headless.c), so
+    // reports asked for in jsc-trial.txt (JSC_reportCompileTimes=1, JSC_logGC=1) match frames
+    if (freopen(MVMZ_PS4_DATA "/jsc-datalog.txt", "w", stderr)) {
+        static char buf[1 << 16];
+        setvbuf(stderr, buf, _IOFBF, sizeof buf);
+        jsc_headless_frame_marks = 1;
+    }
     SDL_Init(0);
     // a 16 MB stack, as the spike app: the main thread has 2 MB
     SDL_Thread *t = SDL_CreateThreadWithStackSize(worker, "jsc-trial", 16 * 1024 * 1024, NULL);
@@ -100,6 +112,7 @@ int mvmz_app_main(int argc, char **argv)
         SDL_WaitThread(t, &rc);
     else
         mvmz_log("jsc-trial: cannot create the worker thread: %s", SDL_GetError());
+    fflush(stderr);
     mvmz_ps4_notify(rc ? "mvmz JSC trial: finished with failures (see log)" : "mvmz JSC trial: done");
     mvmz_log_open(NULL);
     return rc;
@@ -111,6 +124,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s <game dir> <harness dir> <mz-bench.js>\n", argv[0]);
         return 2;
     }
+    jsc_headless_frame_marks = getenv("MVMZ_TRIAL_MARKS") != NULL;   // as on the PS4, into stderr
     return run_all(argv[1], argv[2], argv[3]);
 }
 #endif
