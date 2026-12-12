@@ -38,6 +38,8 @@ static int g_text_calls0, g_img0;
 static double g_img_ms0;
 static MvmzAudioStats g_a0;
 static char g_where[160];      // what was on screen (mvmz_stats_set_where)
+static int g_gc_n;             // automatic JS collections in the interval (mvmz_stats_gc)
+static double g_gc_ms, g_gc_max, g_gc_heap_mb;
 
 void mvmz_stats_init(double interval_s)
 {
@@ -52,9 +54,22 @@ static int cmp_double(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+void mvmz_stats_gc(double ms, double heap_mb)
+{
+    if (ms >= 0) {
+        g_gc_n++;
+        g_gc_ms += ms;
+        if (ms > g_gc_max)
+            g_gc_max = ms;
+    }
+    g_gc_heap_mb = heap_mb;
+}
+
 static void reset_interval(double now)
 {
     g_t0 = now;
+    g_gc_n = 0;
+    g_gc_ms = g_gc_max = 0;
     g_n = 0;
     memset(&g_js, 0, sizeof g_js);
     memset(&g_present, 0, sizeof g_present);
@@ -90,6 +105,9 @@ static void report(double now)
                  (double)(mvmz_c2d_stats.text_calls - g_text_calls0) / n, mvmz_image_stats.decoded - g_img0,
                  mvmz_image_stats.decode_ms - g_img_ms0);
     }
+    if (n > 0)
+        mvmz_log("STATS js gc: %d automatic (%.1f ms, longest %.1f ms), heap now %.1f MB", g_gc_n, g_gc_ms, g_gc_max,
+                 g_gc_heap_mb);
     MvmzAudioStats a;
     mvmz_audio_stats_snapshot(&a);
     int calls = a.render_calls - g_a0.render_calls;

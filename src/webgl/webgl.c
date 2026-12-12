@@ -100,6 +100,7 @@ static int g_gl_debug;           // MVMZ_GL_DEBUG=1: log GL errors after uniform
 static int g_canvas_buffers = MAX_CANVAS_BUFFERS;   // MVMZ_CANVAS_BUFFERS=n (1 = a single buffer)
 static double g_gl_trace_ms;     // MVMZ_GL_TRACE=ms: wrap every method; log calls slower than ms
                                  // and every GL error with the method that raised it
+static double g_upload_log_kb;   // MVMZ_UPLOAD_LOG=KB: log texture uploads from elements of at least KB
 static int g_gl_time;            // MVMZ_GL_TIME=1: wrap every method; add up the time spent in them
 static double g_gl_time_ms;
 static unsigned long g_gl_time_calls;
@@ -1988,6 +1989,26 @@ static uint64_t upload_bytes(int32_t w, int32_t h, uint32_t fmt, uint32_t type)
     return (uint64_t)w * (uint64_t)h * bpp;
 }
 
+// MVMZ_UPLOAD_LOG: which element an upload came from (an image's file, or a canvas and its size)
+static void log_upload(JSContext *ctx, const char *how, JSValueConst src, int w, int h)
+{
+    double kb = (double)w * h * 4 / 1024;
+    if (g_upload_log_kb <= 0 || kb < g_upload_log_kb)
+        return;
+    JSValue v = JS_GetPropertyStr(ctx, src, "src");
+    const char *s = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+    const char *name = s ? strrchr(s, '/') : NULL;
+    mvmz_log("webgl: %s %dx%d (%.0f KB) from %s", how, w, h, kb, s ? (name ? name + 1 : s) : "a canvas");
+    if (s)
+        JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, v);
+}
+
+void mvmz_webgl_set_upload_log(double kb)
+{
+    g_upload_log_kb = kb;
+}
+
 FN(texImage2D)
 {
     CTX;
@@ -2027,6 +2048,7 @@ FN(texImage2D)
     }
     int w, h;
     const uint8_t *px = source_pixels(ctx, c, argv[5], &w, &h);
+    log_upload(ctx, "texImage2D", argv[5], w, h);
     TIMED(glTexImage2D(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px));
     mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
     mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE);
@@ -2053,6 +2075,7 @@ FN(texSubImage2D)
     int w, h;
     const uint8_t *px = source_pixels(ctx, c, argv[6], &w, &h);
     if (px) {
+        log_upload(ctx, "texSubImage2D", argv[6], w, h);
         TIMED(glTexSubImage2D(target, level, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px));
         mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE);
     }
@@ -2533,6 +2556,8 @@ int mvmz_webgl_init(JSContext *ctx)
     g_gl_debug = getenv("MVMZ_GL_DEBUG") && atoi(getenv("MVMZ_GL_DEBUG")) > 0;
     g_canvas_buffers = getenv("MVMZ_CANVAS_BUFFERS") ? atoi(getenv("MVMZ_CANVAS_BUFFERS")) : MAX_CANVAS_BUFFERS;
     g_gl_trace_ms = getenv("MVMZ_GL_TRACE") ? atof(getenv("MVMZ_GL_TRACE")) : 0;
+    if (getenv("MVMZ_UPLOAD_LOG"))
+        g_upload_log_kb = atof(getenv("MVMZ_UPLOAD_LOG"));
     g_gl_time = g_gl_time_forced || (getenv("MVMZ_GL_TIME") && atoi(getenv("MVMZ_GL_TIME")) > 0);
     g_real_flush = getenv("MVMZ_GL_FLUSH") && atoi(getenv("MVMZ_GL_FLUSH")) > 0;
     // errors left by whatever used the GL before (a previous game in the same process): logged

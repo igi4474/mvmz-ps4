@@ -1,0 +1,48 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1784,6 +1784,19 @@
+ 
+ /* end JS malloc */
+ 
++/* mvmz-ps4: the embedder can see automatic collections (pauses for STATS) and steer them */
++static void (*js_gc_observer)(JSRuntime *rt, int end);
++
++void JS_SetGCObserver(void (*fn)(JSRuntime *rt, int end))
++{
++    js_gc_observer = fn;
++}
++
++size_t JS_GetMallocSize(JSRuntime *rt)
++{
++    return rt->malloc_ctx.malloc_state.malloc_size;
++}
++
+ static void js_trigger_gc(JSRuntime *rt, size_t size)
+ {
+     BOOL force_gc;
+@@ -1798,9 +1811,13 @@
+         printf("GC: size=%" PRIu64 "\n",
+                (uint64_t)rt->malloc_ctx.malloc_state.malloc_size);
+ #endif
++        if (js_gc_observer)
++            js_gc_observer(rt, 0);
+         JS_RunGC(rt);
+         rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size +
+             (rt->malloc_ctx.malloc_state.malloc_size >> 1);
++        if (js_gc_observer)
++            js_gc_observer(rt, 1);   /* may set a new threshold */
+     }
+ }
+ 
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -371,6 +371,9 @@
+ void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
+ void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
+ void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
++/* mvmz-ps4: fn(rt, 0) before and fn(rt, 1) after each automatic collection; bytes allocated now */
++void JS_SetGCObserver(void (*fn)(JSRuntime *rt, int end));
++size_t JS_GetMallocSize(JSRuntime *rt);
+ /* use 0 to disable maximum stack size check */
+ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
+ /* should be called when changing thread to update the stack top value

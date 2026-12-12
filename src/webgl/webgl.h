@@ -45,3 +45,5 @@ char *mvmz_webgl_fix_glsl(const char *src, size_t len);
 double mvmz_webgl_time(unsigned long *calls);
 // The same as MVMZ_GL_TIME=1, for platforms without an environment (PS4 launch.txt); before init.
 void mvmz_webgl_set_time(int on);
+// Log texture uploads from elements of at least kb (0 = off; PC: MVMZ_UPLOAD_LOG=KB).
+void mvmz_webgl_set_upload_log(double kb);

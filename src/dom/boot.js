@@ -266,6 +266,10 @@
     const SM = G.SceneManager;
     if (paced || !SM || !SM._scene) return;
     paced = true;
+    if (typeof SM.onSceneStart === 'function') {   // MV and MZ: the runtime may collect then
+      const onSceneStart = SM.onSceneStart;
+      SM.onSceneStart = function () { H.sceneStarted(); return onSceneStart.apply(this, arguments); };
+    }
     if (typeof SM.determineRepeatNumber === 'function') {   // MZ
       const repeat = SM.determineRepeatNumber;
       SM.determineRepeatNumber = function (deltaTime) {

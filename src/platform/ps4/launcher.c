@@ -390,6 +390,8 @@ static int has_index(const char *folder)
 //   virtual-clock    the clock advances exactly 1/60 s per frame (the PC's --virtual-clock)
 //   gl-time          add up the time spent in WebGL methods (MVMZ_GL_TIME=1 on the PC)
 //   pgl-buffers N    Piglet config field 0x5C (SDL sets 2; perhaps the display buffer count)
+//   gc scene         collect JS garbage when a scene starts, fewer collections in play (runtime.h)
+//   upload-log KB    log each texture upload from an image or canvas of at least KB (and its file)
 //   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c)
 //   swap-probe       before the game: frames with a fixed CPU load (10, 15, 17, 20 ms), the frame
 //                    rate each gets through the swap (does a frame just over 16.7 ms drop to 30?)
@@ -427,6 +429,11 @@ static void read_launch_file(void)
             mvmz_log("launcher: launch.txt: Piglet config 0x5C = %d", atoi(opt + 12));
         } else if (!strcmp(opt, "swap-probe")) {
             g_swap_probe = 1;
+        } else if (!strcmp(opt, "gc scene")) {
+            mvmz_runtime_set_gc_policy(MVMZ_GC_SCENE);
+        } else if (!strncmp(opt, "upload-log ", 11) && atof(opt + 11) > 0) {
+            mvmz_webgl_set_upload_log(atof(opt + 11));
+            mvmz_log("launcher: launch.txt: logging uploads of %s KB and more", opt + 11);
         } else if (!strcmp(opt, "jit-bench")) {
             g_jit_bench = 1;
         } else if (opt[0])
