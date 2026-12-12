@@ -126,3 +126,50 @@
 ### Build gotcha
 - Ninja under WSL can stop with "manifest 'build.ninja' still dirty after 100 tries" after the clock
   steps back. Delete the build dir and reconfigure.
+
+## Engine comparison (2026-12-12): is a JIT engine worth porting? (DESIGN 7, risk 1)
+
+### Method (`tools/bench/`)
+- `mz-bench.js` runs before the game's scripts in any host: seeded `Math.random`, one update per
+  rendered frame (`SceneManager.determineRepeatNumber = 1`), inputs through `Input._currentState` on
+  fixed frames. It times every `SceneManager.updateMain` and every `Graphics._app.render` with a
+  real clock, and the time inside WebGL methods (ours: `MVMZ_GL_TIME=1` / `launch.txt` `gl-time`;
+  browsers: a JS wrapper on the WebGL prototypes), so render = render JS + render GL. Phases: map
+  (start map, walking a square, 300 warm-up + 600 frames), battle (troop 1, HP raised so it does not
+  end, OK every 10 frames, 300 + 900 frames). A state checksum per phase shows the hosts ran the same
+  thing: battle identical in all hosts; map differs only in `Graphics.frameCount` (frames before the
+  hooks go in).
+- `bench-chromium.mjs`: Playwright Chromium (V8, `--jitless` = Ignition only) or WebKit (WPE MiniBrowser,
+  JSC; `JSC_useJIT=0` = LLInt only). Effekseer is replaced by our runtime's stand-in in every host
+  (it would need Wasm, which V8 --jitless lacks); vorbisdecoder.js too under --jitless (unused: Chromium
+  plays Ogg). WebKit runs without sudo on libraries extracted to `~/ps4/tools/webkit-libs`
+  (`apt-get download` + `dpkg -x`; its `MiniBrowser` wrapper; `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`).
+- `run-all.sh <game> <out> [reps]` runs every host in turn; `summary.mjs <out>` makes the table.
+- Timer resolution: Chromium 0.1 ms, WebKit 1 ms (means over 600-900 frames are still usable).
+  Render GL is not comparable across hosts (Chromium queues to its GPU process; ours and WebKit
+  draw on llvmpipe/software GL synchronously): compare update and render JS only.
+
+### Result: mz-visu, Ryzen 7 7800X3D (WSL2), 2 runs each, ms per frame (out/bench-20261212)
+| host | map update | map render JS | map JS | x V8 JIT | battle update | battle render JS | battle JS | x V8 JIT |
+|---|---|---|---|---|---|---|---|---|
+| ours, Bellard QuickJS -O2 | 3.37 | 2.49 | 5.87 | 2.5 | 2.61 | 2.93 | 5.54 | 2.1 |
+| Chromium 159, V8 JIT | 1.58 | 0.72 | 2.31 | 1.0 | 1.90 | 0.77 | 2.68 | 1.0 |
+| V8 --jitless | 5.47 | 3.03 | 8.50 | 3.7 | 3.85 | 2.42 | 6.27 | 2.3 |
+| WebKit (WPE 2.x), JSC JIT | 1.14 | 0.44 | 1.57 | 0.7 | 2.29 | 0.96 | 3.25 | 1.2 |
+| JSC without JIT | 6.11 | 2.72 | 8.83 | 3.8 | 5.26 | 2.91 | 8.16 | 3.1 |
+Run-to-run spread ~10%.
+
+### What it says
+- QuickJS beats both big engines' interpreters (V8 Ignition 1.1-1.45x slower, JSC LLInt 1.5x
+  slower). Without a JIT, changing engines gains nothing.
+- A JIT is 1.7-3.7x faster than QuickJS on this workload (V8 2.1-2.5x, JSC 1.7-3.7x), less than the
+  10-30x of DESIGN 7: MZ's per-frame code is short, branchy and object-heavy, and much of a frame
+  is spent in host calls (WebGL, Canvas 2D).
+- On the PS4 (user's figures from run 8, mz-visu map): ~26 ms per update + ~18 ms render. With the
+  PC ratios (update /2.1-2.5, render JS /3-3.5) a JIT would give ~11-12 ms per update, so 2 updates
+  + render ≈ 22-25 ms + the render's GL share: 30 fps would be within reach **if** the ratios hold
+  on Jaguar (2 MB L2 per 4 cores, no L3, vs. the X3D's 96 MB L3; interpreters and JITs suffer
+  differently) **and** a JIT can run on the PS4 at all (executable memory for homebrew: not checked).
+  QuickJS's PS4/PC update ratio here is ~7.7x, more than the 3-4x expected from clock speed.
+- Not measured yet: the same benchmark on the console (needed to split the PS4 render into JS and
+  GL, and to measure the PS4/PC ratio on identical frames).

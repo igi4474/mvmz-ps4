@@ -310,3 +310,24 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   scene-load JS stalls).
 - Console: `launch.txt` renamed to `launch.txt.off` (picker shows); `mz-visu-deob` test folder is
   still in games/.
+
+### HANDOFF 2026-12-12 — engine comparison (step 1) on PC; start here
+- User's goal (2026-12-11): a steady 30 fps for heavy MZ games (mz-visu). Step 1 = measurement only:
+  JS per update and render in V8 JIT, V8 --jitless, our QuickJS, JSC with/without JIT. No engine port
+  or JIT work until the user has seen the numbers. Step 2 (alongside): profiler, GC tuning, image
+  decoding on workers, MZ GL errors.
+- Done (PC): `tools/bench/` (mz-bench.js, bench-chromium.mjs, run-all.sh, summary.mjs), runtime
+  `MVMZ_GL_TIME=1` (time inside WebGL methods), test API `realNow()`/`glTime()`. Results and method
+  in NOTES "Engine comparison": QuickJS is 2.1-2.5x slower than V8's JIT and 1.7-3.7x slower than
+  JSC's; both engines' interpreters are slower than QuickJS. Results in
+  `$MVMZ_WORK/out/bench-20261212/` (summary.txt).
+- PS4 bench support (built and packaged, not run): `launch.txt` may carry `test <file.js>`,
+  `virtual-clock`, `gl-time` after the game folder. For a console run: copy
+  `tools/bench/mz-bench.js` to `/data/mvmz-ps4/mz-bench.js` and write launch.txt as
+  `mz-visu` / `test /data/mvmz-ps4/mz-bench.js` / `virtual-clock` / `gl-time`; the `BENCH {...}` line
+  lands in log.txt, then the app quits. Package: `~/ps4/out/pkg/IV0001-MVMZ00001_00-MVMZPS4000000000.pkg`.
+- Next: review the step 1 numbers with the user; a PS4 bench run (gives the PS4 render JS/GL split
+  and the PS4/PC ratio on identical frames); then step 2.
+- WebKit: `~/ps4/tools/webkit-libs/` (libraries + MiniBrowser wrapper; Playwright webkit-2388 in
+  ~/.cache/ms-playwright).
+
