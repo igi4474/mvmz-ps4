@@ -34,3 +34,30 @@ else()
   target_include_directories(jsrun PRIVATE ${CMAKE_SOURCE_DIR})
   target_link_libraries(jsrun PRIVATE mvmz_host m)
 endif()
+
+# JSC trial (docs/JSC-STUDY.md §11): mz-bench headless on QuickJS and JavaScriptCore in one program.
+# Built only with -DMVMZ_JSC_DIR=<JavaScriptCore build dir> (spike/jsc/build-jsc-ps4.sh on the PS4,
+# a JSCOnly build on the PC); JSC, WTF, ICU and (PS4) libc++ 18 are never part of the app.
+set(MVMZ_JSC_DIR "" CACHE PATH "JavaScriptCore build dir for the JSC trial (empty: not built)")
+set(MVMZ_LIBCXX "" CACHE PATH "PS4: libc++ 18 install dir (spike/jsc/build-libcxx-ps4.sh)")
+set(MVMZ_ICU "" CACHE PATH "PS4: ICU install dir with formatting (spike/jsc/build-icu-ps4.sh)")
+if(MVMZ_JSC_DIR)
+  set(JSC_LIBS ${MVMZ_JSC_DIR}/lib/libJavaScriptCoreJIT.a ${MVMZ_JSC_DIR}/lib/libJavaScriptCore.a
+      ${MVMZ_JSC_DIR}/lib/libWTF.a ${MVMZ_JSC_DIR}/lib/libbmalloc.a)
+  add_executable(jsc_trial jsc/jsc_trial.c jsc/jsc_headless.c)
+  target_include_directories(jsc_trial PRIVATE ${MVMZ_JSC_DIR}/JavaScriptCore/Headers)
+  target_compile_definitions(jsc_trial PRIVATE MVMZ_JSC_LIB=1)
+  target_compile_options(jsc_trial PRIVATE ${SPIKE_WARN})
+  if(PS4)
+    if(NOT MVMZ_LIBCXX OR NOT MVMZ_ICU)
+      message(FATAL_ERROR "MVMZ_JSC_DIR on the PS4 needs MVMZ_LIBCXX (libc++ 18) and MVMZ_ICU")
+    endif()
+    # PacBrew's PS4 ICU lacks formatting (UCONFIG_NO_FORMATTING): our own build, same version
+    target_link_libraries(jsc_trial PRIVATE spike_lib mvmz_ps4 ${JSC_LIBS} ${MVMZ_ICU}/lib/libicui18n.a
+                          ${MVMZ_ICU}/lib/libicuuc.a ${MVMZ_ICU}/lib/libicudata.a ${MVMZ_LIBCXX}/lib/libc++.a
+                          ${MVMZ_LIBCXX}/lib/libc++abi.a unwind)
+  else()
+    # the JSC archives refer to each other both ways (the PS4 link rule groups everything already)
+    target_link_libraries(jsc_trial PRIVATE spike_lib "$<LINK_GROUP:RESCAN,${JSC_LIBS}>" icui18n icuuc icudata stdc++ atomic dl pthread m)
+  endif()
+endif()

@@ -2,11 +2,13 @@
 # Packs a PS4 package from build-ps4 (scripts/build-ps4.sh). Adapted from mkxp-z-ps4's
 # scripts/make-pkg.sh: same PkgTool flow; sce_module/libc.prx, libSceFios2.prx and
 # sce_sys/about/right.sprx come from the OpenOrbis piglet sample at package time (never in git).
-# usage: scripts/make-pkg.sh app|spike [output dir]   (default: ~/ps4/out/pkg)
+# usage: scripts/make-pkg.sh app|spike|jsc [output dir]   (default: ~/ps4/out/pkg)
 #   app:   the runtime (src/platform/ps4/launcher.c): runs the game in /data/mvmz-ps4/games
 #          named by /data/mvmz-ps4/launch.txt, else the first one.
 #   spike: the Phase 1 measurement app. Also packs the Octane benchmark (BSD-3-Clause, fetched
 #          outside the repo, MVMZ_OCTANE) and the headless harness (spike/headless).
+#   jsc:   the JSC trial (spike/jsc/jsc_trial.c, docs/JSC-STUDY.md §11): mz-bench headless on
+#          QuickJS and JavaScriptCore. Needs build-ps4 configured with MVMZ_JSC_DIR.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OO="${OPENORBIS:-/opt/pacbrew/ps4/openorbis}"
@@ -24,6 +26,9 @@ case "$FLAVOR" in
   spike)
     TITLE="mvmz-ps4 spike"; TITLE_ID="MVMZ00090"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZSPIKE0000000"
     EBOOT="$B/spike/eboot.bin"; ELF="$B/spike/spike_app" ;;
+  jsc)
+    TITLE="mvmz-ps4 JSC trial"; TITLE_ID="MVMZ00091"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZJSCTRIAL0000"
+    EBOOT="$B/spike/jsc/eboot.bin"; ELF="$B/spike/jsc_trial" ;;
   *) echo "unknown flavor $FLAVOR"; exit 1 ;;
 esac
 VERSION="01.00"
@@ -43,6 +48,12 @@ if [ "$FLAVOR" = spike ]; then
   cp "$OCT"/{base,richards,deltablue,crypto,raytrace,earley-boyer,regexp,splay,navier-stokes,box2d}.js "$OCT/LICENSE" "$OUT/spike/octane/"
   cp -r "$HERE/spike/headless" "$OUT/spike/headless"
 fi
+if [ "$FLAVOR" = jsc ]; then
+  # JSC trial (docs/JSC-STUDY.md §11): the bench and the headless harness
+  mkdir -p "$OUT/jsc"
+  cp -r "$HERE/spike/headless" "$OUT/jsc/headless"
+  cp "$HERE/tools/bench/mz-bench.js" "$OUT/jsc/"
+fi
 if [ "$FLAVOR" = app ]; then
   # UI fonts: Inter (OFL, in the repo) and the CJK fallback for game titles (WenQuanYi Micro Hei,
   # Apache-2.0 / GPLv3; from the mkxp-z checkout, MVMZ_CJK_FONT), as mkxp-z-ps4 ships it
@@ -53,7 +64,7 @@ if [ "$FLAVOR" = app ]; then
 fi
 cp "$SAMPLE/sce_module/libc.prx" "$SAMPLE/sce_module/libSceFios2.prx" "$OUT/sce_module/"
 cp "$SAMPLE/sce_sys/about/right.sprx" "$OUT/sce_sys/about/"
-if [ "$FLAVOR" = spike ]; then python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" spike; else python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png"; fi
+if [ "$FLAVOR" != app ]; then python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" spike; else python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png"; fi
 
 sfo="$OUT/sce_sys/param.sfo"
 "$PKGTOOL" sfo_new "$sfo"

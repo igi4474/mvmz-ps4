@@ -1,0 +1,31 @@
+diff --git a/libcxx/include/__config b/libcxx/include/__config
+index 8b2eaf69..fd7b20ce 100644
+--- a/libcxx/include/__config
++++ b/libcxx/include/__config
+@@ -10,6 +10,12 @@
+ #ifndef _LIBCPP___CONFIG
+ #define _LIBCPP___CONFIG
+ 
++// PS4 (OpenOrbis): the target triple says FreeBSD but the libc is musl. As in OpenOrbis' own
++// libc++ 12, libc++ takes its musl paths, not FreeBSD's (xlocale.h, strtod_l, _umtx_op).
++#ifdef __PS4__
++#  undef __FreeBSD__
++#endif
++
+ #include <__config_site>
+ 
+ #ifndef _LIBCPP_HAS_NO_PRAGMA_SYSTEM_HEADER
+diff --git a/libcxx/src/filesystem/operations.cpp b/libcxx/src/filesystem/operations.cpp
+index 6253d155..8eaae332 100644
+--- a/libcxx/src/filesystem/operations.cpp
++++ b/libcxx/src/filesystem/operations.cpp
+@@ -37,7 +37,8 @@
+ #include <fcntl.h> /* values for fchmodat */
+ #include <time.h>
+ 
+-#if __has_include(<sys/sendfile.h>)
++// PS4: <sys/sendfile.h> is FreeBSD's 7-argument sendfile, not Linux's: copy through fstream
++#if __has_include(<sys/sendfile.h>) && !defined(__PS4__)
+ #  include <sys/sendfile.h>
+ #  define _LIBCPP_FILESYSTEM_USE_SENDFILE
+ #elif defined(__APPLE__) || __has_include(<copyfile.h>)

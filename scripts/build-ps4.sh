@@ -20,3 +20,5 @@ fself() {   # fself <dir> <elf>
 }
 fself "$B" mvmz_app
 fself "$B/spike" spike_app
+# JSC trial (configured with -DMVMZ_JSC_DIR): its own eboot folder
+if [ -f "$B/spike/jsc_trial" ]; then mkdir -p "$B/spike/jsc"; cp "$B/spike/jsc_trial" "$B/spike/jsc/"; fself "$B/spike/jsc" jsc_trial; fi

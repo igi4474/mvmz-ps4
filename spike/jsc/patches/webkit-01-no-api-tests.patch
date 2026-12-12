@@ -1,0 +1,18 @@
+diff --git a/Source/cmake/OptionsJSCOnly.cmake b/Source/cmake/OptionsJSCOnly.cmake
+index bac11011..4c044e0d 100644
+--- a/Source/cmake/OptionsJSCOnly.cmake
++++ b/Source/cmake/OptionsJSCOnly.cmake
+@@ -43,11 +43,8 @@ set(ENABLE_WEBINSPECTORUI OFF)
+ set(ENABLE_WEBGL OFF)
+ set(ENABLE_WEBGPU OFF)
+ 
+-if (WIN32)
+-    set(ENABLE_API_TESTS OFF)
+-else ()
+-    set(ENABLE_API_TESTS ON)
+-endif ()
++# mvmz-ps4 trial: no API tests (gtest and TestWebKitAPI are not fetched)
++set(ENABLE_API_TESTS OFF)
+ 
+ if (WTF_CPU_ARM OR WTF_CPU_MIPS)
+     SET_AND_EXPOSE_TO_BUILD(USE_CAPSTONE TRUE)

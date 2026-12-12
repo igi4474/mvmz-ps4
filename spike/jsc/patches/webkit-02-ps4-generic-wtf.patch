@@ -1,0 +1,14 @@
+diff --git a/Source/WTF/wtf/PlatformJSCOnly.cmake b/Source/WTF/wtf/PlatformJSCOnly.cmake
+index 09d0dff8..181dc22d 100644
+--- a/Source/WTF/wtf/PlatformJSCOnly.cmake
++++ b/Source/WTF/wtf/PlatformJSCOnly.cmake
+@@ -111,7 +111,8 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "Linux")
+ 
+         unix/MemoryPressureHandlerUnix.cpp
+     )
+-elseif (CMAKE_SYSTEM_NAME MATCHES "FreeBSD")
++# PS4 (OpenOrbis, mvmz-ps4 JSC trial): FreeBSD triple, musl libc, __FreeBSD__ undefined: generic
++elseif (CMAKE_SYSTEM_NAME MATCHES "FreeBSD" AND NOT PS4)
+     list(APPEND WTF_SOURCES
+         generic/MemoryFootprintGeneric.cpp
+ 

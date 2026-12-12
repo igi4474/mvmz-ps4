@@ -330,7 +330,10 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     snprintf(g_harness_dir, sizeof g_harness_dir, "%s", harness_dir);
     if (max_frames <= 0)
         max_frames = 20000;
-    g_vnow = 0;
+    g_vnow = 0;   // every run starts fresh (the trial runs each engine twice in one process)
+    g_total_script_ms = 0;
+    g_exit_requested = -1;
+    g_phase.n = 0;
 
     JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
     JSObjectRef global = JSContextGetGlobalObject(ctx);

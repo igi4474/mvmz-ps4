@@ -1,0 +1,25 @@
+diff --git a/Source/JavaScriptCore/wasm/WasmFaultSignalHandler.cpp b/Source/JavaScriptCore/wasm/WasmFaultSignalHandler.cpp
+index 516fbdc0..aad29698 100644
+--- a/Source/JavaScriptCore/wasm/WasmFaultSignalHandler.cpp
++++ b/Source/JavaScriptCore/wasm/WasmFaultSignalHandler.cpp
+@@ -64,6 +64,12 @@ static SignalAction trapHandler(Signal signal, SigInfo& sigInfo, PlatformRegiste
+ {
+     RELEASE_ASSERT(signal == Signal::AccessFault);
+ 
++#if !HAVE(MACHINE_CONTEXT)
++    // mvmz-ps4 JSC trial (PS4): no register access from a signal context, so no fault-based traps
++    UNUSED_PARAM(sigInfo);
++    UNUSED_PARAM(context);
++    return SignalAction::NotHandled;
++#else
+     auto instructionPointer = MachineContext::instructionPointer(context);
+     if (!instructionPointer)
+         return SignalAction::NotHandled;
+@@ -128,6 +134,7 @@ static SignalAction trapHandler(Signal signal, SigInfo& sigInfo, PlatformRegiste
+         }
+     }
+     return SignalAction::NotHandled;
++#endif
+ }
+ 
+ void activateSignalingMemory()
