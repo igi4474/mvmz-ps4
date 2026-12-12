@@ -247,6 +247,7 @@
     gc: () => H.gc(),
     // real milliseconds (performance.now() is virtual under --virtual-clock)
     realNow: () => H.realNow(),
+    sampleReport: (name) => H.sampleReport(String(name)),   // MVMZ_SAMPLE: log the profile since the last report
     // ms spent inside WebGL methods so far (only with MVMZ_GL_TIME=1)
     glTime: () => H.glTime(),
     setGamepad: (index, state) => I.setGamepad(index, 'Wireless Controller (STANDARD GAMEPAD)', state),
@@ -266,6 +267,24 @@
     const SM = G.SceneManager;
     if (paced || !SM || !SM._scene) return;
     paced = true;
+    // MV's lz-string 1.3.x (it has _keyStr; 1.4 has _compress): saves compress natively (identical
+    // output; lzstring.c), a plugin's own compressToBase64 is left alone
+    const LZ = G.LZString;
+    if (LZ && typeof LZ._keyStr === 'string' && typeof LZ._compress !== 'function' && typeof LZ.compressToBase64 === 'function' &&
+        /LZString\.compress\(/.test(String(LZ.compressToBase64))) {
+      LZ.compressToBase64 = function compressToBase64(input) { return input == null ? '' : H.lzCompressToBase64(String(input)); };
+    }
+    // Scene_Map.terminate snaps and blurs the screen for a menu's background before every scene
+    // change but a battle, map transfers included, where the next map never shows it (a menu
+    // opened later takes its own snapshot when the map ends). The snapshot reads the screen back
+    // and blurs it on the CPU: ~70 ms of a transfer frame on the PC, several hundred on the PS4.
+    if (typeof SM.snapForBackground === 'function' && typeof G.Scene_Map === 'function') {
+      const snapForBackground = SM.snapForBackground;
+      SM.snapForBackground = function () {
+        if (this._nextScene && this._nextScene.constructor === G.Scene_Map && this._backgroundBitmap) return;
+        return snapForBackground.apply(this, arguments);
+      };
+    }
     if (typeof SM.changeScene === 'function') {
       // MV and MZ change scenes only once the old scene's fade has finished; after a fade-out
       // (_fadeSign -1: map transfers, battle start and end) the screen stays black while the new

@@ -15,6 +15,7 @@
 #include "host/workers.h"
 #include "js/loop.h"
 #include "js/prelude.h"
+#include "js/sampler.h"
 #include "js/stats.h"
 #include "js/strres.h"
 #include "audio/audio_js.h"
@@ -24,6 +25,7 @@
 #include "net/text.h"
 #include "nwjs/fs.h"
 #include "nwjs/hash.h"
+#include "nwjs/lzstring.h"
 #include "nwjs/zlib.h"
 #include "webgl/webgl.h"
 
@@ -332,6 +334,21 @@ static JSValue h_scene_faded(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_UNDEFINED;
 }
 
+// ---- sampling profiler (MVMZ_SAMPLE=ms, PC): test API sampleReport(name) logs the table of the
+// frames since the previous report and starts a new one
+static int g_sample_frames;
+static double g_sample_slow;   // MVMZ_SAMPLE_SLOW=ms: a table for each frame with at least ms of JS only
+
+static JSValue h_sample_report(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *name = argc ? JS_ToCString(ctx, argv[0]) : NULL;
+    sampler_report(name ? name : "report", g_sample_frames);
+    if (name)
+        JS_FreeCString(ctx, name);
+    g_sample_frames = 0;
+    return JS_UNDEFINED;
+}
+
 // menu "When behind": at most this many game updates per rendered frame (0 = the engine's rule)
 static volatile int g_max_updates;
 void mvmz_runtime_set_max_updates(int n)
@@ -473,6 +490,7 @@ static void install_host(JSContext *ctx, JSValue host)
     JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
     JS_SetPropertyStr(ctx, host, "gc", JS_NewCFunction(ctx, h_gc, "gc", 0));
     JS_SetPropertyStr(ctx, host, "realNow", JS_NewCFunction(ctx, h_real_now, "realNow", 0));
+    JS_SetPropertyStr(ctx, host, "sampleReport", JS_NewCFunction(ctx, h_sample_report, "sampleReport", 1));
     JS_SetPropertyStr(ctx, host, "maxUpdates", JS_NewCFunction(ctx, h_max_updates, "maxUpdates", 0));
     JS_SetPropertyStr(ctx, host, "sceneFaded", JS_NewCFunction(ctx, h_scene_faded, "sceneFaded", 0));
     JS_SetPropertyStr(ctx, host, "glTime", JS_NewCFunction(ctx, h_gl_time, "glTime", 0));
@@ -493,6 +511,7 @@ static void install_host(JSContext *ctx, JSValue host)
     mvmz_fs_install(ctx, host);
     mvmz_zlib_install(ctx, host);
     mvmz_hash_install(ctx, host);
+    mvmz_lzstring_install(ctx, host);
     mvmz_c2d_install(ctx, host);
     mvmz_audio_install(ctx, host);
 }
@@ -578,6 +597,8 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     JSContext *ctx = mvmz_js_new_context(rt);
     mvmz_log("runtime: QuickJS %s, game %s%s", JS_GetVersion(), g_index_dir,
              cfg->virtual_clock ? ", virtual clock" : "");
+    if (sampler_install(rt, ctx) && getenv("MVMZ_SAMPLE_SLOW"))   // MVMZ_SAMPLE set
+        g_sample_slow = atof(getenv("MVMZ_SAMPLE_SLOW"));
     if (mvmz_webgl_init(ctx) != 0) {
         mvmz_log("runtime: WebGL init failed");
         return 1;
@@ -650,6 +671,8 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
             g_vnow += FRAME_MS;
         double frame_start = mvmz_mono_ms();
         double now = rt_now();
+        sampler_begin();
+        g_sample_frames++;
         feed_pads(ctx, pf);
         mvmz_workers_drain(ctx, cfg->virtual_clock);
         mvmz_audio_js_pump(ctx, now / 1000.0);
@@ -657,7 +680,14 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         mvmz_loop_run_frame(ctx, now);
         report_rejections(ctx, 1);
         mvmz_webgl_check_errors("during the frame");
+        sampler_end();
         double js_ms = mvmz_mono_ms() - frame_start, present_ms = 0;
+        if (g_sample_slow > 0) {
+            char name[48];
+            snprintf(name, sizeof name, "slow%.0fms", js_ms);
+            sampler_report(js_ms >= g_sample_slow ? name : "", js_ms >= g_sample_slow ? 1 : 0);   // 0: discard
+            g_sample_frames = 0;
+        }
         if (pf->present)
             present_ms = pf->present();
         if (mvmz_stats_due()) {
@@ -699,6 +729,7 @@ out:
     JS_FreeValue(ctx, g_set_pad);
     g_set_pad = JS_UNDEFINED;
     mvmz_loop_free(ctx);
+    sampler_uninstall(rt);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
     JS_SetDateNowFunc(NULL);

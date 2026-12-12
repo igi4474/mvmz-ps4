@@ -1,5 +1,6 @@
-// Phase 1/2 spike: sampling profiler for the headless runs. Charges the frames' JS time to script
-// files (each plugin is one file) and to functions. See sampler.c.
+// Sampling profiler (from the Phase 1/2 spike): charges JS time to script files (each plugin is one
+// file) and to functions. The runtime samples each frame's JS when MVMZ_SAMPLE is set (PC); the
+// test API's sampleReport(name) logs the table since the previous report. See sampler.c.
 #pragma once
 #include "quickjs.h"
 

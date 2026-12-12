@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 
 #include "host/clock.h"
-#include "sampler.h"
+#include "js/sampler.h"
 #include "js/strres.h"
 #include "host/fileio.h"
 #include "host/jshost.h"

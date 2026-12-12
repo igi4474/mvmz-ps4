@@ -188,7 +188,7 @@ add_custom_command(
   COMMENT "Embedding the JS prelude"
   VERBATIM)
 add_library(mvmz_runtime STATIC
-  src/js/runtime.c src/js/loop.c src/js/stats.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c src/nwjs/zlib.c src/nwjs/hash.c
+  src/js/runtime.c src/js/loop.c src/js/stats.c src/js/sampler.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c src/nwjs/zlib.c src/nwjs/hash.c src/nwjs/lzstring.c
   src/canvas/c2d.c src/canvas/font.c src/audio/mixer.c src/audio/audio_js.c
   ${CMAKE_BINARY_DIR}/prelude_gen.c)
 target_include_directories(mvmz_runtime PUBLIC src ${CMAKE_SOURCE_DIR}/third_party)

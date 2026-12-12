@@ -1,4 +1,4 @@
-// Sampling profiler for the headless runs (MVMZ_SAMPLE=<interval ms>).
+// Sampling profiler for the runtime and the headless runs (MVMZ_SAMPLE=<interval ms>).
 //
 // Build with -DMVMZ_QJS_PROFILE=ON for unbiased numbers: QuickJS normally polls the interrupt
 // handler only every 10000 calls/backward jumps, so samples land where calls are frequent rather
