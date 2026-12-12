@@ -351,3 +351,19 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   6. Unchecked items: FPS limit 30; fast cursor sounds still clipping after the limiter fix.
   7. Delete `/data/mvmz-ps4/games/mz-visu-deob` (user allowed).
   Remove launch.txt afterwards so the picker comes back.
+
+### HANDOFF 2026-12-12 (night) — console runs 8-13 done; JSC trial approved; start here
+- Console results (NOTES "Console runs 8-9" and this list):
+  - FPS limit 30 works now (timed; Piglet ignores swap intervals above 1).
+  - late-swap (default): a late frame at 60 fps swaps at once; mv-coffin map stretches at 30-45 fps
+    went to 55-60; the user saw no tearing. `vsync-strict` turns it off.
+  - GC policy "scene" (default): no automatic collection in play; dips to ~50 fps at most.
+    `gc auto` turns it off.
+  - Cursor sounds: no clipping (STATS: 0 clipped samples, peak 0.47).
+  - Triangle works (run 13 pad-log: raw b3 -> y -> menu); run 12's miss did not recur.
+  - Scene and map change hitches (black screen) are not a priority for the user. Two fixes stay:
+    native lz-string for MV saves, no menu snapshot on map transfers.
+- New tools: profiler in the runtime (MVMZ_SAMPLE, MVMZ_SAMPLE_SLOW, build-prof with
+  MVMZ_QJS_PROFILE), STATS GC/heap/audio-clip lines, launch.txt options (see launcher.c header).
+- Next: JSC trial milestone 1 (docs/JSC-STUDY.md §11): JSC with JIT headless on the console,
+  mz-bench map and battle JS against QuickJS; go/no-go criteria a-d; stop at 3 weeks if any fails.
