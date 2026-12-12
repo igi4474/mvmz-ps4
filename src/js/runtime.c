@@ -278,10 +278,10 @@ static void stats_where(JSContext *ctx)
 }
 
 // ---- JS collections: STATS see every automatic one; policy "scene" (mvmz_runtime_set_gc_policy)
-// lets the heap grow further between automatic collections and collects when a scene starts
-// (a frame that hitches anyway, usually behind a fade) instead of in the middle of play.
+// lets the heap grow further between automatic collections and collects at a scene change after
+// a fade-out (the screen is black while the new scene loads) instead of in the middle of play.
 static int g_gc_policy;          // MVMZ_GC_*
-static int g_gc_at_frame_end;    // a scene started this frame
+static int g_gc_at_frame_end;    // a scene changed behind a fade-out this frame
 static double g_gc_t0;
 
 void mvmz_runtime_set_gc_policy(int policy)
@@ -309,7 +309,7 @@ static void gc_observer(JSRuntime *rt, int end)
 }
 #endif
 
-static void gc_scene_start(JSRuntime *rt)
+static void gc_scene_change(JSRuntime *rt)
 {
     if (!g_gc_at_frame_end)
         return;
@@ -320,13 +320,13 @@ static void gc_scene_start(JSRuntime *rt)
     JS_RunGC(rt);
 #ifdef MVMZ_QJS_BELLARD
     gc_threshold(rt);
-    mvmz_log("gc: scene start, %.1f ms, heap %.1f MB", mvmz_mono_ms() - t0, JS_GetMallocSize(rt) / 1048576.0);
+    mvmz_log("gc: scene change, %.1f ms, heap %.1f MB", mvmz_mono_ms() - t0, JS_GetMallocSize(rt) / 1048576.0);
 #else
-    mvmz_log("gc: scene start, %.1f ms", mvmz_mono_ms() - t0);
+    mvmz_log("gc: scene change, %.1f ms", mvmz_mono_ms() - t0);
 #endif
 }
 
-static JSValue h_scene_started(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+static JSValue h_scene_faded(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     g_gc_at_frame_end = 1;
     return JS_UNDEFINED;
@@ -474,7 +474,7 @@ static void install_host(JSContext *ctx, JSValue host)
     JS_SetPropertyStr(ctx, host, "gc", JS_NewCFunction(ctx, h_gc, "gc", 0));
     JS_SetPropertyStr(ctx, host, "realNow", JS_NewCFunction(ctx, h_real_now, "realNow", 0));
     JS_SetPropertyStr(ctx, host, "maxUpdates", JS_NewCFunction(ctx, h_max_updates, "maxUpdates", 0));
-    JS_SetPropertyStr(ctx, host, "sceneStarted", JS_NewCFunction(ctx, h_scene_started, "sceneStarted", 0));
+    JS_SetPropertyStr(ctx, host, "sceneFaded", JS_NewCFunction(ctx, h_scene_faded, "sceneFaded", 0));
     JS_SetPropertyStr(ctx, host, "glTime", JS_NewCFunction(ctx, h_gl_time, "glTime", 0));
     JS_SetPropertyStr(ctx, host, "setAfterFrame", JS_NewCFunction(ctx, h_set_after_frame, "setAfterFrame", 1));
     JS_SetPropertyStr(ctx, host, "memoryUsage", JS_NewCFunction(ctx, h_mem, "memoryUsage", 0));
@@ -635,7 +635,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     gc_threshold(rt);
 #endif
     if (g_gc_policy == MVMZ_GC_SCENE)
-        mvmz_log("gc: policy scene (collect at scene starts; heap may double between collections)");
+        mvmz_log("gc: policy scene (collect at scene changes after a fade-out; heap may double between collections)");
     while (g_exit_code < 0) {
         if (cfg->max_frames && frame >= cfg->max_frames) {
             mvmz_log("runtime: frame limit %d reached", cfg->max_frames);
@@ -667,7 +667,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
 #endif
         }
         mvmz_stats_frame(frame_start, js_ms, present_ms);
-        gc_scene_start(rt);
+        gc_scene_change(rt);
         take_shot();
         if (JS_IsFunction(ctx, g_after_frame)) {
             JSValue a = JS_NewInt32(ctx, frame);

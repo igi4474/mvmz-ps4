@@ -53,7 +53,8 @@ void mvmz_runtime_pause_clock(double ms);
 // catching up); 0 = the engine's own rule. Any thread; read every frame.
 void mvmz_runtime_set_max_updates(int n);
 // JS collections: MVMZ_GC_AUTO = QuickJS's rule (collect when the heap grew by half);
-// MVMZ_GC_SCENE = collect when a scene starts, and let the heap at least double (or grow 64 MB)
+// MVMZ_GC_SCENE = collect at a scene change after a fade-out (black screen), and let the heap at
+// least double (or grow 64 MB)
 // before an automatic collection. Before mvmz_runtime_run (PC: MVMZ_GC=scene).
 enum { MVMZ_GC_AUTO, MVMZ_GC_SCENE };
 void mvmz_runtime_set_gc_policy(int policy);

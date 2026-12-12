@@ -345,7 +345,8 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
      `mz-visu` / `test /data/mvmz-ps4/mz-bench.js` / `virtual-clock` / `gl-time` / `jit-bench` /
      `swap-probe` / `upload-log 4096`. BENCH, BENCHPHASE and jitbench lines land in log.txt.
   3. Second run: the same with `pgl-buffers 3` (log line "Piglet config 0x5C" shows what took).
-  4. A third run with `gc scene` (compare STATS js gc lines and memory).
+  4. A third run with `gc scene`: compare the STATS js gc lines, the heap, and whether map changes
+     still stutter (the user saw momentary drops at map changes and GC pauses).
   5. MV: play mv-coffin where it dropped to 30/24 fps; the STATS lines now say where.
   6. Unchecked items: FPS limit 30; fast cursor sounds still clipping after the limiter fix.
   7. Delete `/data/mvmz-ps4/games/mz-visu-deob` (user allowed).

@@ -266,9 +266,17 @@
     const SM = G.SceneManager;
     if (paced || !SM || !SM._scene) return;
     paced = true;
-    if (typeof SM.onSceneStart === 'function') {   // MV and MZ: the runtime may collect then
-      const onSceneStart = SM.onSceneStart;
-      SM.onSceneStart = function () { H.sceneStarted(); return onSceneStart.apply(this, arguments); };
+    if (typeof SM.changeScene === 'function') {
+      // MV and MZ change scenes only once the old scene's fade has finished; after a fade-out
+      // (_fadeSign -1: map transfers, battle start and end) the screen stays black while the new
+      // scene loads, so a collection then is not seen (the runtime may collect at frame end)
+      const changeScene = SM.changeScene;
+      SM.changeScene = function () {
+        const faded = !!(this._nextScene && this._scene && this._scene._fadeSign === -1 && !this.isCurrentSceneBusy());
+        const r = changeScene.apply(this, arguments);
+        if (faded && this._scene !== null && !this._nextScene) H.sceneFaded();
+        return r;
+      };
     }
     if (typeof SM.determineRepeatNumber === 'function') {   // MZ
       const repeat = SM.determineRepeatNumber;

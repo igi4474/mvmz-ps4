@@ -213,8 +213,13 @@ Run-to-run spread ~10%.
 - STATS name the scene, map, player tile and event count (first line of each interval), and
   report automatic JS collections (count, total, longest pause, heap). mz-visu PC: pauses of
   16-18 ms at 68-103 MB heap, so >100 ms on the PS4.
-- GC policy "scene" (test option `gc scene`, PC `MVMZ_GC=scene`): collect at scene start, heap may
-  double before an automatic collection. mz-visu PC: no automatic collection during map or battle.
+- GC policy "scene" (test option `gc scene`, PC `MVMZ_GC=scene`): collect at a scene change that
+  follows a fade-out (map transfers, battle start/end, title -> map: the screen is black while the
+  new scene loads), and let the heap at least double before an automatic collection. mz-visu PC:
+  no automatic collection during map or battle; the map -> battle change collected in 20 ms at
+  117 MB (most of the heap is live). The user's report (2026-12-12): the sudden drops and stutters
+  were momentary, at map changes or when the GC ran. Run 7 also has ~4 minutes of steady 30 fps
+  (js ~15.4 ms + an 18 ms swap wait), a separate, slow-scene problem.
 - Images decode on the worker pool (`decodeImageAsync`); `<img>` loads arrive a frame later.
 - Upload log (`upload-log KB`, PC `MVMZ_UPLOAD_LOG=KB`): names the file of each big upload. On the
   PC the mv-coffin opening reaches 15 MB per frame; the 113 MB frame of run 7 came later in the
