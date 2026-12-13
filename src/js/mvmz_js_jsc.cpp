@@ -158,15 +158,27 @@ public:
     static void destroy(JSCell *cell) { static_cast<MvmzObject *>(cell)->~MvmzObject(); }
     ~MvmzObject();
     DECLARE_INFO;
+    DECLARE_VISIT_CHILDREN;
 
     uint32_t m_class;
     void *m_priv;
+    std::atomic<size_t> m_extra {0};   // native bytes held (mjs_set_extra_memory); read by marking threads
 
 private:
     MvmzObject(VM &vm, Structure *s, uint32_t cls, void *priv) : Base(vm, s), m_class(cls), m_priv(priv) {}
 };
 }   // namespace
 const ClassInfo MvmzObject::s_info = {"Object"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(MvmzObject)};
+
+template<typename Visitor>
+void MvmzObject::visitChildrenImpl(JSCell *cell, Visitor &visitor)
+{
+    auto *o = static_cast<MvmzObject *>(cell);
+    Base::visitChildren(o, visitor);
+    if (size_t x = o->m_extra.load(std::memory_order_relaxed))
+        visitor.reportExtraMemoryVisited(x);
+}
+DEFINE_VISIT_CHILDREN(MvmzObject);
 
 #define MAX_CLASSES 64
 static struct {
@@ -289,6 +301,16 @@ extern "C" void *mjs_get_opaque(mjs_val v, mjs_class_id id)
 {
     MvmzObject *o = as_ours(v);
     return o && o->m_class == id ? o->m_priv : nullptr;
+}
+
+extern "C" void mjs_set_extra_memory(mjs_ctx *ctx, mjs_val v, size_t bytes)
+{
+    MvmzObject *o = as_ours(v);
+    if (!o)
+        return;
+    size_t old = o->m_extra.exchange(bytes, std::memory_order_relaxed);
+    if (bytes > old)
+        G(ctx)->vm().heap.reportExtraMemoryAllocated(o, bytes - old);
 }
 
 extern "C" void *mjs_get_opaque2(mjs_ctx *ctx, mjs_val v, mjs_class_id id)

@@ -664,6 +664,7 @@ static mjs_val delete_obj(mjs_ctx *ctx, mjs_val this_val, mjs_val v, int kind)
     free(o->shadow);
     o->shadow = NULL;
     o->size = 0;
+    mjs_set_extra_memory(ctx, v, 0);   // its GL storage goes now
     GLuint n = o->name;
     int was_fb = kind == K_FRAMEBUFFER && mjs_same_object(c->fb, v);
     unshadow(ctx, c, v);
@@ -758,13 +759,26 @@ FN(bindRenderbuffer)
 // since the buffer was last written re-creates the GL storage with glBufferData (the driver gives
 // it fresh memory: no wait) from the copy. Benchmark (run 2, 60 x 30 quads): 204 ms/frame with
 // bufferSubData into the in-use buffer, 0.45 ms with bufferData.
+static mjs_val bound_buffer_obj(WglCtx *c, uint32_t target)
+{
+    return target == GL_ELEMENT_ARRAY_BUFFER ? c->elem_buf : target == GL_ARRAY_BUFFER ? c->array_buf : MJS_NULL;
+}
+
 static GlObj *bound_buffer(WglCtx *c, uint32_t target)
 {
-    mjs_val v = target == GL_ELEMENT_ARRAY_BUFFER ? c->elem_buf : target == GL_ARRAY_BUFFER ? c->array_buf : MJS_NULL;
+    mjs_val v = bound_buffer_obj(c, target);
     if (!mjs_is_object(v))
         return NULL;
     GlObj *o = mjs_get_opaque(v, k_class_id[K_BUFFER]);
     return o && !o->deleted ? o : NULL;
+}
+
+// the native memory a buffer object holds (GL storage and our copy), for the JS collector
+static void buffer_extra(mjs_ctx *ctx, WglCtx *c, uint32_t target, size_t len)
+{
+    mjs_val v = bound_buffer_obj(c, target);
+    if (mjs_is_object(v))
+        mjs_set_extra_memory(ctx, v, 2 * len);
 }
 
 static void shadow_set(GlObj *o, const void *data, size_t len, uint32_t usage)
@@ -801,6 +815,7 @@ FN(bufferData)
         free(z);
         mvmz_webgl_stats.buf_bytes += (uint64_t)n;
         shadow_set(o, NULL, (size_t)n, usage);
+        buffer_extra(ctx, c, target, (size_t)n);
         return MJS_UNDEFINED;
     }
     uint8_t *p;
@@ -810,6 +825,7 @@ FN(bufferData)
     TIMED(glBufferData(target, (GLsizeiptr)len, p, usage));
     mvmz_webgl_stats.buf_bytes += len;
     shadow_set(o, p, len, usage);
+    buffer_extra(ctx, c, target, len);
     return MJS_UNDEFINED;
 }
 
@@ -888,7 +904,10 @@ FN(renderbufferStorage)
     uint32_t fmt = U(ctx, argv[1]);
     if (fmt == WEBGL_DEPTH_STENCIL)
         fmt = g_has_packed_ds ? GL_DEPTH24_STENCIL8_OES : GL_STENCIL_INDEX8;
-    glRenderbufferStorage(U(ctx, argv[0]), fmt, I(ctx, argv[2]), I(ctx, argv[3]));
+    int32_t w = I(ctx, argv[2]), h = I(ctx, argv[3]);
+    glRenderbufferStorage(U(ctx, argv[0]), fmt, w, h);
+    if (mjs_is_object(c->rb) && w > 0 && h > 0)   // for the JS collector; 4 bytes per pixel at most
+        mjs_set_extra_memory(ctx, c->rb, (size_t)w * (size_t)h * 4);
     return MJS_UNDEFINED;
 }
 
@@ -2083,6 +2102,7 @@ static int tex_uploaded(mjs_ctx *ctx, WglCtx *c, uint32_t target, int32_t level,
         mvmz_webgl_stats.tex_live_n--;
     mvmz_webgl_stats.tex_live += bytes - o->tex_bytes;
     o->tex_bytes = bytes;
+    mjs_set_extra_memory(ctx, c->tex2d[c->unit], bytes);   // for the JS collector (mvmz_js.h)
     return 0;
 }
 

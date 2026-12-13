@@ -169,6 +169,12 @@ static inline void mjs_ref_mark(mjs_rt *rt, mjs_ref *slot, mjs_mark_func *mf) { 
 static inline void *mjs_get_opaque(mjs_val v, mjs_class_id id) { return JS_GetOpaque(v, id); }
 // as mjs_get_opaque, but throws a TypeError (and returns NULL) if v is not of the class
 static inline void *mjs_get_opaque2(mjs_ctx *ctx, mjs_val v, mjs_class_id id) { return JS_GetOpaque2(ctx, v, id); }
+// the native memory an object of ours holds now (pixels, GL storage): see the JSC section. QuickJS
+// frees objects when their last reference goes, so it needs no hint.
+static inline void mjs_set_extra_memory(mjs_ctx *ctx, mjs_val obj, size_t bytes)
+{
+    (void)ctx, (void)obj, (void)bytes;
+}
 
 #else
 // =============================================================================== JavaScriptCore
@@ -202,6 +208,7 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 // the JSC side links next to the QuickJS one (one program can hold both): its own symbol names
 #define mjs_get_opaque mjs_jsc_get_opaque
 #define mjs_get_opaque2 mjs_jsc_get_opaque2
+#define mjs_set_extra_memory mjs_jsc_set_extra_memory
 #define mjs_new_string mjs_jsc_new_string
 #define mjs_get_exception mjs_jsc_get_exception
 #define mjs_clear_exception mjs_jsc_clear_exception
@@ -242,6 +249,12 @@ void mjs_jsc_ref_set(mjs_ctx *ctx, mjs_ref *slot, mjs_val v);
 void mjs_jsc_ref_clear(mjs_ctx *ctx, mjs_ref *slot);
 void *mjs_get_opaque(mjs_val v, mjs_class_id id);
 void *mjs_get_opaque2(mjs_ctx *ctx, mjs_val v, mjs_class_id id);
+// the native memory an object of ours (mjs_new_object_class) holds now, in bytes: pixels, canvas
+// surfaces, GL storage. JSC's collector sees only its own heap: a growth is reported as memory
+// allocated (it brings the next collection closer) and the total as the object's extra memory
+// each time it is marked (it counts in the heap size that paces collections), so objects holding
+// large native buffers are collected on time.
+void mjs_set_extra_memory(mjs_ctx *ctx, mjs_val obj, size_t bytes);
 mjs_val mjs_new_string(mjs_ctx *ctx, const char *s);
 mjs_val mjs_get_exception(mjs_ctx *ctx);
 void mjs_clear_exception(mjs_ctx *ctx);
