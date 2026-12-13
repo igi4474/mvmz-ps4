@@ -211,3 +211,53 @@ Criteria so far:
 - (d) **Open**: about 155 MB more than QuickJS in this headless setup (heap sized by JSC from the
   machine's RAM; on the PC it reaches 375 to 430 MB). The JS heap is ~49 MB live of a ~190 MB
   capacity on the PC; JSC's `forceRAMSize` option can cap the heap if the room is needed.
+
+### 12.1 Second console run: compile and GC reports (2026-12-13)
+
+Same build plus the in-memory dataLog (`spike/jsc/jsc_datalog.cpp`): JSC's reports go into one
+buffer under WTF's lock, with a marker per frame, and are written to `jsc-datalog.txt` after each
+JSC run. (The first attempt wrote them straight to a file; WTF writes its log unbuffered, and the
+JSC runs grew from 31 s to 90 s with frames of 4 to 7 s.) Reports on: `JSC_reportCompileTimes=1`,
+`JSC_logGC=1`. QuickJS ran first this time. With the reports on, JSC still took 31.9 s and 31.2 s
+per run (QuickJS 81.5 s, 81.4 s); speeds and checksums as in §12.
+
+Compiles per JSC run, all on the console: Baseline ~2,520, DFG ~2,620, FTL ~370 (plus one FTL
+OSR-entry compile). 20 GC cycles per run.
+
+Frames over 50 ms in the measured windows (after the warm-up; bench frames ~339 to 938 map,
+~1305 to 2204 battle): JSC 14 per run, QuickJS 105. Side by side, ms (`-`: under 50 ms):
+
+| frame | phase | JSC 1 | JSC 2 | QuickJS 1 | QuickJS 2 | in the JSC frame |
+|---|---|---|---|---|---|---|
+| 356 / 359 | map | 82 | 91 | - | - | FTL compiles (~80 ms), GC |
+| 502 | map | 89 | 98 | 284 | 286 | game work, DFG 30 to 40 ms |
+| 508 / 512 | map | 123 | 73 | 79 | 79 | GC only (slices 17 to 18 ms) |
+| 662 | map | 186 | 92 | 286 | 287 | game work + FTL 190 ms (run 1) / 153 ms |
+| 664 | map | - | 101 | 76 | 76 | FTL 113 ms, GC |
+| 822 | map | 177 | 185 | 283 | 285 | game work + FTL 190 to 206 ms |
+| 1393, 1641, 1945, 1970, 1972, 2150, 2189 | battle | 54 to 82 | 54 to 79 | 96 to 181 | 97 to 176 | game work (some FTL) |
+| 1532, 1848, 2140, 2152 | battle | 52 to 94 | 54 to 58 | - | - | GC, or FTL + GC finalize |
+
+- Most long JSC frames are the game's own heavy frames, 2x to 3x shorter than on QuickJS.
+- Frames 502, 662 and 822 are the same kind of frame (~285 ms on QuickJS). With DFG work only
+  it takes 89 to 98 ms on JSC; with 150 to 200 ms of FTL compiles it takes 177 to 186 ms. So
+  about 90 ms of those frames is compile work landing on the game thread, although JSC compiles
+  on its own threads.
+- Why: JSC sees **one core** on the console. `WTF::numberOfProcessorCores()` uses
+  `sysconf(_SC_NPROCESSORS_ONLN)` and got 1, so it starts one DFG thread, one FTL thread and one
+  GC marker (`numberOfGCMarkers=1`); on the PC it starts 2, 7 and 8. Whether the threads also
+  share the game thread's core (affinity) is not known yet.
+- Loading frames are far longer (first frame ~2.0 s, map start 1.2 s, battle start 0.76 s, all
+  full of compiles), but they fall outside the measured windows and behind a black screen.
+- Peak RSS: QuickJS alone 83.8 MB, JSC 259.5 MB in the same launch: +176 MB (includes a 32 MB
+  dataLog buffer, of which ~2 MB is touched).
+
+Criteria after this run:
+- (a) **Met**: Baseline, DFG and FTL all report compiled code on the console.
+- (b) **Met** (§12).
+- (c) **Not met yet**: in the measured windows, two map frames take 177 to 186 ms on JSC, about
+  90 ms of it FTL compile work on the game thread (the same frames take ~285 ms on QuickJS). GC
+  alone costs up to ~90 ms in one frame (508). Next run: tell JSC the core count
+  (`WTF_numberOfProcessorCores` in `jsc-trial.txt`, read before JSC starts) and log the threads'
+  CPU affinity; if the threads share one core, pin them to the others.
+- (d) **Open**: +176 MB against QuickJS; the room the game leaves is still to be measured.

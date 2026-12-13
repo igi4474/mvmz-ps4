@@ -26,9 +26,10 @@ static char g_game_dir[1024], g_harness_dir[1024];
 static double g_vnow, g_total_script_ms;
 static int g_exit_requested = -1;
 
-// Set by the trial app, which sends stderr (where JSC's dataLog writes) to a file: a marker line
-// starts every frame there, so compile and GC reports can be matched to frames.
+// Set by the trial app once JSC's dataLog goes into memory (jsc_datalog.cpp): a marker line starts
+// every frame there, so compile and GC reports can be matched to frames.
 int jsc_headless_frame_marks;
+void jsc_datalog_mark(const char *line);
 #define SLOW_FRAME_MS 50.0
 
 // JavaScriptCore SPI (JSBasePrivate.h, not among the installed headers)
@@ -435,8 +436,11 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     int frame = 0;
     for (; frame < max_frames && g_exit_requested < 0; frame++) {
         double t0 = mvmz_mono_ms();
-        if (jsc_headless_frame_marks)   // JSC's own reports (compiles, GC) on stderr fall between these
-            fprintf(stderr, "== frame %d\n", frame);
+        char mark[64];
+        if (jsc_headless_frame_marks) {   // JSC's own reports (compiles, GC) fall between these
+            snprintf(mark, sizeof mark, "== frame %d\n", frame);
+            jsc_datalog_mark(mark);
+        }
         g_vnow += FRAME_MS;
         while (call_loop(ctx, loop, "runTask", g_vnow) > 0) {
         }
@@ -445,8 +449,10 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
         phase_add(ms);
         if (ms >= SLOW_FRAME_MS) {
             mvmz_log("jsc_headless: slow frame %d: %.1f ms", frame, ms);
-            if (jsc_headless_frame_marks)
-                fprintf(stderr, "== slow frame %d: %.1f ms\n", frame, ms);
+            if (jsc_headless_frame_marks) {
+                snprintf(mark, sizeof mark, "== slow frame %d: %.1f ms\n", frame, ms);
+                jsc_datalog_mark(mark);
+            }
         }
         call_loop(ctx, loop, "afterFrame", frame);
     }
