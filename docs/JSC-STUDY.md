@@ -466,3 +466,48 @@ Peak resident (getrusage; the app's includes 512 MB of direct memory for the GPU
   QuickJS alone (+448 MB, including the 64 MB JIT reservation). Full app with JSC, estimated: about
   850 MB of 1680 MB mapped, about 510 MB resident plus the GPU's 512 MB. **Criterion (d) met**, with
   about 800 MB of mapping budget left.
+
+## 14. Go on JSC, staged; milestone 2 (user decision, 2026-12-13)
+
+**Decision:** go on JavaScriptCore, staged, with one more checkpoint before the rest of the
+bindings move. QuickJS stays a build option and the fallback.
+
+**Milestone 2 (checkpoint): the WebGL binding first.**
+- An engine layer (`src/js/mvmz_js.h`, §5) between our bindings and the engine, implemented for
+  QuickJS (today's behaviour, ctest green) and for JSC's C API.
+- The WebGL binding moves to the layer, plus the minimum the real render of mz-visu needs on JSC
+  on the console. Canvas 2D, NW.js and audio stay stubbed on JSC until the checkpoint passes.
+- Measured on the console, map and battle (mz-bench's phases): the **full frame**, two updates +
+  render + present, on JSC.
+- Measured: the **cost of one native call** through JSC's C API against QuickJS, with a
+  microbenchmark of WebGL-shaped calls.
+
+**Checkpoint criterion:** mz-visu's full frame stays under **~28 ms** on JSC on the console (margin
+under the 33 ms of 30 fps), map and battle. Only then do Canvas 2D, NW.js and audio move to JSC.
+
+**Also in milestone 2:**
+- JIT executable memory: the size of JSC's executable pool on the PS4, and whether it counts in the
+  ~1.68 GB mapping budget (§13.5). Set explicitly (64 to 128 MB) and logged.
+- With mimalloc in, retest 2 DFG compiler threads, the game thread still alone on its core: the
+  "one thread per tier" result (§12.6) came from the allocator's lock.
+- JSC, ICU and libc++ built reproducibly from a clean checkout by the repo's normal build (pinned
+  sources fetched by `scripts/fetch-deps.sh`, patches in the repo), not only by the spike scripts.
+- GPL compliance for releases: a package with JSC (LGPL) and mimalloc ships with its exact source.
+  Each GitHub release that ships JSC gets a source archive attached: the pinned WebKit release, ICU,
+  LLVM's libc++, mimalloc, all our patches and the build scripts (§14.1).
+
+**Order:** these docs; the JIT pool and DFG retest (one console run); the gl-call microbenchmark;
+the engine layer with QuickJS behind it; WebGL on it; JSC behind it; the console checkpoint. The
+build and source-archive work runs alongside. Pushed after each session.
+
+### 14.1 Source archive for releases (plan)
+
+- `scripts/make-source-archive.sh <version>` writes `mvmz-ps4-<version>-sources.tar.xz`: this repo
+  at the release tag (`git archive`), plus each third-party source exactly as the build fetched it
+  (the pinned release archives or commits from `scripts/fetch-deps.sh`, with their SHA-256), plus a
+  `SOURCES.md` listing every component, its licence, its pin and our patches against it.
+- The release checklist (docs) gets one line: attach that archive to the GitHub release next to
+  the pkg, for every release whose pkg contains JSC or mimalloc. The release notes say where the
+  source is (LGPL-2.1 §6, GPL-3.0 §6).
+- The archive must rebuild the pkg: the build from it is checked once per release from a clean
+  directory (same script the repo's build uses).
