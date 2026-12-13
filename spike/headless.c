@@ -394,14 +394,17 @@ static int call_loop(JSContext *ctx, JSValueConst loop, const char *name, double
     return out;
 }
 
-// benchFrame(phase, update ms, render ms): mz-bench's measured frames (spike/fullframe.c)
+// benchFrame(phase, update ms, render ms, measured): mz-bench's phase frames (spike/fullframe.c)
 static JSValue h_bench_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     const char *phase = JS_ToCString(ctx, argv[0]);
     double u = 0, r = 0;
+    int measured = 1;
     JS_ToFloat64(ctx, &u, argv[1]);
     JS_ToFloat64(ctx, &r, argv[2]);
-    if (fullframe_bench(phase ? phase : "?", u, r))
+    if (argc > 3)
+        JS_ToInt32(ctx, &measured, argv[3]);
+    if (fullframe_bench(phase ? phase : "?", u, r, measured))
         take_shot(phase ? phase : "bench");   // the first measured frame (same frame on every engine)
     JS_FreeCString(ctx, phase);
     return JS_UNDEFINED;
@@ -439,7 +442,9 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     JS_SetPropertyStr(ctx, host, "phase", JS_NewCFunction(ctx, h_phase, "phase", 1));
     JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
     JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
-    JS_SetPropertyStr(ctx, host, "benchFrame", JS_NewCFunction(ctx, h_bench_frame, "benchFrame", 3));
+    JS_SetPropertyStr(ctx, host, "benchFrame", JS_NewCFunction(ctx, h_bench_frame, "benchFrame", 4));
+    if (getenv("MVMZ_BENCH_CFG"))
+        JS_SetPropertyStr(ctx, host, "benchCfg", JS_NewString(ctx, getenv("MVMZ_BENCH_CFG")));
     if (g_program_check && !g_renderer)
         JS_SetPropertyStr(ctx, host, "checkProgram", JS_NewCFunction(ctx, h_check_program, "checkProgram", 2));
 #ifdef MVMZ_PS4

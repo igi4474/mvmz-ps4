@@ -48,6 +48,7 @@
   let frame = 0;            // updates since the hooks went in
   let upd = 0, ren = 0, rgl = 0, ugl = 0;   // ms of the current frame (r/u: in WebGL methods)
   let rec = null;           // {u: [], r: [], rgl: [], ugl: []} while measuring
+  let tag = null;           // the bench phase of the frame being run: {name, measured} (warm-up: false)
   const held = {};          // input name -> frame it is released
   const press = (name, frames) => { held[name] = frame + (frames || 3); };
 
@@ -141,6 +142,7 @@
       if (loopI === P.warm) rec = { u: [], r: [], ugl: [], rgl: [] };
       s.driver(loopI);
       loopI++;
+      tag = loopI <= s.loop ? { name: s.name, measured: rec !== null } : null;
       if (loopI === 1) console.log('BENCHLOG measuring ' + s.name + ' at frame ' + frame + ' (' + Math.round(realNow()) + ' ms)');
       if (loopI > s.loop) {
         results.phases[s.name] = { update: stats(rec.u), render: stats(rec.r), updateGl: stats(rec.ugl), renderGl: stats(rec.rgl),
@@ -153,6 +155,7 @@
       }
       return;
     }
+    tag = null;
     if (s.every) s.every(frame);
     if (s.cond()) {
       if (s.what) console.log('BENCHLOG ' + s.what + ' at frame ' + frame + ' (' + Math.round(realNow()) + ' ms)');
@@ -175,8 +178,8 @@
     SceneManager.updateMain = function () {
       // the previous frame is complete here: record it
       if (rec && frame > 0) { rec.u.push(upd); rec.r.push(ren); rec.ugl.push(ugl); rec.rgl.push(rgl); }
-      // headless hosts: each measured frame, to add the present (spike/fullframe.c)
-      if (rec && frame > 0 && T && T.frame) T.frame(steps[step].name, upd, ren);
+      // headless hosts: each frame of a phase, warm-up included, to add the present (spike/fullframe.c)
+      if (tag && T && T.frame) T.frame(tag.name, upd, ren, tag.measured);
       upd = ren = ugl = rgl = 0;
       frame++;
       tick();

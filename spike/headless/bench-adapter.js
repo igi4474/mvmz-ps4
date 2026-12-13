@@ -10,9 +10,11 @@
     glTime: () => 0,            // no time in GL measured here
     exit: (code) => H.exit(code | 0),
     log: (s) => H.log(String(s)),
-    // each measured frame's update and render ms, for the full-frame figure (spike/fullframe.c)
-    frame: H.benchFrame ? (phase, u, r) => H.benchFrame(String(phase), +u, +r) : undefined,
+    // each phase frame's update and render ms, for the full-frame figure (spike/fullframe.c)
+    frame: H.benchFrame ? (phase, u, r, measured) => H.benchFrame(String(phase), +u, +r, measured ? 1 : 0) : undefined,
   };
+  // MVMZ_BENCH_CFG (JSON, e.g. {"mapFrames":2700}): mz-bench's phase lengths
+  if (H.benchCfg) globalThis.__BENCH_CFG = JSON.parse(H.benchCfg);
   // JSC's console prints nothing without a client: both engines log through the host
   const out = (...a) => H.log(a.map(String).join(' '));
   globalThis.console = { log: out, info: out, warn: out, error: out, debug: out, trace: out };

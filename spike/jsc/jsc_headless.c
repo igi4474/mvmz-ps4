@@ -350,12 +350,13 @@ HOST_FN(h_shot)
     return JSValueMakeUndefined(ctx);
 }
 
-// benchFrame(phase, update ms, render ms): mz-bench's measured frames (spike/fullframe.c)
+// benchFrame(phase, update ms, render ms, measured): mz-bench's phase frames (spike/fullframe.c)
 HOST_FN(h_bench_frame)
 {
     char *phase = argc ? to_utf8(ctx, argv[0]) : NULL;
     if (fullframe_bench(phase ? phase : "?", argc > 1 ? JSValueToNumber(ctx, argv[1], NULL) : 0,
-                        argc > 2 ? JSValueToNumber(ctx, argv[2], NULL) : 0))
+                        argc > 2 ? JSValueToNumber(ctx, argv[2], NULL) : 0,
+                        argc > 3 ? JSValueToBoolean(ctx, argv[3]) : 1))
         take_shot(phase ? phase : "bench");   // the first measured frame (same frame on every engine)
     free(phase);
     return JSValueMakeUndefined(ctx);
@@ -421,6 +422,11 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     set_fn(ctx, host, "exit", h_exit);
     set_fn(ctx, host, "shot", h_shot);
     set_fn(ctx, host, "benchFrame", h_bench_frame);
+    if (getenv("MVMZ_BENCH_CFG")) {
+        JSStringRef cfg = JSStringCreateWithUTF8CString(getenv("MVMZ_BENCH_CFG"));
+        set_value(ctx, host, "benchCfg", JSValueMakeString(ctx, cfg));
+        JSStringRelease(cfg);
+    }
     JSStringRef plat = JSStringCreateWithUTF8CString(
 #ifdef MVMZ_PS4
         "ps4"
