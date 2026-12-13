@@ -15,6 +15,10 @@
 
 #include "host/clock.h"
 #include "host/log.h"
+
+// mvmz_js_jsc.cpp: the RAM size JSC's heap sizing uses (JSC_forceRAMSize, else the system's)
+double mjs_jsc_ram_mb(void);
+unsigned long long mjs_jsc_system_ram(void);
 #include "spike/headless.h"
 #ifdef MVMZ_PS4
 #include <SDL.h>
@@ -97,6 +101,8 @@ static int run_all(const char *game, const char *harness, const char *bench)
             mvmz_log("jsc-trial: JSC log %ld bytes to %s", jsc_datalog_save(g_datalog_path), g_datalog_path);
         mvmz_log("jsc-trial: JSC run %d exit %d in %.1f s, peak RSS %ld KB", round, j, (mvmz_mono_ms() - t0) / 1000,
                  peak_rss_kb());
+        mvmz_log("jsc-trial: JSC sized its heap for %.0f MB of RAM (system %.0f MB)", mjs_jsc_ram_mb(),
+                 (double)mjs_jsc_system_ram() / 1048576.0);
 #ifdef MVMZ_PS4
         jsc_cpus_log("game thread after the JSC run");
         mvmz_ps4_mem_report_peak("after the JSC run");   // with the JIT pool's mapping (memstat.c)

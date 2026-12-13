@@ -318,11 +318,14 @@ extern "C" void *mjs_get_opaque(mjs_val v, mjs_class_id id)
 
 extern "C" void mjs_set_extra_memory(mjs_ctx *ctx, mjs_val v, size_t bytes)
 {
-    // MVMZ_JSC_EXTRA_MEMORY=0: not reported (to measure what it changes, docs/JSC-STUDY.md)
+    // Off unless MVMZ_JSC_EXTRA_MEMORY=1. Run I (docs/JSC-STUDY.md §14.5): JSC counts reported
+    // memory as heap size, and most of it (textures in use) stays alive, so each full collection
+    // set a larger budget and dead images in ArrayBuffers waited longer: mapped peak 1186 MB with
+    // it, 930 MB without. Dead textures are collected by the runtime's texture budget instead.
     static int off = -1;
     if (off < 0) {
         const char *e = getenv("MVMZ_JSC_EXTRA_MEMORY");
-        off = e && !strcmp(e, "0");
+        off = !(e && !strcmp(e, "1"));
     }
     MvmzObject *o = as_ours(v);
     if (!o || off)
@@ -773,6 +776,15 @@ extern "C" mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, siz
 }
 
 // ------------------------------------------------------------------ the engine
+// The RAM size JSC sizes its heap for (JSC_forceRAMSize, else the system's figure), in MB
+extern "C" double mjs_jsc_ram_mb(void)
+{
+    const char *force = getenv("JSC_forceRAMSize");
+    return (force && atof(force) > 0 ? atof(force) : static_cast<double>(WTF::ramSize())) / 1048576.0;
+}
+
+extern "C" unsigned long long mjs_jsc_system_ram(void) { return WTF::ramSize(); }
+
 extern "C" mjs_ctx *mjs_new_engine(void)
 {
     // JSC reads its options (JSC_<name>) when the first context is created. The executable pool

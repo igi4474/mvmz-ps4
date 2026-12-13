@@ -711,3 +711,44 @@ same `__eh_frame_*` symbols, prefix map), and `scripts/release-scan.sh` checks e
 
 Local paths in the JSC binaries (from the toolchain's prebuilt libunwind): fixed, see below.
 
+
+### 14.5 Run I: slow frames after warm-up, GL storage reported to the GC, the GL errors (console, 2026-12-13)
+
+mz-visu headless with rendering, JSC only, phases of 2700 frames (90 s) after 300 frames of
+warm-up. I1: GL storage and audio PCM reported to JSC (`mjs_set_extra_memory`); I2: not reported
+(as run H); I3: both engines, 600/900 frames, every WebGL call checked for GL errors.
+
+| | I1 (reported) | I2 (not reported) |
+|---|---|---|
+| map: full frame mean / p50 / p99 (ms) | 21.9 / 20.9 / 44.7 | 21.4 / 20.9 / 33.2 |
+| map: frames > 33.3 ms, first 10 s / after | 14 of 278 / 61 of 2722 (39.5 per minute) | 19 of 286 / 26 of 2714 (17.0 per minute) |
+| battle: full frame mean / p50 / p99 | 22.6 / 20.3 / 70.2 | 22.0 / 20.3 / 62.7 |
+| battle: frames > 33.3 ms, first 10 s / after | 41 of 267 / 96 of 2733 (61.3 per minute) | 31 of 275 / 55 of 2725 (35.7 per minute) |
+| mapped (flexible) peak | 1186 MB | 930 MB |
+| mimalloc allocated peak | 720 MB | 499 MB |
+| JS heap at the end (extra) | 220 MB (198) | 102 MB (79) |
+
+- **Slow frames after warm-up: well over a handful per minute** (I2: 17 on the map, 36 in
+  battle). Reported to the user before any tuning. What they are:
+  - periodic, from the scenario: on the map one frame of 80-113 ms every 160 frames (5.3 s;
+    463, 623, 783, ... 2543), in battle every 124 frames (388, 512, 636, 760, ...). JSC's log has no
+    collection in them and only a few small Baseline compiles on the game thread (0.05-0.3 ms; DFG
+    and FTL compile on their own threads). The bench's walk on the map and its OK press every 10
+    frames in battle repeat with these periods: game work (or our natives under it), not the engine.
+  - the rest are 34-50 ms, just over the line (the full frame includes 6-9 ms of waiting for the
+    GPU in present), and a few collection pauses: JSC's collector pauses are mostly < 1 ms, but 7 per
+    run were over 16 ms (max 44-52 ms); 1-3 of the long frames per run hold one.
+- **Reporting GL storage to the collector made memory worse**, not better: JSC counts reported
+  bytes as heap size, and most of them (textures in use) stay alive, so every full collection set
+  a larger budget and dead images waited longer (+256 MB mapped, more slow frames). It is now off
+  unless `MVMZ_JSC_EXTRA_MEMORY=1`; the app's texture budget (GC policy "scene") collects dead
+  textures. The PC showed no difference (PC JSC sizes its heap for 32 GB).
+- With it off, JSC maps 930 MB against QuickJS's 546 MB (budget ~1.68 GB): run J tries the
+  heap-sizing cap (`JSC_forceRAMSize` 1 GB and 512 MB against the default) and logs the RAM
+  figure JSC uses on the PS4 (its sysctl calls fail there; JSC then reads sysconf or guesses 512 MB).
+- **GL errors:** I3 traced them to before the game's first WebGL call in a frame ("after
+  isContextLost(), draw 0"): 0x0501 on QuickJS (first run in the process), 0x0502 on JSC (second).
+  Our own GL work between the game's calls (default framebuffer set-up, present) was not checked;
+  it now checks each step (the set-up always, present in its first 8 frames) and names the step,
+  and present's saved vertex-attribute state starts from the GL defaults. The PC (Mesa, packed
+  depth/stencil) has neither error; the PS4 has no packed depth/stencil (stencil-only renderbuffer).

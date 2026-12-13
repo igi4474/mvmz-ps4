@@ -355,6 +355,24 @@ static mjs_val new_obj(mjs_ctx *ctx, int kind, GLuint name)
     return v;
 }
 
+// ------------------------------------------------------------------ GL errors of our own GL work
+// The default framebuffer set-up and present run outside the game's calls, so an error they cause
+// would be blamed on the game's next call (runs H and I: 0x0501 / 0x0502 "after isContextLost()",
+// PS4 only). They check each step: the set-up always (it runs on canvas resizes only), present in
+// its first frames (g_present_checks) or with MVMZ_GL_DEBUG.
+static int g_present_checks;
+static int g_own_errors_logged;
+
+static void own_gl_check(const char *what, int w, int h)
+{
+    GLenum e;
+    while ((e = glGetError()) != GL_NO_ERROR)
+        if (g_own_errors_logged < 20) {
+            g_own_errors_logged++;
+            mvmz_log("webgl: GL error 0x%04x in %s (%dx%d)", e, what, w, h);
+        }
+}
+
 // ------------------------------------------------------------------ default framebuffer
 static void canvas_size(mjs_ctx *ctx, WglCtx *c, int *w, int *h)
 {
@@ -377,10 +395,12 @@ static void ensure_default_fb(mjs_ctx *ctx, WglCtx *c)
     if (c->fbo && w == c->fb_w && h == c->fb_h)
         return;
     GLint prev_tex = 0, prev_rb = 0, prev_fb = 0;
+    own_gl_check("the call before a default framebuffer set-up", w, h);   // not ours: logged apart
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
     glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
     ctx_free_gl(c);
+    own_gl_check("default framebuffer: freeing the old one", w, h);
     c->fb_w = w;
     c->fb_h = h;
     // PIXI masks need a stencil buffer (it asks for stencil:true); depth is part of the default
@@ -394,6 +414,7 @@ static void ensure_default_fb(mjs_ctx *ctx, WglCtx *c)
         glBindRenderbuffer(GL_RENDERBUFFER, c->rb_stencil);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, w, h);
     }
+    own_gl_check("default framebuffer: depth/stencil storage", w, h);
     c->nring = c->attr_preserve ? 1 : g_canvas_buffers;
     GLenum st = GL_FRAMEBUFFER_COMPLETE;
     for (int i = 0; i < c->nring; i++) {
@@ -406,6 +427,7 @@ static void ensure_default_fb(mjs_ctx *ctx, WglCtx *c)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
         glGenFramebuffers(1, &c->ring_fbo[i]);
         glBindFramebuffer(GL_FRAMEBUFFER, c->ring_fbo[i]);
+        own_gl_check("default framebuffer: colour texture", w, h);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->ring_tex[i], 0);
         if (g_has_packed_ds) {
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, c->rb_depth_stencil);
@@ -421,6 +443,7 @@ static void ensure_default_fb(mjs_ctx *ctx, WglCtx *c)
         glClearColor(0, 0, 0, 0);
         glClearStencil(0);
         glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | (g_has_packed_ds ? GL_DEPTH_BUFFER_BIT : 0));
+        own_gl_check("default framebuffer: attachments and clear", w, h);
     }
     c->draw_i = c->shown_i = 0;
     c->drawn = 0;
@@ -434,8 +457,11 @@ static void ensure_default_fb(mjs_ctx *ctx, WglCtx *c)
     // put back what the script had (clear color/scissor are restored by the caller's next calls
     // in practice: PIXI sets both before every clear; keep it exact anyway)
     glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    own_gl_check("default framebuffer: restoring the texture binding", w, h);
     glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
+    own_gl_check("default framebuffer: restoring the renderbuffer binding", w, h);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+    own_gl_check("default framebuffer: restoring the framebuffer binding", w, h);
 }
 
 // Puts c's framebuffer binding into the GL (contexts share the one GL context).
@@ -2669,6 +2695,8 @@ int mvmz_webgl_init(mjs_ctx *ctx)
         mvmz_log("webgl: GL error 0x%04x pending before init (left by earlier GL use)", e);
     }
     g_trace_slow_logged = g_trace_err_logged = 0;
+    g_present_checks = 8;
+    g_own_errors_logged = 0;
     if (g_canvas_buffers < 1 || g_canvas_buffers > MAX_CANVAS_BUFFERS)
         g_canvas_buffers = MAX_CANVAS_BUFFERS;
     g_gl_errors_logged = 0;
@@ -2769,8 +2797,18 @@ void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud
     WglCtx *c = g_main;
     if (!c || !c->fbo || sw <= 0 || sh <= 0)
         return;
+    int chk = g_present_checks > 0 || g_gl_debug;
+    if (g_present_checks > 0)
+        g_present_checks--;
+#define PCHK(what) \
+    do { \
+        if (chk) \
+            own_gl_check("present: " what, c->fb_w, c->fb_h); \
+    } while (0)
+    PCHK("the frame's calls before present");
     // save the state the blit touches (once per frame; WebGL state must look untouched)
-    GLint fb, prog, active, tex, abuf, vp[4], vao = 0, a_en, a_size, a_type, a_norm, a_stride, a_buf;
+    GLint fb = 0, prog = 0, active = GL_TEXTURE0, tex = 0, abuf = 0, vp[4] = {0, 0, 0, 0}, vao = 0;
+    GLint a_en = 0, a_size = 4, a_type = GL_FLOAT, a_norm = 0, a_stride = 0, a_buf = 0;   // GL defaults
     GLboolean cmask[4];
     void *a_ptr = NULL;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
@@ -2797,6 +2835,7 @@ void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud
     glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &a_ptr);
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+    PCHK("saving the state");
 
     // the frame that drew since the last present is the one to show; the next draws go to the
     // next buffer of the ring. A frame that drew nothing (MV skips rendering on slow frames)
@@ -2841,6 +2880,7 @@ void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        PCHK("the blit");
         if (overlay) {
             // the overlay blends and uploads text: keep the script's blend and unpack state
             GLint bs_rgb, bd_rgb, bs_a, bd_a, be_rgb, be_a, unpack;
@@ -2859,10 +2899,14 @@ void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud
         }
     }
 
+    PCHK("the overlay");
     glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+    PCHK("restoring the texture binding");
     glActiveTexture((GLenum)active);
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)a_buf);
+    PCHK("restoring the active texture unit and array buffer");
     glVertexAttribPointer(0, a_size, (GLenum)a_type, (GLboolean)a_norm, a_stride, a_ptr);
+    PCHK("restoring attribute 0's pointer");
     if (a_en)
         glEnableVertexAttribArray(0);
     else
@@ -2870,8 +2914,11 @@ void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)abuf);
     if (g_has_vao)
         p_glBindVertexArrayOES((GLuint)vao);
+    PCHK("restoring the vertex array");
     glUseProgram((GLuint)prog);
+    PCHK("restoring the program");
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb);
+    PCHK("restoring the framebuffer binding");
     glViewport(vp[0], vp[1], vp[2], vp[3]);
     glColorMask(cmask[0], cmask[1], cmask[2], cmask[3]);
     glClearColor(clear[0], clear[1], clear[2], clear[3]);
@@ -2882,6 +2929,8 @@ void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud
     RESTORE(GL_STENCIL_TEST, en_stencil);
     RESTORE(GL_CULL_FACE, en_cull);
 #undef RESTORE
+    PCHK("restoring viewport, masks and caps");
+#undef PCHK
 }
 
 void mvmz_webgl_frame_size(int *w, int *h)
