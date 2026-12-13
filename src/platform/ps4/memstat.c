@@ -96,6 +96,8 @@ typedef struct {
     double flex, direct, stack, other;      // bytes mapped, by kind
     double flex_committed, other_committed;
     double resident;   // mincore, all but direct memory
+    double exec, exec_largest, exec_resident;   // executable mappings (JSC's JIT pool), flexible or not
+    int exec_flexible;                          // how many of them the kernel calls flexible
     int want_resident;
     int n;
     struct {
@@ -159,8 +161,19 @@ static void walk(Walk *w, int want_resident)
         if (sceKernelVirtualQuery(addr, 1 /* find next */, &q, sizeof q) != 0)
             break;
         double len = (double)((const char *)q.end_addr - (const char *)q.start_addr);
-        if (!q.isDirectMemory && w->want_resident)
-            w->resident += resident_in((const char *)q.start_addr, (size_t)len);
+        double res = 0;
+        if (!q.isDirectMemory && w->want_resident) {
+            res = resident_in((const char *)q.start_addr, (size_t)len);
+            w->resident += res;
+        }
+        // executable, not the program's own code or a system module's: JSC's JIT pool
+        if ((q.prot & PROT_EXEC) && !q.isDirectMemory && strcmp(q.name, "executable") && !strstr(q.name, "prx")) {
+            w->exec += len;
+            w->exec_resident += res;
+            w->exec_flexible += q.isFlexibleMemory;
+            if (len > w->exec_largest)
+                w->exec_largest = len;
+        }
         if (q.isDirectMemory)
             w->direct += len;
         else if (q.isStack)
@@ -207,6 +220,9 @@ static void log_walk(const char *what)
     Walk w;
     walk(&w, 1);
     mvmz_log("mem: %s: resident now %.1f MB (not direct memory)", what, w.resident / MB);
+    if (w.exec > 0)
+        mvmz_log("mem: %s: executable mappings (JIT) %.1f MB, largest %.1f MB, %.1f MB resident, %d flexible", what,
+                 w.exec / MB, w.exec_largest / MB, w.exec_resident / MB, w.exec_flexible);
     mvmz_log("mem: %s: %d mappings: flexible %.1f MB (committed %.1f), direct %.1f MB, stacks %.1f MB, other %.1f MB"
              " (committed %.1f)",
              what, w.n, w.flex / MB, w.flex_committed / MB, w.direct / MB, w.stack / MB, w.other / MB,

@@ -42,8 +42,11 @@ static long peak_rss_kb(void)
     return getrusage(RUSAGE_SELF, &ru) == 0 ? ru.ru_maxrss : -1;
 }
 
+void callbench_run(void);   // callbench.c: one native call, QuickJS against JSC
+
 static int run_all(const char *game, const char *harness, const char *bench)
 {
+    callbench_run();
     setenv("MVMZ_HEADLESS_BENCH", bench, 1);
     mvmz_log("jsc-trial: game %s, bench %s", game, bench);
     int rc = 0;
@@ -79,12 +82,17 @@ static int run_all(const char *game, const char *harness, const char *bench)
                  peak_rss_kb());
 #ifdef MVMZ_PS4
         jsc_cpus_log("game thread after the JSC run");
-        mvmz_ps4_mem_line("jsc-trial: mem after the JSC run: ");
+        mvmz_ps4_mem_report_peak("after the JSC run");   // with the JIT pool's mapping (memstat.c)
         mvmz_ps4_mi_report("after the JSC run");
 #endif
         rc |= j;
     }
     mvmz_log("jsc-trial: done, %s", rc ? "with failures" : "all runs finished");
+#ifdef MVMZ_PS4
+    // does the JIT pool count in the mapping budget (docs/JSC-STUDY.md §13.5)? map until refused
+    if (getenv("MVMZ_TRIAL_MEM_LIMIT"))
+        mvmz_ps4_mem_limit();
+#endif
     return rc;
 }
 
@@ -108,8 +116,9 @@ int mvmz_app_main(int argc, char **argv)
     mvmz_ps4_mem_budget("jsc-trial start");
     mvmz_ps4_alloc_check("/app0/eboot.bin");
     char name[128] = "mz-visu";
-    // the JIT reserves 1 GB for code on x86_64 by default; 64 MB is plenty for one game
-    setenv("JSC_jitMemoryReservationSize", "67108864", 1);
+    // JSC's executable pool: 1 GB on x86_64 by default, one plain mmap that counts in the process's
+    // mapping budget (~1.68 GB, docs/JSC-STUDY.md §13.5); set explicitly (jsc-trial.txt may override)
+    setenv("JSC_jitMemoryReservationSize", "100663296", 1);   // 96 MB
     // jsc-trial.txt: the game folder on the first line; then KEY=VALUE lines set before JSC starts
     // (JSC reads JSC_<option> variables), so options can be tried without a rebuild
     FILE *f = fopen(MVMZ_PS4_DATA "/jsc-trial.txt", "rb");
@@ -134,6 +143,8 @@ int mvmz_app_main(int argc, char **argv)
         }
         fclose(f);
     }
+    mvmz_log("jsc-trial: JIT executable pool %.0f MB (JSC_jitMemoryReservationSize)",
+             atof(getenv("JSC_jitMemoryReservationSize")) / 1048576.0);
     snprintf(g_game, sizeof g_game, MVMZ_PS4_DATA "/games/%s", name);
     // JSC's dataLog into memory, with a marker per frame (jsc_headless.c), saved after each JSC run,
     // so reports asked for in jsc-trial.txt (JSC_reportCompileTimes=1, JSC_logGC=1) match frames.

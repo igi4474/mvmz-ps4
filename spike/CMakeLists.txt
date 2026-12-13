@@ -47,7 +47,7 @@ if(MVMZ_JSC_DIR)
       ${MVMZ_JSC_DIR}/lib/libWTF.a ${MVMZ_JSC_DIR}/lib/libbmalloc.a)
   # jsc_datalog.cpp uses WTF's C++ headers (C++23): compiled with the compiler and libc++ JSC was
   # built with, outside the C project (PS4: ps4-c++.sh, libc++ 18; PC: clang++)
-  set(JSC_SHIM_FLAGS -std=c++23 -O2 -fno-exceptions -fno-rtti -fPIC -D__cpp_concepts=202002 -Wno-builtin-macro-redefined -DBUILDING_WITH_CMAKE=1 -DHAVE_CONFIG_H=1
+  set(JSC_SHIM_FLAGS -std=c++23 -O2 -DNDEBUG -fno-exceptions -fno-rtti -fPIC -D__cpp_concepts=202002 -Wno-builtin-macro-redefined -DBUILDING_WITH_CMAKE=1 -DHAVE_CONFIG_H=1
       -DSTATICALLY_LINKED_WITH_WTF -DSTATICALLY_LINKED_WITH_bmalloc -DBUILDING_JSCONLY__
       -I${MVMZ_JSC_DIR} -I${MVMZ_JSC_DIR}/WTF/Headers -I${MVMZ_JSC_DIR}/bmalloc/Headers)
   if(PS4)
@@ -55,11 +55,15 @@ if(MVMZ_JSC_DIR)
   else()
     set(JSC_SHIM_CXX clang++)
   endif()
-  set(JSC_SHIM_OBJ ${CMAKE_CURRENT_BINARY_DIR}/jsc_datalog.o)
-  add_custom_command(OUTPUT ${JSC_SHIM_OBJ}
-    COMMAND ${JSC_SHIM_CXX} ${JSC_SHIM_FLAGS} -c ${CMAKE_CURRENT_SOURCE_DIR}/jsc/jsc_datalog.cpp -o ${JSC_SHIM_OBJ}
-    DEPENDS jsc/jsc_datalog.cpp VERBATIM)
-  add_executable(jsc_trial jsc/jsc_trial.c jsc/jsc_headless.c ${JSC_SHIM_OBJ})
+  set(JSC_SHIM_OBJ ${CMAKE_CURRENT_BINARY_DIR}/jsc_datalog.o ${CMAKE_CURRENT_BINARY_DIR}/jsc_fastcall.o)
+  foreach(shim jsc_datalog jsc_fastcall)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${shim}.o
+      COMMAND ${JSC_SHIM_CXX} ${JSC_SHIM_FLAGS} -I${MVMZ_JSC_DIR}/JavaScriptCore/PrivateHeaders
+              -I${MVMZ_JSC_DIR}/JavaScriptCore/Headers -c ${CMAKE_CURRENT_SOURCE_DIR}/jsc/${shim}.cpp
+              -o ${CMAKE_CURRENT_BINARY_DIR}/${shim}.o
+      DEPENDS jsc/${shim}.cpp VERBATIM)
+  endforeach()
+  add_executable(jsc_trial jsc/jsc_trial.c jsc/jsc_headless.c jsc/callbench.c ${JSC_SHIM_OBJ})
   target_include_directories(jsc_trial PRIVATE ${MVMZ_JSC_DIR}/JavaScriptCore/Headers)
   target_compile_definitions(jsc_trial PRIVATE MVMZ_JSC_LIB=1)
   if(PS4)
