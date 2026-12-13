@@ -283,11 +283,11 @@ static size_t digest(HashKind k, const uint8_t *p, size_t n, uint8_t out[64])
     return len;
 }
 
-static JSValue h_digest(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_digest)
 {
-    const char *name = JS_ToCString(ctx, argv[0]);
+    const char *name = mjs_to_cstring(ctx, argv[0]);
     if (!name)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     static const struct {
         const char *name;
         HashKind kind;
@@ -298,24 +298,24 @@ static JSValue h_digest(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
         if (!strcmp(name, names[i].name))
             kind = (int)names[i].kind;
-    JS_FreeCString(ctx, name);
+    mjs_free_cstring(ctx, name);
     if (kind < 0)
-        return JS_ThrowTypeError(ctx, "Digest method not supported");
+        return mjs_throw_type_error(ctx, "Digest method not supported");
     size_t size;
-    uint8_t *buf = JS_GetArrayBuffer(ctx, &size, argv[1]);
+    uint8_t *buf = mjs_get_array_buffer(ctx, &size, argv[1]);
     if (!buf)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int64_t off, n;
-    if (JS_ToInt64(ctx, &off, argv[2]) || JS_ToInt64(ctx, &n, argv[3]))
-        return JS_EXCEPTION;
+    if (mjs_to_int64(ctx, &off, argv[2]) || mjs_to_int64(ctx, &n, argv[3]))
+        return MJS_EXCEPTION;
     if (off < 0 || n < 0 || (uint64_t)(off + n) > size)
-        return JS_ThrowRangeError(ctx, "crypto: byte range out of bounds");
+        return mjs_throw_range_error(ctx, "crypto: byte range out of bounds");
     uint8_t out[64];
     size_t len = digest((HashKind)kind, buf + off, (size_t)n, out);
-    return JS_NewArrayBufferCopy(ctx, out, len);
+    return mjs_new_array_buffer_copy(ctx, out, len);
 }
 
-void mvmz_hash_install(JSContext *ctx, JSValue host)
+void mvmz_hash_install(mjs_ctx *ctx, mjs_val host)
 {
-    JS_SetPropertyStr(ctx, host, "hashDigest", JS_NewCFunction(ctx, h_digest, "hashDigest", 4));
+    mjs_set_property_str(ctx, host, "hashDigest", mjs_new_function(ctx, h_digest, "hashDigest", 4));
 }

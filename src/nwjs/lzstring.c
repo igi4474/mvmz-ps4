@@ -198,65 +198,26 @@ fail:
     return NULL;
 }
 
-// UTF-16 units from QuickJS's CESU-8 (surrogates are separate 3-byte sequences)
-static uint16_t *to_units(const char *p, size_t len, size_t *n)
+MJS_FN(lz_compress_b64)
 {
-    uint16_t *u = malloc((len + 1) * sizeof *u);
-    if (!u)
-        return NULL;
-    size_t k = 0;
-    const unsigned char *s = (const unsigned char *)p, *e = s + len;
-    while (s < e) {
-        unsigned c = *s;
-        if (c < 0x80) {
-            u[k++] = (uint16_t)c;
-            s++;
-        } else if ((c & 0xe0) == 0xc0 && s + 1 < e) {
-            u[k++] = (uint16_t)((c & 0x1f) << 6 | (s[1] & 0x3f));
-            s += 2;
-        } else if ((c & 0xf0) == 0xe0 && s + 2 < e) {
-            u[k++] = (uint16_t)((c & 0x0f) << 12 | (s[1] & 0x3f) << 6 | (s[2] & 0x3f));
-            s += 3;
-        } else if ((c & 0xf8) == 0xf0 && s + 3 < e) {   // not expected with CESU-8; as a pair
-            unsigned cp = (c & 0x07) << 18 | (s[1] & 0x3f) << 12 | (s[2] & 0x3f) << 6 | (s[3] & 0x3f);
-            cp -= 0x10000;
-            u[k++] = (uint16_t)(0xd800 | cp >> 10);
-            u[k++] = (uint16_t)(0xdc00 | (cp & 0x3ff));
-            s += 4;
-        } else {
-            u[k++] = 0xfffd;
-            s++;
-        }
-    }
-    *n = k;
-    return u;
-}
-
-static JSValue lz_compress_b64(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
-{
-    if (argc < 1 || JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]))
-        return JS_NewString(ctx, "");
-    size_t len;
-    const char *str = JS_ToCStringLen2(ctx, &len, argv[0], 1);
-    if (!str)
-        return JS_EXCEPTION;
+    if (argc < 1 || mjs_is_null(argv[0]) || mjs_is_undefined(argv[0]))
+        return mjs_new_string(ctx, "");
     size_t n;
-    uint16_t *units = to_units(str, len, &n);
-    JS_FreeCString(ctx, str);
+    uint16_t *units = mjs_to_utf16(ctx, argv[0], &n);
     if (!units)
-        return JS_ThrowOutOfMemory(ctx);
+        return MJS_EXCEPTION;
     size_t m;
     uint16_t *cc = lz_compress(units, n, &m);
     free(units);
     if (!cc)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     // base64 of the characters as big-endian byte pairs, '=' padded
     static const char k[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     size_t nbytes = m * 2, olen = (nbytes + 2) / 3 * 4;
     char *o = malloc(olen + 1);
     if (!o) {
         free(cc);
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     }
     size_t j = 0;
     for (size_t i = 0; i < nbytes; i += 3) {
@@ -270,12 +231,12 @@ static JSValue lz_compress_b64(JSContext *ctx, JSValueConst this_val, int argc, 
         o[j++] = have2 ? k[b2 & 63] : '=';
     }
     free(cc);
-    JSValue r = JS_NewStringLen(ctx, o, j);
+    mjs_val r = mjs_new_string_len(ctx, o, j);
     free(o);
     return r;
 }
 
-void mvmz_lzstring_install(JSContext *ctx, JSValue host)
+void mvmz_lzstring_install(mjs_ctx *ctx, mjs_val host)
 {
-    JS_SetPropertyStr(ctx, host, "lzCompressToBase64", JS_NewCFunction(ctx, lz_compress_b64, "lzCompressToBase64", 1));
+    mjs_set_property_str(ctx, host, "lzCompressToBase64", mjs_new_function(ctx, lz_compress_b64, "lzCompressToBase64", 1));
 }

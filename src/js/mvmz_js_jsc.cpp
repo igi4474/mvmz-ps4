@@ -386,6 +386,60 @@ extern "C" mjs_val mjs_new_string(mjs_ctx *ctx, const char *s)
     return reinterpret_cast<mjs_val>(r);
 }
 
+extern "C" mjs_val mjs_new_string_len(mjs_ctx *ctx, const char *s, size_t len)
+{
+    JSGlobalObject *g = G(ctx);
+    // invalid UTF-8 (a file read as text) becomes U+FFFD, as a browser decodes it
+    String str = String::fromUTF8ReplacingInvalidSequences(std::span<const char8_t>(reinterpret_cast<const char8_t *>(s), len));
+    return V(jsString(g->vm(), str));
+}
+
+extern "C" uint16_t *mjs_to_utf16(mjs_ctx *ctx, mjs_val v, size_t *n)
+{
+    JSValueRef exc = nullptr;
+    JSStringRef s = JSValueToStringCopy(R(ctx), reinterpret_cast<JSValueRef>(v), &exc);
+    if (!s) {
+        if (exc)
+            set_pending(exc);
+        return nullptr;
+    }
+    size_t len = JSStringGetLength(s);
+    uint16_t *u = static_cast<uint16_t *>(malloc((len + 1) * sizeof *u));
+    if (u)
+        memcpy(u, JSStringGetCharactersPtr(s), len * sizeof *u);
+    else
+        mjs_throw_out_of_memory(ctx);
+    JSStringRelease(s);
+    *n = len;
+    return u;
+}
+
+extern "C" mjs_val mjs_new_error(mjs_ctx *ctx)
+{
+    return V(createError(G(ctx), String()));
+}
+
+extern "C" mjs_val mjs_throw(mjs_ctx *ctx, mjs_val v)
+{
+    (void)ctx;
+    g_pending = JSValue::encode(J(v));
+    return MJS_EXCEPTION;
+}
+
+extern "C" uint8_t *mjs_get_array_buffer(mjs_ctx *ctx, size_t *len, mjs_val v)
+{
+    JSValue j = J(v);
+    if (j.isCell())
+        if (auto *ab = dynamicDowncast<JSArrayBuffer>(j.asCell()))
+            if (ArrayBuffer *b = ab->impl(); b && !b->isDetached()) {
+                static uint8_t empty;   // NULL is the error: an empty buffer gets a valid pointer
+                *len = b->byteLength();
+                return b->data() ? static_cast<uint8_t *>(b->data()) : &empty;
+            }
+    mjs_throw_type_error(ctx, "ArrayBuffer expected");
+    return nullptr;
+}
+
 extern "C" const char *mjs_to_cstring_len(mjs_ctx *ctx, size_t *len, mjs_val v)
 {
     JSValueRef exc = nullptr;

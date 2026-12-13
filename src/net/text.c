@@ -5,17 +5,17 @@
 #include <string.h>
 
 // (buffer, offset, length) -> bytes, checked against the buffer's size
-static const uint8_t *bytes_arg(JSContext *ctx, int argc, JSValueConst *argv, size_t *len)
+static const uint8_t *bytes_arg(mjs_ctx *ctx, int argc, mjs_val *argv, size_t *len)
 {
     size_t size;
-    uint8_t *buf = argc > 0 ? JS_GetArrayBuffer(ctx, &size, argv[0]) : NULL;
+    uint8_t *buf = argc > 0 ? mjs_get_array_buffer(ctx, &size, argv[0]) : NULL;
     if (!buf)
         return NULL;
     double off = 0, n = (double)size;
     if (argc > 1)
-        JS_ToFloat64(ctx, &off, argv[1]);
+        mjs_to_float64(ctx, &off, argv[1]);
     if (argc > 2)
-        JS_ToFloat64(ctx, &n, argv[2]);
+        mjs_to_float64(ctx, &n, argv[2]);
     if (!(off >= 0) || off > (double)size)
         off = (double)size;
     if (!(n >= 0) || off + n > (double)size)
@@ -24,27 +24,27 @@ static const uint8_t *bytes_arg(JSContext *ctx, int argc, JSValueConst *argv, si
     return buf + (size_t)off;
 }
 
-static JSValue t_utf8_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(t_utf8_decode)
 {
     size_t len = 0;
     const uint8_t *p = bytes_arg(ctx, argc, argv, &len);
     if (!p)
-        return JS_ThrowTypeError(ctx, "utf8Decode: not an ArrayBuffer");
-    int keep_bom = argc > 3 && JS_ToBool(ctx, argv[3]);
+        return mjs_throw_type_error(ctx, "utf8Decode: not an ArrayBuffer");
+    int keep_bom = argc > 3 && mjs_to_bool(ctx, argv[3]);
     if (!keep_bom && len >= 3 && p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) {
         p += 3;
         len -= 3;
     }
-    return JS_NewStringLen(ctx, (const char *)p, len);
+    return mjs_new_string_len(ctx, (const char *)p, len);
 }
 
-static JSValue t_utf16le_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(t_utf16le_decode)
 {
     size_t len = 0;
     const uint8_t *p = bytes_arg(ctx, argc, argv, &len);
     if (!p)
-        return JS_ThrowTypeError(ctx, "utf16leDecode: not an ArrayBuffer");
-    int keep_bom = argc > 3 && JS_ToBool(ctx, argv[3]);
+        return mjs_throw_type_error(ctx, "utf16leDecode: not an ArrayBuffer");
+    int keep_bom = argc > 3 && mjs_to_bool(ctx, argv[3]);
     if (!keep_bom && len >= 2 && p[0] == 0xff && p[1] == 0xfe) {
         p += 2;
         len -= 2;
@@ -53,7 +53,7 @@ static JSValue t_utf16le_decode(JSContext *ctx, JSValueConst this_val, int argc,
     size_t n = len / 2;
     char *out = malloc(n * 3 + 4);
     if (!out)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
         uint32_t c = p[2 * i] | (uint32_t)p[2 * i + 1] << 8;
@@ -84,25 +84,25 @@ static JSValue t_utf16le_decode(JSContext *ctx, JSValueConst this_val, int argc,
             out[o++] = (char)(0x80 | (c & 63));
         }
     }
-    JSValue s = JS_NewStringLen(ctx, out, o);
+    mjs_val s = mjs_new_string_len(ctx, out, o);
     free(out);
     return s;
 }
 
-static JSValue t_utf8_encode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(t_utf8_encode)
 {
     size_t len;
-    const char *s = JS_ToCStringLen(ctx, &len, argc ? argv[0] : JS_UNDEFINED);
+    const char *s = mjs_to_cstring_len(ctx, &len, argc ? argv[0] : MJS_UNDEFINED);
     if (!s)
-        return JS_EXCEPTION;
-    JSValue ab = JS_NewArrayBufferCopy(ctx, (const uint8_t *)s, len);
-    JS_FreeCString(ctx, s);
+        return MJS_EXCEPTION;
+    mjs_val ab = mjs_new_array_buffer_copy(ctx, (const uint8_t *)s, len);
+    mjs_free_cstring(ctx, s);
     return ab;
 }
 
-void mvmz_text_install(JSContext *ctx, JSValue host)
+void mvmz_text_install(mjs_ctx *ctx, mjs_val host)
 {
-    JS_SetPropertyStr(ctx, host, "utf8Decode", JS_NewCFunction(ctx, t_utf8_decode, "utf8Decode", 4));
-    JS_SetPropertyStr(ctx, host, "utf16leDecode", JS_NewCFunction(ctx, t_utf16le_decode, "utf16leDecode", 4));
-    JS_SetPropertyStr(ctx, host, "utf8Encode", JS_NewCFunction(ctx, t_utf8_encode, "utf8Encode", 1));
+    mjs_set_property_str(ctx, host, "utf8Decode", mjs_new_function(ctx, t_utf8_decode, "utf8Decode", 4));
+    mjs_set_property_str(ctx, host, "utf16leDecode", mjs_new_function(ctx, t_utf16le_decode, "utf16leDecode", 4));
+    mjs_set_property_str(ctx, host, "utf8Encode", mjs_new_function(ctx, t_utf8_encode, "utf8Encode", 1));
 }

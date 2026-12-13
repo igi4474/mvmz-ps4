@@ -13,53 +13,41 @@ unsigned char *stbi_zlib_compress(unsigned char *data, int data_len, int *out_le
 
 enum { FMT_ZLIB, FMT_RAW, FMT_GZIP, FMT_AUTO };
 
-static JSValue throw_z(JSContext *ctx, const char *code, int errnum, const char *msg)
+static mjs_val throw_z(mjs_ctx *ctx, const char *code, int errnum, const char *msg)
 {
-    JSValue err = JS_NewError(ctx);
-    JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, msg));
-    JS_SetPropertyStr(ctx, err, "code", JS_NewString(ctx, code));
-    JS_SetPropertyStr(ctx, err, "errno", JS_NewInt32(ctx, errnum));
-    return JS_Throw(ctx, err);
+    mjs_val err = mjs_new_error(ctx);
+    mjs_set_property_str(ctx, err, "message", mjs_new_string(ctx, msg));
+    mjs_set_property_str(ctx, err, "code", mjs_new_string(ctx, code));
+    mjs_set_property_str(ctx, err, "errno", mjs_new_int32(ctx, errnum));
+    return mjs_throw(ctx, err);
 }
 
 // argv[0..2] = ArrayBuffer, offset, length -> pointer and length, or NULL with an exception set
-static const uint8_t *bytes_arg(JSContext *ctx, JSValueConst *argv, size_t *len)
+static const uint8_t *bytes_arg(mjs_ctx *ctx, mjs_val *argv, size_t *len)
 {
     size_t size;
-    uint8_t *p = JS_GetArrayBuffer(ctx, &size, argv[0]);
+    uint8_t *p = mjs_get_array_buffer(ctx, &size, argv[0]);
     if (!p)
         return NULL;
     int64_t off, n;
-    if (JS_ToInt64(ctx, &off, argv[1]) || JS_ToInt64(ctx, &n, argv[2]))
+    if (mjs_to_int64(ctx, &off, argv[1]) || mjs_to_int64(ctx, &n, argv[2]))
         return NULL;
     if (off < 0 || n < 0 || (uint64_t)(off + n) > size || n > 0x7fffffff) {
-        JS_ThrowRangeError(ctx, "zlib: byte range out of bounds");
+        mjs_throw_range_error(ctx, "zlib: byte range out of bounds");
         return NULL;
     }
     *len = (size_t)n;
     return p + off;
 }
 
-// the project uses the quickjs-ng ArrayBuffer API on both engines (realloc function, size 0 frees)
-static void *realloc_ab(JSRuntime *rt, void *opaque, void *ptr, size_t size)
-{
-    (void)rt;
-    (void)opaque;
-    if (!size) {
-        free(ptr);
-        return NULL;
-    }
-    return realloc(ptr, size);
-}
-
 // takes ownership of p (malloc'd)
-static JSValue new_ab(JSContext *ctx, uint8_t *p, size_t n)
+static mjs_val new_ab(mjs_ctx *ctx, uint8_t *p, size_t n)
 {
     if (n == 0) {
         free(p);
-        return JS_NewArrayBufferCopy(ctx, NULL, 0);
+        return mjs_new_array_buffer_copy(ctx, NULL, 0);
     }
-    return JS_NewArrayBuffer(ctx, p, n, 0, realloc_ab, NULL, 0);
+    return mjs_new_array_buffer_malloced(ctx, p, n);
 }
 
 static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
@@ -105,15 +93,15 @@ static size_t gzip_header_len(const uint8_t *p, size_t n)
     return i <= n ? i : 0;
 }
 
-static JSValue z_inflate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(z_inflate)
 {
     size_t n;
     const uint8_t *p = bytes_arg(ctx, argv, &n);
     if (!p)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int fmt;
-    if (JS_ToInt32(ctx, &fmt, argv[3]))
-        return JS_EXCEPTION;
+    if (mjs_to_int32(ctx, &fmt, argv[3]))
+        return MJS_EXCEPTION;
     if (fmt == FMT_AUTO)
         fmt = n >= 2 && p[0] == 0x1f && p[1] == 0x8b ? FMT_GZIP : FMT_ZLIB;
     int header = 0;
@@ -145,15 +133,15 @@ static JSValue z_inflate(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     return new_ab(ctx, (uint8_t *)out, (size_t)out_len);
 }
 
-static JSValue z_deflate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(z_deflate)
 {
     size_t n;
     const uint8_t *p = bytes_arg(ctx, argv, &n);
     if (!p)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int fmt, level;
-    if (JS_ToInt32(ctx, &fmt, argv[3]) || JS_ToInt32(ctx, &level, argv[4]))
-        return JS_EXCEPTION;
+    if (mjs_to_int32(ctx, &fmt, argv[3]) || mjs_to_int32(ctx, &level, argv[4]))
+        return MJS_EXCEPTION;
     // stb's "quality" is its hash-chain length; at least 5. Node level 1..9 (-1 = 6).
     int quality = level < 0 ? 8 : level < 5 ? 5 : level + 2;
     int zlen = 0;
@@ -170,7 +158,7 @@ static JSValue z_deflate(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         z = stbi_zlib_compress((uint8_t *)p, (int)n, &zlen, quality);
     if (!z || zlen < 6) {
         free(z);
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     }
     if (fmt == FMT_ZLIB)
         return new_ab(ctx, z, (size_t)zlen);
@@ -180,7 +168,7 @@ static JSValue z_deflate(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     uint8_t *out = malloc(total ? total : 1);
     if (!out) {
         free(z);
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     }
     uint8_t *w = out;
     if (fmt == FMT_GZIP) {
@@ -201,21 +189,21 @@ static JSValue z_deflate(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     return new_ab(ctx, out, total);
 }
 
-static JSValue z_crc32(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(z_crc32)
 {
     size_t n;
     const uint8_t *p = bytes_arg(ctx, argv, &n);
     if (!p)
-        return JS_EXCEPTION;
-    uint32_t crc = 0;
-    if (argc > 3 && JS_ToUint32(ctx, &crc, argv[3]))
-        return JS_EXCEPTION;
-    return JS_NewUint32(ctx, crc32_update(crc, p, n));
+        return MJS_EXCEPTION;
+    int32_t crc = 0;
+    if (argc > 3 && mjs_to_int32(ctx, &crc, argv[3]))   // ToUint32: the same bits
+        return MJS_EXCEPTION;
+    return mjs_new_uint32(ctx, crc32_update((uint32_t)crc, p, n));
 }
 
-void mvmz_zlib_install(JSContext *ctx, JSValue host)
+void mvmz_zlib_install(mjs_ctx *ctx, mjs_val host)
 {
-    JS_SetPropertyStr(ctx, host, "zlibInflate", JS_NewCFunction(ctx, z_inflate, "zlibInflate", 4));
-    JS_SetPropertyStr(ctx, host, "zlibDeflate", JS_NewCFunction(ctx, z_deflate, "zlibDeflate", 5));
-    JS_SetPropertyStr(ctx, host, "zlibCrc32", JS_NewCFunction(ctx, z_crc32, "zlibCrc32", 4));
+    mjs_set_property_str(ctx, host, "zlibInflate", mjs_new_function(ctx, z_inflate, "zlibInflate", 4));
+    mjs_set_property_str(ctx, host, "zlibDeflate", mjs_new_function(ctx, z_deflate, "zlibDeflate", 5));
+    mjs_set_property_str(ctx, host, "zlibCrc32", mjs_new_function(ctx, z_crc32, "zlibCrc32", 4));
 }

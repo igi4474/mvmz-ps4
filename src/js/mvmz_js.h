@@ -83,6 +83,11 @@ static inline mjs_val mjs_new_uint32(mjs_ctx *ctx, uint32_t i) { return JS_NewUi
 static inline mjs_val mjs_new_int64(mjs_ctx *ctx, int64_t i) { return JS_NewInt64(ctx, i); }
 static inline mjs_val mjs_new_float64(mjs_ctx *ctx, double d) { return JS_NewFloat64(ctx, d); }
 static inline mjs_val mjs_new_string(mjs_ctx *ctx, const char *s) { return JS_NewString(ctx, s); }
+static inline mjs_val mjs_new_string_len(mjs_ctx *ctx, const char *s, size_t len) { return JS_NewStringLen(ctx, s, len); }
+// an Error object (no message: set "message" and other properties), thrown with mjs_throw
+static inline mjs_val mjs_new_error(mjs_ctx *ctx) { return JS_NewError(ctx); }
+// takes v; returns MJS_EXCEPTION
+static inline mjs_val mjs_throw(mjs_ctx *ctx, mjs_val v) { return JS_Throw(ctx, v); }
 
 static inline mjs_val mjs_get_exception(mjs_ctx *ctx) { return JS_GetException(ctx); }
 static inline void mjs_clear_exception(mjs_ctx *ctx) { JS_FreeValue(ctx, JS_GetException(ctx)); }
@@ -92,6 +97,7 @@ static inline mjs_val mjs_throw_range_error(mjs_ctx *ctx, const char *msg) { ret
 
 static inline int mjs_to_int32(mjs_ctx *ctx, int32_t *r, mjs_val v) { return JS_ToInt32(ctx, r, v); }
 static inline int mjs_to_float64(mjs_ctx *ctx, double *r, mjs_val v) { return JS_ToFloat64(ctx, r, v); }
+static inline int mjs_to_int64(mjs_ctx *ctx, int64_t *r, mjs_val v) { return JS_ToInt64(ctx, r, v); }
 static inline int mjs_to_bool(mjs_ctx *ctx, mjs_val v) { return JS_ToBool(ctx, v); }
 // Fast paths for natives' numeric arguments: a failed conversion gives 0 and no pending exception.
 static inline int32_t mjs_arg_int32(mjs_ctx *ctx, mjs_val v)
@@ -114,6 +120,9 @@ static inline double mjs_arg_float64(mjs_ctx *ctx, mjs_val v)
 }
 static inline const char *mjs_to_cstring_len(mjs_ctx *ctx, size_t *len, mjs_val v) { return JS_ToCStringLen(ctx, len, v); }
 static inline const char *mjs_to_cstring(mjs_ctx *ctx, mjs_val v) { return JS_ToCString(ctx, v); }
+// v as a string in UTF-16 code units (lone surrogates kept), malloc'd (free()); NULL with a
+// pending exception on failure
+uint16_t *mjs_to_utf16(mjs_ctx *ctx, mjs_val v, size_t *n);
 static inline void mjs_free_cstring(mjs_ctx *ctx, const char *s) { JS_FreeCString(ctx, s); }
 
 static inline mjs_val mjs_get_global(mjs_ctx *ctx) { return JS_GetGlobalObject(ctx); }
@@ -143,6 +152,8 @@ static inline int mjs_typed_array_type(mjs_val v) { return JS_GetTypedArrayType(
 int mjs_get_bytes(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len);
 // As mjs_get_bytes, for a pointer kept while v is alive and not detached (canvas surfaces).
 int mjs_get_bytes_kept(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len);
+// An ArrayBuffer's bytes only: NULL and a pending TypeError for anything else.
+static inline uint8_t *mjs_get_array_buffer(mjs_ctx *ctx, size_t *len, mjs_val v) { return JS_GetArrayBuffer(ctx, len, v); }
 // A new typed array of kind `type` holding a copy of the bytes.
 mjs_val mjs_new_typed_array_copy(mjs_ctx *ctx, int type, const void *data, size_t bytes);
 // A new typed array of kind `type` over the whole of an ArrayBuffer.
@@ -225,6 +236,11 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 #define mjs_get_opaque2 mjs_jsc_get_opaque2
 #define mjs_set_extra_memory mjs_jsc_set_extra_memory
 #define mjs_new_string mjs_jsc_new_string
+#define mjs_new_string_len mjs_jsc_new_string_len
+#define mjs_to_utf16 mjs_jsc_to_utf16
+#define mjs_new_error mjs_jsc_new_error
+#define mjs_throw mjs_jsc_throw
+#define mjs_get_array_buffer mjs_jsc_get_array_buffer
 #define mjs_get_exception mjs_jsc_get_exception
 #define mjs_clear_exception mjs_jsc_clear_exception
 #define mjs_throw_out_of_memory mjs_jsc_throw_out_of_memory
@@ -277,6 +293,11 @@ void *mjs_get_opaque2(mjs_ctx *ctx, mjs_val v, mjs_class_id id);
 // large native buffers are collected on time.
 void mjs_set_extra_memory(mjs_ctx *ctx, mjs_val obj, size_t bytes);
 mjs_val mjs_new_string(mjs_ctx *ctx, const char *s);
+mjs_val mjs_new_string_len(mjs_ctx *ctx, const char *s, size_t len);
+uint16_t *mjs_to_utf16(mjs_ctx *ctx, mjs_val v, size_t *n);
+mjs_val mjs_new_error(mjs_ctx *ctx);
+mjs_val mjs_throw(mjs_ctx *ctx, mjs_val v);
+uint8_t *mjs_get_array_buffer(mjs_ctx *ctx, size_t *len, mjs_val v);
 mjs_val mjs_get_exception(mjs_ctx *ctx);
 void mjs_clear_exception(mjs_ctx *ctx);
 mjs_val mjs_throw_out_of_memory(mjs_ctx *ctx);
@@ -360,6 +381,17 @@ static inline int mjs_to_float64(mjs_ctx *ctx, double *r, mjs_val v)
     int failed = 0;
     *r = mjs_jsc_to_number_slow(ctx, v, &failed);
     return failed ? -1 : 0;
+}
+static inline int mjs_to_int64(mjs_ctx *ctx, int64_t *r, mjs_val v)
+{
+    double d;
+    if (mjs_to_float64(ctx, &d, v)) {
+        *r = 0;
+        return -1;
+    }
+    // as QuickJS's JS_ToInt64: NaN 0, saturated at the ends
+    *r = d != d ? 0 : d >= 9223372036854775807.0 ? INT64_MAX : d <= -9223372036854775808.0 ? INT64_MIN : (int64_t)d;
+    return 0;
 }
 static inline int32_t mjs_jsc_double_to_int32(double d)
 {

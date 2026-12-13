@@ -1,5 +1,8 @@
 #pragma once
-#include "quickjs.h"
+#include "js/mvmz_js.h"
+#ifdef MVMZ_JS_JSC   // the JSC copy links next to the QuickJS one (JSC trial)
+#define mvmz_fs_install mvmz_jsc_fs_install
+#endif
 
 // Native side of the NW.js `fs` module (the JS module is src/nwjs/nwjs.js). Absolute paths only,
 // confined to the game folder and the other roots of src/net/files.h; anything else fails with
@@ -11,4 +14,4 @@
 //   fsWrite(p, string | ArrayBuffer, append)
 //   fsMkdir(p, recursive)   fsReaddir(p) -> [names]   fsUnlink(p)   fsRmdir(p)
 //   fsRename(from, to)      fsCopy(from, to)
-void mvmz_fs_install(JSContext *ctx, JSValue host);
+void mvmz_fs_install(mjs_ctx *ctx, mjs_val host);

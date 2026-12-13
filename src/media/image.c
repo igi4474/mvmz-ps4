@@ -14,23 +14,13 @@
 
 MvmzImageStats mvmz_image_stats;
 
-// stb_image allocates with malloc (STBI_MALLOC default)
-static void *realloc_stb(JSRuntime *rt, void *opaque, void *ptr, size_t size)
-{
-    if (!size) {
-        free(ptr);
-        return NULL;
-    }
-    return realloc(ptr, size);
-}
-
-static JSValue i_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(i_decode)
 {
     size_t len;
-    uint8_t *data = argc ? JS_GetArrayBuffer(ctx, &len, argv[0]) : NULL;
+    uint8_t *data = argc ? mjs_get_array_buffer(ctx, &len, argv[0]) : NULL;
     if (!data) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return JS_NULL;
+        mjs_free(ctx, mjs_get_exception(ctx));
+        return MJS_NULL;
     }
     double t0 = mvmz_mono_ms();
     int w, h, comp;
@@ -38,16 +28,17 @@ static JSValue i_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     mvmz_image_stats.decode_ms += mvmz_mono_ms() - t0;
     if (!px) {
         mvmz_log("image: decode failed: %s", stbi_failure_reason());
-        return JS_NULL;
+        return MJS_NULL;
     }
     // straight alpha, as decoded: WebGL uploads copy it unchanged unless UNPACK_PREMULTIPLY_ALPHA
     // asks otherwise (exact for transparent texels); Canvas 2D makes a premultiplied copy the
     // first time it draws the image (c2d.c read_source)
     mvmz_image_stats.decoded++;
-    JSValue o = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, o, "width", JS_NewInt32(ctx, w));
-    JS_SetPropertyStr(ctx, o, "height", JS_NewInt32(ctx, h));
-    JS_SetPropertyStr(ctx, o, "rgba", JS_NewArrayBuffer(ctx, px, (size_t)w * h * 4, 0, realloc_stb, NULL, 0));
+    mjs_val o = mjs_new_object(ctx);
+    mjs_set_property_str(ctx, o, "width", mjs_new_int32(ctx, w));
+    mjs_set_property_str(ctx, o, "height", mjs_new_int32(ctx, h));
+    // stb_image allocates with malloc (STBI_MALLOC default)
+    mjs_set_property_str(ctx, o, "rgba", mjs_new_array_buffer_malloced(ctx, px, (size_t)w * h * 4));
     return o;
 }
 
@@ -59,7 +50,7 @@ typedef struct {
     int w, h;
     double ms;
     char why[96];
-    JSValue fn;
+    mjs_ref fn;
 } DecodeJob;
 
 static void decode_run(void *data)
@@ -79,30 +70,30 @@ static void decode_run(void *data)
 
 static void decode_done(void *vctx, void *data, int cancelled)
 {
-    JSContext *ctx = vctx;
+    mjs_ctx *ctx = vctx;
     DecodeJob *j = data;
     free(j->bytes);
     if (cancelled) {
         free(j->px);
     } else {
         mvmz_image_stats.decode_ms += j->ms;
-        JSValue o = JS_NULL;
+        mjs_val o = MJS_NULL;
         if (j->px) {
             mvmz_image_stats.decoded++;
-            o = JS_NewObject(ctx);
-            JS_SetPropertyStr(ctx, o, "width", JS_NewInt32(ctx, j->w));
-            JS_SetPropertyStr(ctx, o, "height", JS_NewInt32(ctx, j->h));
-            JS_SetPropertyStr(ctx, o, "rgba", JS_NewArrayBuffer(ctx, j->px, (size_t)j->w * j->h * 4, 0, realloc_stb, NULL, 0));
+            o = mjs_new_object(ctx);
+            mjs_set_property_str(ctx, o, "width", mjs_new_int32(ctx, j->w));
+            mjs_set_property_str(ctx, o, "height", mjs_new_int32(ctx, j->h));
+            mjs_set_property_str(ctx, o, "rgba", mjs_new_array_buffer_malloced(ctx, j->px, (size_t)j->w * j->h * 4));
         } else
             mvmz_log("image: decode failed: %s", j->why);
-        JSValue r = JS_Call(ctx, j->fn, JS_UNDEFINED, 1, &o);
-        if (JS_IsException(r))
+        mjs_val r = mjs_call(ctx, j->fn, MJS_UNDEFINED, 1, &o);
+        if (mjs_is_exception(r))
             mvmz_loop_report_exception(ctx);
-        JS_FreeValue(ctx, r);
-        JS_FreeValue(ctx, o);
+        mjs_free(ctx, r);
+        mjs_free(ctx, o);
         mvmz_loop_microtasks(ctx);
     }
-    JS_FreeValue(ctx, j->fn);
+    mjs_ref_clear(ctx, &j->fn);
     free(j);
 }
 
@@ -111,54 +102,55 @@ static void decode_nothing(void *data)
     (void)data;
 }
 
-static JSValue i_decode_async(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(i_decode_async)
 {
-    if (argc < 2 || !JS_IsFunction(ctx, argv[1]))
-        return JS_ThrowTypeError(ctx, "decodeImageAsync: no callback");
+    if (argc < 2 || !mjs_is_function(ctx, argv[1]))
+        return mjs_throw_type_error(ctx, "decodeImageAsync: no callback");
     size_t len = 0;
-    uint8_t *data = JS_GetArrayBuffer(ctx, &len, argv[0]);
+    uint8_t *data = mjs_get_array_buffer(ctx, &len, argv[0]);
     if (!data)
-        JS_FreeValue(ctx, JS_GetException(ctx));
+        mjs_free(ctx, mjs_get_exception(ctx));
     DecodeJob *j = calloc(1, sizeof *j);
     if (!j)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     snprintf(j->why, sizeof j->why, "no data");
     if (data && len) {
         // a copy: the worker must not read a buffer the JS thread may free meanwhile
         if (!(j->bytes = malloc(len))) {
             free(j);
-            return JS_ThrowOutOfMemory(ctx);
+            return mjs_throw_out_of_memory(ctx);
         }
         memcpy(j->bytes, data, len);
         j->len = len;
     }
-    j->fn = JS_DupValue(ctx, argv[1]);
+    mjs_ref_init(&j->fn);
+    mjs_ref_set(ctx, MJS_UNDEFINED, &j->fn, argv[1]);
     mvmz_workers_submit(j->bytes ? decode_run : decode_nothing, decode_done, j);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue i_size(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(i_size)
 {
     size_t len;
-    uint8_t *data = argc ? JS_GetArrayBuffer(ctx, &len, argv[0]) : NULL;
+    uint8_t *data = argc ? mjs_get_array_buffer(ctx, &len, argv[0]) : NULL;
     if (!data) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return JS_NULL;
+        mjs_free(ctx, mjs_get_exception(ctx));
+        return MJS_NULL;
     }
     int w, h, comp;
     if (!stbi_info_from_memory(data, (int)len, &w, &h, &comp))
-        return JS_NULL;
-    JSValue a = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, a, 0, JS_NewInt32(ctx, w));
-    JS_SetPropertyUint32(ctx, a, 1, JS_NewInt32(ctx, h));
+        return MJS_NULL;
+    mjs_val a = mjs_new_array(ctx);
+    mjs_set_property_uint32(ctx, a, 0, mjs_new_int32(ctx, w));
+    mjs_set_property_uint32(ctx, a, 1, mjs_new_int32(ctx, h));
     return a;
 }
 
-void mvmz_image_install(JSContext *ctx, JSValue host)
+void mvmz_image_install(mjs_ctx *ctx, mjs_val host)
 {
-    JS_SetPropertyStr(ctx, host, "decodeImage", JS_NewCFunction(ctx, i_decode, "decodeImage", 1));
-    JS_SetPropertyStr(ctx, host, "decodeImageAsync", JS_NewCFunction(ctx, i_decode_async, "decodeImageAsync", 2));
-    JS_SetPropertyStr(ctx, host, "imageSize", JS_NewCFunction(ctx, i_size, "imageSize", 1));
+    mjs_set_property_str(ctx, host, "decodeImage", mjs_new_function(ctx, i_decode, "decodeImage", 1));
+    mjs_set_property_str(ctx, host, "decodeImageAsync", mjs_new_function(ctx, i_decode_async, "decodeImageAsync", 2));
+    mjs_set_property_str(ctx, host, "imageSize", mjs_new_function(ctx, i_size, "imageSize", 1));
 }
 
 int mvmz_image_write_png(const char *path, uint8_t *rgba, int w, int h)

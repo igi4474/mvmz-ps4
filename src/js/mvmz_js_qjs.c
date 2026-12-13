@@ -86,6 +86,53 @@ mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, size_t len)
     return JS_NewArrayBufferCopy(ctx, data, len);
 }
 
+// UTF-16 units from QuickJS's CESU-8 (surrogates are separate 3-byte sequences)
+static uint16_t *cesu8_to_units(const char *p, size_t len, size_t *n)
+{
+    uint16_t *u = malloc((len + 1) * sizeof *u);
+    if (!u)
+        return NULL;
+    size_t k = 0;
+    const unsigned char *s = (const unsigned char *)p, *e = s + len;
+    while (s < e) {
+        unsigned c = *s;
+        if (c < 0x80) {
+            u[k++] = (uint16_t)c;
+            s++;
+        } else if ((c & 0xe0) == 0xc0 && s + 1 < e) {
+            u[k++] = (uint16_t)((c & 0x1f) << 6 | (s[1] & 0x3f));
+            s += 2;
+        } else if ((c & 0xf0) == 0xe0 && s + 2 < e) {
+            u[k++] = (uint16_t)((c & 0x0f) << 12 | (s[1] & 0x3f) << 6 | (s[2] & 0x3f));
+            s += 3;
+        } else if ((c & 0xf8) == 0xf0 && s + 3 < e) {   // not expected with CESU-8; as a pair
+            unsigned cp = (c & 0x07) << 18 | (s[1] & 0x3f) << 12 | (s[2] & 0x3f) << 6 | (s[3] & 0x3f);
+            cp -= 0x10000;
+            u[k++] = (uint16_t)(0xd800 | cp >> 10);
+            u[k++] = (uint16_t)(0xdc00 | (cp & 0x3ff));
+            s += 4;
+        } else {
+            u[k++] = 0xfffd;
+            s++;
+        }
+    }
+    *n = k;
+    return u;
+}
+
+uint16_t *mjs_to_utf16(mjs_ctx *ctx, mjs_val v, size_t *n)
+{
+    size_t len;
+    const char *str = JS_ToCStringLen2(ctx, &len, v, 1);   // CESU-8: lone surrogates kept
+    if (!str)
+        return NULL;
+    uint16_t *u = cesu8_to_units(str, len, n);
+    JS_FreeCString(ctx, str);
+    if (!u)
+        JS_ThrowOutOfMemory(ctx);
+    return u;
+}
+
 // ------------------------------------------------------------------ classes
 // QuickJS's finalizer and mark callbacks get the object; ours get its opaque pointer. One pair of
 // callbacks serves every class, through this table indexed by class id.

@@ -46,28 +46,28 @@ static const char *text_of(int e)
 }
 
 // Throws a Node-style error, e.g. "ENOENT: no such file or directory, open '/x'"
-static JSValue throw_fs(JSContext *ctx, int e, const char *syscall, const char *path)
+static mjs_val throw_fs(mjs_ctx *ctx, int e, const char *syscall, const char *path)
 {
     char msg[PATH_MAX_ + 128];
     snprintf(msg, sizeof msg, "%s: %s, %s '%s'", code_of(e), text_of(e), syscall, path);
-    JSValue err = JS_NewError(ctx);
-    JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, msg));
-    JS_SetPropertyStr(ctx, err, "code", JS_NewString(ctx, code_of(e)));
-    JS_SetPropertyStr(ctx, err, "errno", JS_NewInt32(ctx, -e));
-    JS_SetPropertyStr(ctx, err, "syscall", JS_NewString(ctx, syscall));
-    JS_SetPropertyStr(ctx, err, "path", JS_NewString(ctx, path));
-    return JS_Throw(ctx, err);
+    mjs_val err = mjs_new_error(ctx);
+    mjs_set_property_str(ctx, err, "message", mjs_new_string(ctx, msg));
+    mjs_set_property_str(ctx, err, "code", mjs_new_string(ctx, code_of(e)));
+    mjs_set_property_str(ctx, err, "errno", mjs_new_int32(ctx, -e));
+    mjs_set_property_str(ctx, err, "syscall", mjs_new_string(ctx, syscall));
+    mjs_set_property_str(ctx, err, "path", mjs_new_string(ctx, path));
+    return mjs_throw(ctx, err);
 }
 
 // Resolves argv[i] into out. Returns the kind (0 missing, 1 file, 2 folder), or -1 with an
 // exception set (refused path).
-static int path_arg(JSContext *ctx, JSValueConst v, const char *syscall, char *out, char *given, size_t sz)
+static int path_arg(mjs_ctx *ctx, mjs_val v, const char *syscall, char *out, char *given, size_t sz)
 {
-    const char *s = JS_ToCString(ctx, v);
+    const char *s = mjs_to_cstring(ctx, v);
     if (!s)
         return -2;
     snprintf(given, sz, "%s", s);
-    JS_FreeCString(ctx, s);
+    mjs_free_cstring(ctx, s);
     int k = mvmz_files_resolve_abs(given, out, sz);
     if (k < 0) {
         mvmz_log("fs: %s refused outside the game folder: %s", syscall, given);
@@ -87,28 +87,28 @@ static void invalidate_parent(const char *p)
     }
 }
 
-static JSValue f_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_stat)
 {
     char p[PATH_MAX_], g[PATH_MAX_];
-    int k = path_arg(ctx, argc ? argv[0] : JS_UNDEFINED, "stat", p, g, sizeof p);
+    int k = path_arg(ctx, argc ? argv[0] : MJS_UNDEFINED, "stat", p, g, sizeof p);
     if (k < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     struct stat st;
     if (k == 0 || stat(p, &st) != 0)
         return throw_fs(ctx, ENOENT, "stat", g);
-    JSValue o = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, o, "kind", JS_NewInt32(ctx, S_ISDIR(st.st_mode) ? 2 : 1));
-    JS_SetPropertyStr(ctx, o, "size", JS_NewFloat64(ctx, (double)st.st_size));
-    JS_SetPropertyStr(ctx, o, "mtimeMs", JS_NewFloat64(ctx, (double)st.st_mtime * 1000.0));
+    mjs_val o = mjs_new_object(ctx);
+    mjs_set_property_str(ctx, o, "kind", mjs_new_int32(ctx, S_ISDIR(st.st_mode) ? 2 : 1));
+    mjs_set_property_str(ctx, o, "size", mjs_new_float64(ctx, (double)st.st_size));
+    mjs_set_property_str(ctx, o, "mtimeMs", mjs_new_float64(ctx, (double)st.st_mtime * 1000.0));
     return o;
 }
 
-static JSValue f_read(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_read)
 {
     char p[PATH_MAX_], g[PATH_MAX_];
-    int k = path_arg(ctx, argc ? argv[0] : JS_UNDEFINED, "open", p, g, sizeof p);
+    int k = path_arg(ctx, argc ? argv[0] : MJS_UNDEFINED, "open", p, g, sizeof p);
     if (k < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (k == 0)
         return throw_fs(ctx, ENOENT, "open", g);
     if (k == 2)
@@ -118,8 +118,8 @@ static JSValue f_read(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     uint8_t *data = mvmz_read_file(p, &len);
     if (!data)
         return throw_fs(ctx, errno ? errno : EIO, "open", g);
-    int text = argc > 1 && JS_ToBool(ctx, argv[1]);
-    JSValue v = text ? JS_NewStringLen(ctx, (const char *)data, len) : JS_NewArrayBufferCopy(ctx, data, len);
+    int text = argc > 1 && mjs_to_bool(ctx, argv[1]);
+    mjs_val v = text ? mjs_new_string_len(ctx, (const char *)data, len) : mjs_new_array_buffer_copy(ctx, data, len);
     free(data);
     return v;
 }
@@ -139,27 +139,27 @@ static int write_all(int fd, const uint8_t *p, size_t n)
     return 0;
 }
 
-static JSValue f_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_write)
 {
     char p[PATH_MAX_], g[PATH_MAX_];
-    int k = path_arg(ctx, argc ? argv[0] : JS_UNDEFINED, "open", p, g, sizeof p);
+    int k = path_arg(ctx, argc ? argv[0] : MJS_UNDEFINED, "open", p, g, sizeof p);
     if (k < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (k == 2)
         return throw_fs(ctx, EISDIR, "open", g);
-    int append = argc > 2 && JS_ToBool(ctx, argv[2]);
+    int append = argc > 2 && mjs_to_bool(ctx, argv[2]);
     size_t len = 0;
     const uint8_t *data = NULL;
     const char *str = NULL;
-    if (argc > 1 && JS_IsString(argv[1])) {
-        str = JS_ToCStringLen(ctx, &len, argv[1]);
+    if (argc > 1 && mjs_is_string(argv[1])) {
+        str = mjs_to_cstring_len(ctx, &len, argv[1]);
         if (!str)
-            return JS_EXCEPTION;
+            return MJS_EXCEPTION;
         data = (const uint8_t *)str;
     } else {
-        data = argc > 1 ? JS_GetArrayBuffer(ctx, &len, argv[1]) : NULL;
+        data = argc > 1 ? mjs_get_array_buffer(ctx, &len, argv[1]) : NULL;
         if (!data)
-            return JS_ThrowTypeError(ctx, "fsWrite: data must be a string or an ArrayBuffer");
+            return mjs_throw_type_error(ctx, "fsWrite: data must be a string or an ArrayBuffer");
     }
     int rc = 0, e = 0;
     if (append) {
@@ -182,24 +182,24 @@ static JSValue f_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
             unlink(tmp);
     }
     if (str)
-        JS_FreeCString(ctx, str);
+        mjs_free_cstring(ctx, str);
     if (rc)
         return throw_fs(ctx, e ? e : EIO, "open", g);
     if (k == 0)
         invalidate_parent(p);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue f_mkdir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_mkdir)
 {
     char p[PATH_MAX_], g[PATH_MAX_];
-    int k = path_arg(ctx, argc ? argv[0] : JS_UNDEFINED, "mkdir", p, g, sizeof p);
+    int k = path_arg(ctx, argc ? argv[0] : MJS_UNDEFINED, "mkdir", p, g, sizeof p);
     if (k < 0)
-        return JS_EXCEPTION;
-    int recursive = argc > 1 && JS_ToBool(ctx, argv[1]);
+        return MJS_EXCEPTION;
+    int recursive = argc > 1 && mjs_to_bool(ctx, argv[1]);
     if (k) {
         if (recursive && k == 2)
-            return JS_UNDEFINED;
+            return MJS_UNDEFINED;
         return throw_fs(ctx, EEXIST, "mkdir", g);
     }
     if (recursive) {
@@ -213,7 +213,7 @@ static JSValue f_mkdir(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     if (mkdir(p, 0755) != 0 && !(recursive && errno == EEXIST))
         return throw_fs(ctx, errno, "mkdir", g);
     invalidate_parent(p);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 static int cmp_str(const void *a, const void *b)
@@ -221,12 +221,12 @@ static int cmp_str(const void *a, const void *b)
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-static JSValue f_readdir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_readdir)
 {
     char p[PATH_MAX_], g[PATH_MAX_];
-    int k = path_arg(ctx, argc ? argv[0] : JS_UNDEFINED, "scandir", p, g, sizeof p);
+    int k = path_arg(ctx, argc ? argv[0] : MJS_UNDEFINED, "scandir", p, g, sizeof p);
     if (k < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (k == 0)
         return throw_fs(ctx, ENOENT, "scandir", g);
     if (k == 1)
@@ -248,71 +248,71 @@ static JSValue f_readdir(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     }
     closedir(d);
     qsort(names, (size_t)n, sizeof(char *), cmp_str);   // Node returns sorted names on most systems
-    JSValue a = JS_NewArray(ctx);
+    mjs_val a = mjs_new_array(ctx);
     for (int i = 0; i < n; i++) {
-        JS_SetPropertyUint32(ctx, a, (uint32_t)i, JS_NewString(ctx, names[i]));
+        mjs_set_property_uint32(ctx, a, (uint32_t)i, mjs_new_string(ctx, names[i]));
         free(names[i]);
     }
     free(names);
     return a;
 }
 
-static JSValue f_unlink(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_unlink)
 {
     char p[PATH_MAX_], g[PATH_MAX_];
-    int k = path_arg(ctx, argc ? argv[0] : JS_UNDEFINED, "unlink", p, g, sizeof p);
+    int k = path_arg(ctx, argc ? argv[0] : MJS_UNDEFINED, "unlink", p, g, sizeof p);
     if (k < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (k == 0)
         return throw_fs(ctx, ENOENT, "unlink", g);
     if (unlink(p) != 0)
         return throw_fs(ctx, errno, "unlink", g);
     invalidate_parent(p);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue f_rmdir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_rmdir)
 {
     char p[PATH_MAX_], g[PATH_MAX_];
-    int k = path_arg(ctx, argc ? argv[0] : JS_UNDEFINED, "rmdir", p, g, sizeof p);
+    int k = path_arg(ctx, argc ? argv[0] : MJS_UNDEFINED, "rmdir", p, g, sizeof p);
     if (k < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (k == 0)
         return throw_fs(ctx, ENOENT, "rmdir", g);
     if (rmdir(p) != 0)
         return throw_fs(ctx, errno, "rmdir", g);
     invalidate_parent(p);
     mvmz_files_invalidate(p);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue f_rename(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_rename)
 {
     char a[PATH_MAX_], ga[PATH_MAX_], b[PATH_MAX_], gb[PATH_MAX_];
-    int ka = path_arg(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, "rename", a, ga, sizeof a);
+    int ka = path_arg(ctx, argc > 0 ? argv[0] : MJS_UNDEFINED, "rename", a, ga, sizeof a);
     if (ka < 0)
-        return JS_EXCEPTION;
-    int kb = path_arg(ctx, argc > 1 ? argv[1] : JS_UNDEFINED, "rename", b, gb, sizeof b);
+        return MJS_EXCEPTION;
+    int kb = path_arg(ctx, argc > 1 ? argv[1] : MJS_UNDEFINED, "rename", b, gb, sizeof b);
     if (kb < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (ka == 0)
         return throw_fs(ctx, ENOENT, "rename", ga);
     if (rename(a, b) != 0)
         return throw_fs(ctx, errno, "rename", ga);
     invalidate_parent(a);
     invalidate_parent(b);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue f_copy(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(f_copy)
 {
     char a[PATH_MAX_], ga[PATH_MAX_], b[PATH_MAX_], gb[PATH_MAX_];
-    int ka = path_arg(ctx, argc > 0 ? argv[0] : JS_UNDEFINED, "copyfile", a, ga, sizeof a);
+    int ka = path_arg(ctx, argc > 0 ? argv[0] : MJS_UNDEFINED, "copyfile", a, ga, sizeof a);
     if (ka < 0)
-        return JS_EXCEPTION;
-    int kb = path_arg(ctx, argc > 1 ? argv[1] : JS_UNDEFINED, "copyfile", b, gb, sizeof b);
+        return MJS_EXCEPTION;
+    int kb = path_arg(ctx, argc > 1 ? argv[1] : MJS_UNDEFINED, "copyfile", b, gb, sizeof b);
     if (kb < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (ka != 1)
         return throw_fs(ctx, ka ? EISDIR : ENOENT, "copyfile", ga);
     size_t len;
@@ -328,18 +328,18 @@ static JSValue f_copy(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     if (bad)
         return throw_fs(ctx, e, "copyfile", gb);
     invalidate_parent(b);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-void mvmz_fs_install(JSContext *ctx, JSValue host)
+void mvmz_fs_install(mjs_ctx *ctx, mjs_val host)
 {
-    JS_SetPropertyStr(ctx, host, "fsStat", JS_NewCFunction(ctx, f_stat, "fsStat", 1));
-    JS_SetPropertyStr(ctx, host, "fsRead", JS_NewCFunction(ctx, f_read, "fsRead", 2));
-    JS_SetPropertyStr(ctx, host, "fsWrite", JS_NewCFunction(ctx, f_write, "fsWrite", 3));
-    JS_SetPropertyStr(ctx, host, "fsMkdir", JS_NewCFunction(ctx, f_mkdir, "fsMkdir", 2));
-    JS_SetPropertyStr(ctx, host, "fsReaddir", JS_NewCFunction(ctx, f_readdir, "fsReaddir", 1));
-    JS_SetPropertyStr(ctx, host, "fsUnlink", JS_NewCFunction(ctx, f_unlink, "fsUnlink", 1));
-    JS_SetPropertyStr(ctx, host, "fsRmdir", JS_NewCFunction(ctx, f_rmdir, "fsRmdir", 1));
-    JS_SetPropertyStr(ctx, host, "fsRename", JS_NewCFunction(ctx, f_rename, "fsRename", 2));
-    JS_SetPropertyStr(ctx, host, "fsCopy", JS_NewCFunction(ctx, f_copy, "fsCopy", 2));
+    mjs_set_property_str(ctx, host, "fsStat", mjs_new_function(ctx, f_stat, "fsStat", 1));
+    mjs_set_property_str(ctx, host, "fsRead", mjs_new_function(ctx, f_read, "fsRead", 2));
+    mjs_set_property_str(ctx, host, "fsWrite", mjs_new_function(ctx, f_write, "fsWrite", 3));
+    mjs_set_property_str(ctx, host, "fsMkdir", mjs_new_function(ctx, f_mkdir, "fsMkdir", 2));
+    mjs_set_property_str(ctx, host, "fsReaddir", mjs_new_function(ctx, f_readdir, "fsReaddir", 1));
+    mjs_set_property_str(ctx, host, "fsUnlink", mjs_new_function(ctx, f_unlink, "fsUnlink", 1));
+    mjs_set_property_str(ctx, host, "fsRmdir", mjs_new_function(ctx, f_rmdir, "fsRmdir", 1));
+    mjs_set_property_str(ctx, host, "fsRename", mjs_new_function(ctx, f_rename, "fsRename", 2));
+    mjs_set_property_str(ctx, host, "fsCopy", mjs_new_function(ctx, f_copy, "fsCopy", 2));
 }
