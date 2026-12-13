@@ -824,3 +824,20 @@ What was tried (PC, peak malloc in use, mz-bench mz-visu; update times unchanged
 | a blocking full collection every 300 frames (the floor; ~250 ms each on the PS4) | 439 MB |
 
 Run M: the JSC app with the cap, the 32 MB budget and idle work together on the console.
+
+Run M (console, the JSC app with `JSC_forceRAMSize` 512 MB, `MVMZ_JSC_MALLOC_GC` 32 and
+`MVMZ_JSC_IDLE` 4, against run L's defaults):
+
+| JSC app, mz-visu | run L (defaults) | run M (all three) |
+|---|---|---|
+| mapped peak / mimalloc allocated peak | 1061 / 571 MB | 933 / 454 MB |
+| malloc in use, end of map / end of battle | 394 / 568 MB | 377 / 420 MB |
+| 2D surfaces on the map (QuickJS: 159) | 360 | 154 |
+| map: fps, frames > 33.3 ms per minute after 10 s | 57.4, 24.9 | 57.2, 32.8 |
+| battle: fps, frames > 33.3 ms per minute after 10 s | 54.1, 68.0 | 54.5, 58.7 |
+| update max map / battle | 71 / 129 ms | 56 / 59 ms |
+
+Seven concurrent full collections (five while the map loaded and warmed up); idle work 0.1-0.2 ms
+a frame on average, up to 8 ms (an eden collection JSC estimated would fit). Memory down by
+~120 MB; slow frames mixed (map +8 per minute, battle -9), within what single runs vary by (runs
+J and K: +-3 per minute on the trial) or near it. The settings stay off by default until decided.
