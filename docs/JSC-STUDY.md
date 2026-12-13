@@ -676,9 +676,25 @@ listed. Run I uses phases of 2700 frames (90 s).
 `spike/jsc_runtime`, not linked yet); QuickJS stays the default build and ctest passes. Layer
 notes: values kept across calls by worker jobs are refs; `mjs_get_bytes_kept` for pointers kept
 beyond the call (a small JSC typed array's bytes move when a script first reads its `.buffer`);
-`mjs_to_utf16` for lz-string. Left for the app on JSC: the loop (`loop.c`), the runtime host
-(`runtime.c`: context set-up, eval, the virtual clock, the watchdog, promise rejections, memory
-statistics), `jshost.c`, `sampler.c`, `strres.c`.
+`mjs_to_utf16` for lz-string.
+
+**The app on JSC.** The loop (`loop.c`: queued callbacks kept with `mjs_keep`), the runtime host
+(`runtime.c`) and `jshost.c` are on the layer too. Runtime-level layer calls: `mjs_new_engine`
+(JSC: a global context; the JIT pool is set to 96 MB here, before JSC reads its options),
+`mjs_eval_script` (JSC compiles lazily: the SCRIPT log shows parse+run), `mjs_run_gc` (JSC: a
+full synchronous collection), `mjs_heap_bytes`, `mjs_set_date_now` and `mjs_set_rejection_tracker`
+(JSC's own unhandled-rejection callback, called once the microtask queue is empty: the same rule
+the runtime applied to QuickJS's tracker). `Date` on JSC reads the host clock through a new WebKit
+patch (`patches/webkit/0007-date-clock-hook.patch`), as QuickJS does through its patch: the
+monotonic clock anchored once, and the tests' virtual clock. Not on JSC: the sampling profiler
+(QuickJS's interrupt handler; JSC has its own) and QuickJS's GC observer. `strres.c` keeps its
+own small QuickJS sandbox (it runs the obfuscator's string decoder under a memory and time limit),
+so the JSC app still links QuickJS for that.
+Targets (built when JSC is configured): `mvmz_jsc` (PC program; ctest runs every API test on it
+too, as `jsc_api_*`) and `mvmz_app_jsc` (PS4: `scripts/build-ps4.sh --jsc`, then
+`scripts/make-pkg.sh app-jsc`, title MVMZ00002 next to the QuickJS app). The PS4 app on JSC
+keeps the game thread alone on its core and starts the other threads on the others
+(`spike/jsc/jsc_cpus.c`, as in run G).
 
 **Before JSC ships in the app:** the JSC trial binary holds two local paths, from the toolchain's
 prebuilt libunwind (assert strings); the app's eboot has none.

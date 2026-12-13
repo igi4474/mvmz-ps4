@@ -16,6 +16,7 @@
 // thread, so the game is paused while it is open. Audio: an SDL device at 48 kHz pulls the picker
 // music or the mixer.
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,12 @@
 #include "ui/ui.h"
 #include "spike/jitbench.h"
 #include "webgl/webgl.h"
+
+#ifdef MVMZ_JS_JSC
+// spike/jsc/jsc_cpus.c: with MVMZ_TRIAL_SPREAD=1 the calling (game) thread keeps its core to
+// itself and every thread started later (JSC's compilers and GC markers) goes to the other cores
+void jsc_cpus_setup(void);
+#endif
 
 #define GAMES MVMZ_PS4_DATA "/games"
 #define MARKER MVMZ_PS4_DATA "/show-picker"
@@ -405,6 +412,10 @@ static void ps4_pads(MvmzPad pads[4])
 static int runtime_thread(void *arg)
 {
     (void)arg;
+#ifdef MVMZ_JS_JSC
+    setenv("MVMZ_TRIAL_SPREAD", "1", 0);   // docs/JSC-STUDY.md §14.2: 2 DFG threads, game thread alone
+    jsc_cpus_setup();
+#endif
     if (mvmz_gl_make_current() != 0) {
         mvmz_log("launcher: no GL context on the runtime thread");
         g_done = 1;

@@ -1,0 +1,49 @@
+mvmz-ps4: Date reads the embedder's clock when one is set (Date.now() = a monotonic clock
+anchored to the real time once at start-up, and the tests' virtual clock), as QuickJS does with
+JS_SetDateNowFunc.
+
+diff --git a/Source/JavaScriptCore/runtime/DateConstructor.cpp b/Source/JavaScriptCore/runtime/DateConstructor.cpp
+index 9d1f01b7..2e5a49af 100644
+--- a/Source/JavaScriptCore/runtime/DateConstructor.cpp
++++ b/Source/JavaScriptCore/runtime/DateConstructor.cpp
+@@ -152,7 +152,7 @@ JSC_DEFINE_HOST_FUNCTION(callDate, (JSGlobalObject* globalObject, CallFrame*))
+ {
+     VM& vm = globalObject->vm();
+     GregorianDateTime ts;
+-    vm.dateCache.msToGregorianDateTime(WallTime::now().secondsSinceEpoch().milliseconds(), TimeType::LocalTime, ts);
++    vm.dateCache.msToGregorianDateTime(jsCurrentTime(), TimeType::LocalTime, ts);
+     return JSValue::encode(jsNontrivialString(vm, formatDateTime(ts, DateTimeFormat::DateAndTime, false, vm.dateCache)));
+ }
+ 
+diff --git a/Source/WTF/wtf/DateMath.cpp b/Source/WTF/wtf/DateMath.cpp
+index 1f64056a..2712d48d 100644
+--- a/Source/WTF/wtf/DateMath.cpp
++++ b/Source/WTF/wtf/DateMath.cpp
+@@ -104,6 +104,8 @@ static Vector<char16_t>& NODELETE innerTimeZoneOverride() WTF_REQUIRES_LOCK(inne
+ 
+ /* Constants */
+ 
++double (*jsCurrentTimeHook)() = nullptr;
++
+ const std::array<ASCIILiteral, 7> weekdayName { "Mon"_s, "Tue"_s, "Wed"_s, "Thu"_s, "Fri"_s, "Sat"_s, "Sun"_s };
+ const std::array<ASCIILiteral, 12> monthName { "Jan"_s, "Feb"_s, "Mar"_s, "Apr"_s, "May"_s, "Jun"_s, "Jul"_s, "Aug"_s, "Sep"_s, "Oct"_s, "Nov"_s, "Dec"_s };
+ const std::array<ASCIILiteral, 12> monthFullName { "January"_s, "February"_s, "March"_s, "April"_s, "May"_s, "June"_s, "July"_s, "August"_s, "September"_s, "October"_s, "November"_s, "December"_s };
+diff --git a/Source/WTF/wtf/DateMath.h b/Source/WTF/wtf/DateMath.h
+index 51026c1a..bd15aea7 100644
+--- a/Source/WTF/wtf/DateMath.h
++++ b/Source/WTF/wtf/DateMath.h
+@@ -83,8 +83,14 @@ WTF_EXPORT_PRIVATE double parseDate(std::span<const Latin1Character> dateString,
+ // dayOfWeek: [0, 6] 0 being Monday, day: [1, 31], month: [0, 11], year: ex: 2011, hours: [0, 23], minutes: [0, 59], seconds: [0, 59], utcOffset: [-720,720]. 
+ WTF_EXPORT_PRIVATE String makeRFC2822DateString(unsigned dayOfWeek, unsigned day, unsigned month, unsigned year, unsigned hours, unsigned minutes, unsigned seconds, int utcOffset);
+ 
++// mvmz-ps4: the embedder's clock for Date (Date.now(), new Date(), Date()): ms since 1970, or null
++// for the system clock. Set before scripts run.
++extern WTF_EXPORT_PRIVATE double (*jsCurrentTimeHook)();
++
+ inline double jsCurrentTime()
+ {
++    if (jsCurrentTimeHook)
++        return floor(jsCurrentTimeHook());
+     // JavaScript doesn't recognize fractions of a millisecond.
+     return floor(WallTime::now().secondsSinceEpoch().milliseconds());
+ }

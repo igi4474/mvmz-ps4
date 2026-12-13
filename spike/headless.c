@@ -457,7 +457,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         return 1;
     }
     JS_SetPropertyStr(ctx, global, "__host", host);
-    sampler_install(rt, ctx);
+    sampler_install(ctx);
     mvmz_log("headless: %s", g_renderer ? "rendering with the WebGL binding" : "null WebGL");
 
     static const char *const null_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "scenario.js", NULL};
@@ -530,7 +530,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     sampler_report(g_phase.name, g_phase.n);
     phase_flush();
     fullframe_flush();
-    sampler_uninstall(rt);
+    sampler_uninstall();
     if (frame >= max_frames)
         mvmz_log("headless: frame limit %d reached", max_frames);
 

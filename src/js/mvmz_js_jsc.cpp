@@ -29,11 +29,15 @@
 #include <JavaScriptCore/JSDestructibleObject.h>
 #include <JavaScriptCore/JSNativeStdFunction.h>
 #include <JavaScriptCore/JavaScript.h>
+#include <JavaScriptCore/JSContextRefPrivate.h>
+#include <JavaScriptCore/OpaqueJSString.h>
 #include <JavaScriptCore/ObjectConstructor.h>
 #include <JavaScriptCore/ThrowScope.h>
 #include <JavaScriptCore/TypedArrayType.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <wtf/DateMath.h>
 
 #include "js/mvmz_js.h"
 
@@ -90,10 +94,9 @@ static EncodedJSValue call_native(JSGlobalObject *g, CallFrame *frame, JSValue t
     mjs_val *argv = reinterpret_cast<mjs_val *>(frame->addressOfArgumentsStart());
     mjs_val padded[16];
     if (argc < length && length <= 16) {   // missing arguments read as undefined, as in QuickJS
-        for (size_t i = 0; i < length; i++)
+        for (size_t i = 0; i < length; i++)  // (argc stays the number passed, as in QuickJS)
             padded[i] = i < argc ? argv[i] : MJS_UNDEFINED;
         argv = padded;
-        argc = length;
     }
     g_pending = 0;
     mjs_val r = fn ? fn(C(g), V(thisValue), (int)argc, argv) : dfn(C(g), V(thisValue), (int)argc, argv, magic, data);
@@ -764,3 +767,97 @@ extern "C" mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, siz
         memcpy(p, data, len);
     return r;
 }
+
+// ------------------------------------------------------------------ the engine
+extern "C" mjs_ctx *mjs_new_engine(void)
+{
+    // JSC reads its options (JSC_<name>) when the first context is created. The executable pool
+    // is one reservation that counts against the PS4 process's mapping budget: 1 GB by default on
+    // x86_64, 96 MB here (docs/JSC-STUDY.md §14.2: run G used 12 MB).
+    setenv("JSC_jitMemoryReservationSize", "100663296", 0);
+    return reinterpret_cast<mjs_ctx *>(JSGlobalContextCreate(nullptr));
+}
+
+extern "C" void mjs_free_engine(mjs_ctx *ctx)
+{
+    JSGlobalContextRelease(reinterpret_cast<JSGlobalContextRef>(ctx));
+}
+
+extern "C" const char *mjs_engine_name(void)
+{
+    return "JavaScriptCore (WebKitGTK 2.54.4)";
+}
+
+static int64_t (*g_date_now)(void);
+
+static double date_now_hook() { return static_cast<double>(g_date_now()); }
+
+extern "C" void mjs_set_date_now(int64_t (*fn)(void))
+{
+    g_date_now = fn;
+    WTF::jsCurrentTimeHook = fn ? date_now_hook : nullptr;   // patches/webkit/0007
+}
+
+extern "C" mjs_val mjs_eval(mjs_ctx *ctx, const char *src, size_t len, const char *name)
+{
+    auto code = String::fromUTF8ReplacingInvalidSequences(std::span(reinterpret_cast<const char8_t *>(src), len));
+    RefPtr<OpaqueJSString> script = OpaqueJSString::tryCreate(code);
+    JSStringRef url = JSStringCreateWithUTF8CString(name ? name : "");
+    JSValueRef exc = nullptr;
+    JSValueRef r = JSEvaluateScript(R(ctx), script.get(), nullptr, url, 1, &exc);
+    JSStringRelease(url);
+    if (!r) {
+        set_pending(exc);
+        return MJS_EXCEPTION;
+    }
+    return reinterpret_cast<mjs_val>(r);
+}
+
+extern "C" int mjs_eval_script(mjs_ctx *ctx, const char *src, size_t len, const char *name, double *compile_ms)
+{
+    if (compile_ms)
+        *compile_ms = -1;   // JSC parses functions when first called: no separate compile step
+    return mjs_eval(ctx, src, len, name) == MJS_EXCEPTION ? -1 : 0;
+}
+
+extern "C" void mjs_enter(mjs_ctx *ctx) { G(ctx)->vm().apiLock().lock(); }
+extern "C" void mjs_leave(mjs_ctx *ctx) { G(ctx)->vm().apiLock().unlock(); }
+
+extern "C" void mjs_run_gc(mjs_ctx *ctx)
+{
+    VM &vm = G(ctx)->vm();
+    JSLockHolder lock(vm);
+    vm.heap.collectNow(Sync, CollectionScope::Full);
+}
+
+extern "C" size_t mjs_heap_bytes(mjs_ctx *ctx)
+{
+    VM &vm = G(ctx)->vm();
+    JSLockHolder lock(vm);
+    return vm.heap.size();
+}
+
+static mjs_rejection_fn *g_rejection_fn;
+
+// JSC calls it with (promise, reason) for each promise still unhandled once the microtask queue
+// is empty (VM::didExhaustMicrotaskQueue)
+static mjs_val unhandled_rejection(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv)
+{
+    (void)this_val;
+    if (g_rejection_fn && argc >= 2)
+        g_rejection_fn(ctx, argv[0], argv[1], 0);
+    return MJS_UNDEFINED;
+}
+
+extern "C" void mjs_set_rejection_tracker(mjs_ctx *ctx, mjs_rejection_fn *fn)
+{
+    g_rejection_fn = fn;
+    if (!fn)
+        return;
+    mjs_val f = mjs_new_function(ctx, unhandled_rejection, "unhandledRejection", 2);
+    JSValueRef exc = nullptr;
+    // the global object keeps the function
+    JSGlobalContextSetUnhandledRejectionCallback(reinterpret_cast<JSGlobalContextRef>(ctx),
+                                                 reinterpret_cast<JSObjectRef>(const_cast<OpaqueJSValue *>(f)), &exc);
+}
+

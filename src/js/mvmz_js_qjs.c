@@ -1,7 +1,9 @@
 // The JS engine layer on QuickJS (src/js/mvmz_js.h): the parts that are not inline.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "js/mvmz_js.h"
 
@@ -221,4 +223,99 @@ mjs_val mjs_new_function_data(mjs_ctx *ctx, mjs_fn_data *fn, const char *name, i
 {
     (void)name;
     return JS_NewCFunctionData(ctx, fn, length, magic, ndata, data);
+}
+
+// ------------------------------------------------------------------ the engine
+mjs_ctx *mjs_new_engine(void)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    if (!rt)
+        return NULL;
+    // The game's code runs on the main thread, whose stack the platform layer sizes (PS4: we
+    // run JS on a thread with a large stack); keep QuickJS's own check generous.
+    JS_SetMaxStackSize(rt, 4 * 1024 * 1024);
+    JSContext *ctx = JS_NewContext(rt);
+    if (!ctx)
+        JS_FreeRuntime(rt);
+    return ctx;
+}
+
+void mjs_free_engine(mjs_ctx *ctx)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
+const char *mjs_engine_name(void)
+{
+    static char name[64];
+    if (!name[0])
+        snprintf(name, sizeof name, "QuickJS %s", JS_GetVersion());
+    return name;
+}
+
+void mjs_set_date_now(int64_t (*fn)(void))
+{
+    JS_SetDateNowFunc(fn);
+}
+
+static double mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+int mjs_eval_script(mjs_ctx *ctx, const char *src, size_t len, const char *name, double *compile_ms)
+{
+    double t0 = mono_ms();
+    JSValue fn = JS_Eval(ctx, src, len, name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (compile_ms)
+        *compile_ms = mono_ms() - t0;
+    if (JS_IsException(fn))
+        return -1;
+    JSValue v = JS_EvalFunction(ctx, fn);   // frees fn
+    if (JS_IsException(v))
+        return -1;
+    JS_FreeValue(ctx, v);
+    return 0;
+}
+
+mjs_val mjs_eval(mjs_ctx *ctx, const char *src, size_t len, const char *name)
+{
+    return JS_Eval(ctx, src, len, name, JS_EVAL_TYPE_GLOBAL);
+}
+
+void mjs_enter(mjs_ctx *ctx) { (void)ctx; }
+void mjs_leave(mjs_ctx *ctx) { (void)ctx; }
+
+void mjs_run_gc(mjs_ctx *ctx)
+{
+    JS_RunGC(JS_GetRuntime(ctx));
+}
+
+size_t mjs_heap_bytes(mjs_ctx *ctx)
+{
+    JSMemoryUsage mu;
+    JS_ComputeMemoryUsage(JS_GetRuntime(ctx), &mu);
+    return (size_t)mu.malloc_size;
+}
+
+#ifndef MVMZ_QJS_BELLARD
+typedef bool mvmz_js_bool;   // quickjs-ng: callbacks take bool (Bellard: JS_BOOL, cmake/quickjs-bellard-api.h.in)
+#endif
+static mjs_rejection_fn *g_rejection_fn;
+
+static void rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason, mvmz_js_bool is_handled,
+                              void *opaque)
+{
+    (void)opaque;
+    g_rejection_fn(ctx, promise, reason, is_handled ? 1 : 0);
+}
+
+void mjs_set_rejection_tracker(mjs_ctx *ctx, mjs_rejection_fn *fn)
+{
+    g_rejection_fn = fn;
+    JS_SetHostPromiseRejectionTracker(JS_GetRuntime(ctx), fn ? rejection_tracker : NULL, NULL);
 }

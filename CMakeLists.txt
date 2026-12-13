@@ -120,7 +120,7 @@ add_library(mvmz_host STATIC
   src/host/workers.c
   src/js/strres.c)
 target_include_directories(mvmz_host PUBLIC src)
-target_link_libraries(mvmz_host PUBLIC quickjs)
+target_link_libraries(mvmz_host PUBLIC mvmz_jslayer quickjs)
 target_compile_options(mvmz_host PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---------------------------------------------------------------- libraries compiled from source
@@ -241,30 +241,43 @@ if(NOT PS4)
     set_tests_properties(js_${n} PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL")
   endforeach()
   # API tests: each tests/api/*.js (but lib.js) runs in the runtime against a copy of the fixture
-  # game (the fs tests write into it)
+  # game (the fs tests write into it). With JSC configured (spike/: mvmz_jsc), each runs on both
+  # engines: api_* on QuickJS, jsc_api_* on JSC.
   file(GLOB API_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/api/*.js)
   list(FILTER API_TESTS EXCLUDE REGEX "/(lib|saves|pads)\\.js$")
-  foreach(t IN LISTS API_TESTS)
-    get_filename_component(n ${t} NAME_WE)
-    add_test(NAME api_${n}
-      COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
-              sh -c "rm -rf api-${n} && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture api-${n} && $<TARGET_FILE:mvmz> --virtual-clock --frames 20000 --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${t} api-${n}")
-    set_tests_properties(api_${n} PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
+  set(API_ENGINES "api;mvmz")
+  if(TARGET mvmz_jsc)
+    list(APPEND API_ENGINES "jsc_api;mvmz_jsc")
+  endif()
+  set(API_PASS PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
+  list(LENGTH API_ENGINES n_api)
+  math(EXPR n_api "${n_api} - 1")
+  foreach(k RANGE 0 ${n_api} 2)
+    math(EXPR k1 "${k} + 1")
+    list(GET API_ENGINES ${k} pre)
+    list(GET API_ENGINES ${k1} prog)
+    foreach(t IN LISTS API_TESTS)
+      get_filename_component(n ${t} NAME_WE)
+      add_test(NAME ${pre}_${n}
+        COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+                sh -c "rm -rf ${pre}-${n} && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ${pre}-${n} && $<TARGET_FILE:${prog}> --virtual-clock --frames 20000 --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${t} ${pre}-${n}")
+      set_tests_properties(${pre}_${n} PROPERTIES ${API_PASS})
+    endforeach()
+    # saves.js: the fixture as a game in a PS4-like data folder, with the user folder elsewhere in it
+    foreach(layout IN ITEMS "ps4;user/fixture" "prefix;games/fixture-user")
+      list(GET layout 0 n)
+      list(GET layout 1 user)
+      set(d ${pre}-saves-${n}/data/mvmz-ps4)
+      add_test(NAME ${pre}_saves_${n}
+        COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+                sh -c "rm -rf ${pre}-saves-${n} && mkdir -p ${d}/games && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ${d}/games/fixture && $<TARGET_FILE:${prog}> --virtual-clock --frames 20000 --user ${d}/${user} --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${CMAKE_SOURCE_DIR}/tests/api/saves.js ${d}/games/fixture")
+      set_tests_properties(${pre}_saves_${n} PROPERTIES ${API_PASS})
+    endforeach()
+    add_test(NAME ${pre}_pads
+      COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY MVMZ_TEST_PADS=1
+              sh -c "rm -rf ${pre}-pads && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ${pre}-pads && $<TARGET_FILE:${prog}> --virtual-clock --frames 20000 --stats 1 --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${CMAKE_SOURCE_DIR}/tests/api/pads.js ${pre}-pads")
+    set_tests_properties(${pre}_pads PROPERTIES ${API_PASS})
   endforeach()
-  # saves.js: the fixture as a game in a PS4-like data folder, with the user folder elsewhere in it
-  foreach(layout IN ITEMS "ps4;user/fixture" "prefix;games/fixture-user")
-    list(GET layout 0 n)
-    list(GET layout 1 user)
-    set(d saves-${n}/data/mvmz-ps4)
-    add_test(NAME api_saves_${n}
-      COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
-              sh -c "rm -rf saves-${n} && mkdir -p ${d}/games && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ${d}/games/fixture && $<TARGET_FILE:mvmz> --virtual-clock --frames 20000 --user ${d}/${user} --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${CMAKE_SOURCE_DIR}/tests/api/saves.js ${d}/games/fixture")
-    set_tests_properties(api_saves_${n} PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
-  endforeach()
-  add_test(NAME api_pads
-    COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY MVMZ_TEST_PADS=1
-            sh -c "rm -rf api-pads && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture api-pads && $<TARGET_FILE:mvmz> --virtual-clock --frames 20000 --stats 1 --test ${CMAKE_SOURCE_DIR}/tests/api/lib.js --test ${CMAKE_SOURCE_DIR}/tests/api/pads.js api-pads")
-  set_tests_properties(api_pads PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL|RESULT: [0-9]+ failed")
   add_executable(ui_shots tests/ui/ui_shots.c)
   target_link_libraries(ui_shots PRIVATE mvmz_ui mvmz_gl m)
   add_test(NAME ui_shots

@@ -66,7 +66,7 @@ if(MVMZ_JSC_DIR)
       DEPENDS ${shim}.cpp ${CMAKE_SOURCE_DIR}/src/js/mvmz_js.h VERBATIM)
   endforeach()
   # the WebGL binding and the render harness once more, on the JSC side of the engine layer
-  add_library(jsc_webgl OBJECT ${CMAKE_SOURCE_DIR}/src/webgl/webgl.c render.c)
+  add_library(jsc_webgl OBJECT ${CMAKE_SOURCE_DIR}/src/webgl/webgl.c)
   target_compile_definitions(jsc_webgl PRIVATE MVMZ_JS_JSC=1)
   target_include_directories(jsc_webgl PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/third_party)
   target_link_libraries(jsc_webgl PRIVATE mvmz_gl mvmz_host)
@@ -76,12 +76,17 @@ if(MVMZ_JSC_DIR)
   add_library(jsc_runtime OBJECT ${CMAKE_SOURCE_DIR}/src/canvas/c2d.c ${CMAKE_SOURCE_DIR}/src/audio/audio_js.c
     ${CMAKE_SOURCE_DIR}/src/nwjs/fs.c ${CMAKE_SOURCE_DIR}/src/nwjs/zlib.c ${CMAKE_SOURCE_DIR}/src/nwjs/hash.c
     ${CMAKE_SOURCE_DIR}/src/nwjs/lzstring.c ${CMAKE_SOURCE_DIR}/src/media/image.c ${CMAKE_SOURCE_DIR}/src/net/text.c
-    ${CMAKE_SOURCE_DIR}/src/js/loop.c)
+    ${CMAKE_SOURCE_DIR}/src/js/loop.c ${CMAKE_SOURCE_DIR}/src/js/runtime.c ${CMAKE_SOURCE_DIR}/src/host/jshost.c)
   target_compile_definitions(jsc_runtime PRIVATE MVMZ_JS_JSC=1)
   target_include_directories(jsc_runtime PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
   target_link_libraries(jsc_runtime PRIVATE mvmz_host pixman freetype vorbis)
   target_compile_options(jsc_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
-  add_executable(jsc_trial jsc/jsc_trial.c jsc/jsc_headless.c jsc/callbench.c ${JSC_SHIM_OBJ} $<TARGET_OBJECTS:jsc_webgl>)
+  add_library(jsc_render OBJECT render.c)   # the headless renderer (jsc_headless) for JSC
+  target_compile_definitions(jsc_render PRIVATE MVMZ_JS_JSC=1)
+  target_include_directories(jsc_render PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/third_party)
+  target_link_libraries(jsc_render PRIVATE mvmz_gl mvmz_host)
+  add_executable(jsc_trial jsc/jsc_trial.c jsc/jsc_headless.c jsc/callbench.c ${JSC_SHIM_OBJ}
+                 $<TARGET_OBJECTS:jsc_webgl> $<TARGET_OBJECTS:jsc_render>)
   target_include_directories(jsc_trial PRIVATE ${MVMZ_JSC_DIR}/JavaScriptCore/Headers)
   target_compile_definitions(jsc_trial PRIVATE MVMZ_JSC_LIB=1)
   if(PS4)
@@ -102,5 +107,31 @@ if(MVMZ_JSC_DIR)
   else()
     # the JSC archives refer to each other both ways (the PS4 link rule groups everything already)
     target_link_libraries(jsc_trial PRIVATE spike_lib "$<LINK_GROUP:RESCAN,${JSC_LIBS}>" icui18n icuuc icudata stdc++ atomic dl pthread m)
+  endif()
+
+  # The runtime on JSC: every binding, the loop and the runtime host compiled for JSC
+  # (jsc_runtime, jsc_webgl); the engine-neutral parts (files, fonts, mixer, stats, the prelude)
+  # come from mvmz_runtime, and strres keeps its QuickJS sandbox (mvmz_host). PC: mvmz_jsc, the
+  # PC program (src/platform/pc/main.c) on JSC.
+  if(PS4)
+    # the PS4 app on JSC: eboot in build-ps4/jsc-app (scripts/build-ps4.sh), pkg: make-pkg.sh app-jsc
+    add_executable(mvmz_app_jsc ${CMAKE_SOURCE_DIR}/src/platform/ps4/launcher.c ${CMAKE_SOURCE_DIR}/spike/jitbench.c
+                   jsc/jsc_cpus.c ${JSC_SHIM_OBJ} $<TARGET_OBJECTS:jsc_runtime> $<TARGET_OBJECTS:jsc_webgl>)
+    target_compile_definitions(mvmz_app_jsc PRIVATE MVMZ_JS_JSC=1)
+    target_include_directories(mvmz_app_jsc PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+    target_compile_options(mvmz_app_jsc PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    mvmz_ps4_check_allocator(mvmz_app_jsc)
+    target_link_options(mvmz_app_jsc PRIVATE "LINKER:--wrap=pthread_create")
+    target_link_libraries(mvmz_app_jsc PRIVATE mvmz_ui mvmz_runtime mvmz_ps4 ${JSC_LIBS} ${MVMZ_ICU}/lib/libicui18n.a
+                          ${MVMZ_ICU}/lib/libicuuc.a ${MVMZ_ICU}/lib/libicudata.a ${MVMZ_LIBCXX}/lib/libc++.a
+                          ${MVMZ_LIBCXX}/lib/libc++abi.a unwind m)
+  endif()
+  if(NOT PS4)
+    add_executable(mvmz_jsc ${CMAKE_SOURCE_DIR}/src/platform/pc/main.c ${JSC_SHIM_OBJ}
+                   $<TARGET_OBJECTS:jsc_runtime> $<TARGET_OBJECTS:jsc_webgl>)
+    target_compile_definitions(mvmz_jsc PRIVATE MVMZ_JS_JSC=1)
+    target_compile_options(mvmz_jsc PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(mvmz_jsc PRIVATE mvmz_runtime "$<LINK_GROUP:RESCAN,${JSC_LIBS}>" icui18n icuuc icudata
+                          stdc++ atomic dl pthread m)
   endif()
 endif()

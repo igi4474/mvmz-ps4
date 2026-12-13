@@ -586,7 +586,8 @@
   // the script that called require: the first stack frame outside the prelude and eval'd code
   const callerFile = () => {
     for (const line of String(new Error().stack).split('\n')) {
-      const m = /\((.*):\d+:\d+\)$/.exec(line);
+      // QuickJS / V8: "at fn (file:1:2)"; JSC: "fn@file:1:2" or "file:1:2"
+      const m = /\((.*):\d+:\d+\)$/.exec(line) || /^(?:[^@]*@)?([^\s@][^@]*):\d+:\d+$/.exec(line);
       if (m && !m[1].startsWith('src/') && m[1] !== '<input>') return m[1];
     }
     return null;

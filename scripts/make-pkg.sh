@@ -2,9 +2,10 @@
 # Packs a PS4 package from build-ps4 (scripts/build-ps4.sh). Adapted from mkxp-z-ps4's
 # scripts/make-pkg.sh: same PkgTool flow; sce_module/libc.prx, libSceFios2.prx and
 # sce_sys/about/right.sprx come from the OpenOrbis piglet sample at package time (never in git).
-# usage: scripts/make-pkg.sh app|spike|jsc [output dir]   (default: ~/ps4/out/pkg)
+# usage: scripts/make-pkg.sh app|app-jsc|spike|jsc [output dir]   (default: ~/ps4/out/pkg)
 #   app:   the runtime (src/platform/ps4/launcher.c): runs the game in /data/mvmz-ps4/games
 #          named by /data/mvmz-ps4/launch.txt, else the first one.
+#   app-jsc: the same on JavaScriptCore (its own title, MVMZ00002); needs scripts/build-ps4.sh --jsc.
 #   spike: the Phase 1 measurement app. Also packs the Octane benchmark (BSD-3-Clause, fetched
 #          outside the repo, MVMZ_OCTANE) and the headless harness (spike/headless).
 #   jsc:   the JSC trial (spike/jsc/jsc_trial.c, docs/JSC-STUDY.md §11): mz-bench headless on
@@ -23,6 +24,10 @@ case "$FLAVOR" in
   app)
     TITLE="mvmz-ps4"; TITLE_ID="MVMZ00001"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZPS4000000000"
     EBOOT="$B/eboot.bin"; ELF="$B/mvmz_app" ;;
+  app-jsc)
+    # the app on JavaScriptCore (docs/JSC-STUDY.md §14), installed next to the QuickJS one
+    TITLE="mvmz-ps4 JSC"; TITLE_ID="MVMZ00002"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZPS4JSC000000"
+    EBOOT="$B/jsc-app/eboot.bin"; ELF="$B/spike/mvmz_app_jsc" ;;
   spike)
     TITLE="mvmz-ps4 spike"; TITLE_ID="MVMZ00090"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZSPIKE0000000"
     EBOOT="$B/spike/eboot.bin"; ELF="$B/spike/spike_app" ;;
@@ -54,7 +59,7 @@ if [ "$FLAVOR" = jsc ]; then
   cp -r "$HERE/spike/headless" "$OUT/jsc/headless"
   cp "$HERE/tools/bench/mz-bench.js" "$OUT/jsc/"
 fi
-if [ "$FLAVOR" = app ]; then
+if [ "$FLAVOR" = app ] || [ "$FLAVOR" = app-jsc ]; then
   # UI fonts: Inter (OFL, in the repo) and the CJK fallback for game titles (WenQuanYi Micro Hei,
   # Apache-2.0 / GPLv3; from the mkxp-z checkout, MVMZ_CJK_FONT), as mkxp-z-ps4 ships it
   mkdir -p "$OUT/fonts"
@@ -66,7 +71,7 @@ if [ "$FLAVOR" = app ]; then
 fi
 cp "$SAMPLE/sce_module/libc.prx" "$SAMPLE/sce_module/libSceFios2.prx" "$OUT/sce_module/"
 cp "$SAMPLE/sce_sys/about/right.sprx" "$OUT/sce_sys/about/"
-if [ "$FLAVOR" != app ]; then python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" spike; else python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png"; fi
+if [ "$FLAVOR" != app ] && [ "$FLAVOR" != app-jsc ]; then python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png" spike; else python3 "$HERE/tools/gen/make-icon.py" "$OUT/sce_sys/icon0.png"; fi
 
 sfo="$OUT/sce_sys/param.sfo"
 "$PKGTOOL" sfo_new "$sfo"

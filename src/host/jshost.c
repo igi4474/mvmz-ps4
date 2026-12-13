@@ -8,30 +8,17 @@
 #include "host/fileio.h"
 #include "host/log.h"
 
-JSRuntime *mvmz_js_new_runtime(void)
-{
-    mvmz_clock_init();
-    JS_SetDateNowFunc(mvmz_date_now_ms);
-    JSRuntime *rt = JS_NewRuntime();
-    if (!rt)
-        return NULL;
-    // The game's code runs on the main thread, whose stack the platform layer sizes (PS4: we
-    // run JS on a thread with a large stack); keep QuickJS's own check generous.
-    JS_SetMaxStackSize(rt, 4 * 1024 * 1024);
-    return rt;
-}
-
-static JSValue js_log_impl(JSContext *ctx, int argc, JSValueConst *argv, const char *prefix)
+static mjs_val js_log_impl(mjs_ctx *ctx, int argc, mjs_val *argv, const char *prefix)
 {
     char line[4096];
     size_t pos = 0;
     line[0] = 0;
     for (int i = 0; i < argc; i++) {
-        const char *s = JS_ToCString(ctx, argv[i]);
+        const char *s = mjs_to_cstring(ctx, argv[i]);
         if (!s)
-            return JS_EXCEPTION;
+            return MJS_EXCEPTION;
         int n = snprintf(line + pos, sizeof line - pos, "%s%s", i ? " " : "", s);
-        JS_FreeCString(ctx, s);
+        mjs_free_cstring(ctx, s);
         if (n < 0)
             break;
         pos += (size_t)n;
@@ -41,39 +28,48 @@ static JSValue js_log_impl(JSContext *ctx, int argc, JSValueConst *argv, const c
         }
     }
     mvmz_log("%s%s", prefix, line);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue js_console_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(js_console_log)
 {
+    (void)this_val;
     return js_log_impl(ctx, argc, argv, "");
 }
 
-static JSValue js_console_warn(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(js_console_warn)
 {
+    (void)this_val;
     return js_log_impl(ctx, argc, argv, "[warn] ");
 }
 
-static JSValue js_console_error(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(js_console_error)
 {
+    (void)this_val;
     return js_log_impl(ctx, argc, argv, "[error] ");
 }
 
-JSContext *mvmz_js_new_context(JSRuntime *rt)
+static void install_console(mjs_ctx *ctx)
 {
-    JSContext *ctx = JS_NewContext(rt);
-    if (!ctx)
-        return NULL;
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue console = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, console, "log", JS_NewCFunction(ctx, js_console_log, "log", 1));
-    JS_SetPropertyStr(ctx, console, "info", JS_NewCFunction(ctx, js_console_log, "info", 1));
-    JS_SetPropertyStr(ctx, console, "debug", JS_NewCFunction(ctx, js_console_log, "debug", 1));
-    JS_SetPropertyStr(ctx, console, "warn", JS_NewCFunction(ctx, js_console_warn, "warn", 1));
-    JS_SetPropertyStr(ctx, console, "error", JS_NewCFunction(ctx, js_console_error, "error", 1));
-    JS_SetPropertyStr(ctx, global, "console", console);
-    JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, js_console_log, "print", 1));
-    JS_FreeValue(ctx, global);
+    mjs_val global = mjs_get_global(ctx);
+    mjs_val console = mjs_new_object(ctx);
+    mjs_set_property_str(ctx, console, "log", mjs_new_function(ctx, js_console_log, "log", 1));
+    mjs_set_property_str(ctx, console, "info", mjs_new_function(ctx, js_console_log, "info", 1));
+    mjs_set_property_str(ctx, console, "debug", mjs_new_function(ctx, js_console_log, "debug", 1));
+    mjs_set_property_str(ctx, console, "warn", mjs_new_function(ctx, js_console_warn, "warn", 1));
+    mjs_set_property_str(ctx, console, "error", mjs_new_function(ctx, js_console_error, "error", 1));
+    mjs_set_property_str(ctx, global, "console", console);
+    mjs_set_property_str(ctx, global, "print", mjs_new_function(ctx, js_console_log, "print", 1));
+    mjs_free(ctx, global);
+}
+
+mjs_ctx *mvmz_js_new_engine(void)
+{
+    mvmz_clock_init();
+    mjs_set_date_now(mvmz_date_now_ms);
+    mjs_ctx *ctx = mjs_new_engine();
+    if (ctx)
+        install_console(ctx);
     return ctx;
 }
 
@@ -97,18 +93,16 @@ void mvmz_js_log_exception(mjs_ctx *ctx)
     mjs_free(ctx, ex);
 }
 
-int mvmz_js_eval(JSContext *ctx, const char *src, size_t len, const char *filename)
+int mvmz_js_eval(mjs_ctx *ctx, const char *src, size_t len, const char *filename)
 {
-    JSValue v = JS_Eval(ctx, src, len, filename, JS_EVAL_TYPE_GLOBAL);
-    if (JS_IsException(v)) {
+    if (mjs_eval_script(ctx, src, len, filename, NULL) != 0) {
         mvmz_js_log_exception(ctx);
         return -1;
     }
-    JS_FreeValue(ctx, v);
     return 0;
 }
 
-int mvmz_js_eval_file(JSContext *ctx, const char *path)
+int mvmz_js_eval_file(mjs_ctx *ctx, const char *path)
 {
     size_t len;
     uint8_t *buf = mvmz_read_file(path, &len);
@@ -119,6 +113,27 @@ int mvmz_js_eval_file(JSContext *ctx, const char *path)
     int r = mvmz_js_eval(ctx, (const char *)buf, len, path);
     free(buf);
     return r;
+}
+
+#ifndef MVMZ_JS_JSC
+// ---- QuickJS only (spike tools)
+JSRuntime *mvmz_js_new_runtime(void)
+{
+    mvmz_clock_init();
+    JS_SetDateNowFunc(mvmz_date_now_ms);
+    JSRuntime *rt = JS_NewRuntime();
+    if (!rt)
+        return NULL;
+    JS_SetMaxStackSize(rt, 4 * 1024 * 1024);
+    return rt;
+}
+
+JSContext *mvmz_js_new_context(JSRuntime *rt)
+{
+    JSContext *ctx = JS_NewContext(rt);
+    if (ctx)
+        install_console(ctx);
+    return ctx;
 }
 
 int mvmz_js_run_jobs(JSRuntime *rt)
@@ -136,3 +151,4 @@ int mvmz_js_run_jobs(JSRuntime *rt)
         n++;
     }
 }
+#endif

@@ -237,8 +237,9 @@ static int interrupt_handler(JSContext *rt, void *opaque)   // quickjs-ng: the c
     return 0;
 }
 
-int sampler_install(JSRuntime *rt, JSContext *ctx)
+int sampler_install(JSContext *ctx)
 {
+    JSRuntime *rt = JS_GetRuntime(ctx);
     const char *env = getenv("MVMZ_SAMPLE");
     if (!env)
         return 0;
@@ -351,11 +352,11 @@ void sampler_report(const char *phase, int frames)
     reset();
 }
 
-void sampler_uninstall(JSRuntime *rt)
+void sampler_uninstall(void)
 {
     if (!g_installed)
         return;
-    JS_SetInterruptHandler(rt, NULL, NULL);
+    JS_SetInterruptHandler(JS_GetRuntime(g_ctx), NULL, NULL);
 #ifdef SAMPLER_TIMER
     timer_delete(g_timer);
     signal(SIGPROF, SIG_DFL);

@@ -290,6 +290,17 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 #define mjs_new_object_proto_class mjs_jsc_new_object_proto_class
 #define mjs_define_class mjs_jsc_define_class
 #define mjs_new_function mjs_jsc_new_function
+#define mjs_new_engine mjs_jsc_new_engine
+#define mjs_free_engine mjs_jsc_free_engine
+#define mjs_engine_name mjs_jsc_engine_name
+#define mjs_set_date_now mjs_jsc_set_date_now
+#define mjs_eval_script mjs_jsc_eval_script
+#define mjs_eval mjs_jsc_eval
+#define mjs_run_gc mjs_jsc_run_gc
+#define mjs_enter mjs_jsc_enter
+#define mjs_leave mjs_jsc_leave
+#define mjs_heap_bytes mjs_jsc_heap_bytes
+#define mjs_set_rejection_tracker mjs_jsc_set_rejection_tracker
 #define mjs_new_function_data mjs_jsc_new_function_data
 
 #ifdef __cplusplus
@@ -514,6 +525,35 @@ mjs_val mjs_define_class(mjs_ctx *ctx, const char *name, mjs_class_id id, mjs_fn
                          const mjs_fn_entry *methods, int nmethods, const mjs_fn_entry *getters, int ngetters);
 // A function; data[0..ndata) is kept with it (the function owns its copies).
 mjs_val mjs_new_function(mjs_ctx *ctx, mjs_fn *fn, const char *name, int length);
+
+// ---- the engine
+// A new engine (QuickJS: runtime + context; JSC: a global context) with the settings the runtime
+// needs (QuickJS: 4 MB stack limit). NULL on failure.
+mjs_ctx *mjs_new_engine(void);
+void mjs_free_engine(mjs_ctx *ctx);
+const char *mjs_engine_name(void);   // "QuickJS <version>" / "JavaScriptCore <version>"
+// Date.now() and new Date() read fn (ms since 1970); NULL: the system clock. Engine-wide.
+void mjs_set_date_now(int64_t (*fn)(void));
+// Runs a script in the global scope. 0, or -1 with the exception pending. *compile_ms (optional):
+// its compile time, -1 where the engine compiles lazily (JSC).
+int mjs_eval_script(mjs_ctx *ctx, const char *src, size_t len, const char *name, double *compile_ms);
+// The same, returning the completion value (or MJS_EXCEPTION). QuickJS needs src[len] == 0.
+mjs_val mjs_eval(mjs_ctx *ctx, const char *src, size_t len, const char *name);
+// A full collection now.
+void mjs_run_gc(mjs_ctx *ctx);
+// The host's turn with the engine (JSC: its API lock; QuickJS: nothing). The layer's calls outside
+// a native function (the frame loop, worker callbacks) must be inside one; JSC runs the pending
+// microtasks when the outermost one ends. Leave it while idle (present, sleep): JSC's collector
+// threads wait for it. Nests.
+void mjs_enter(mjs_ctx *ctx);
+void mjs_leave(mjs_ctx *ctx);
+// Bytes the JS heap holds (QuickJS: its malloc total; JSC: heap size, with reported extra memory).
+size_t mjs_heap_bytes(mjs_ctx *ctx);
+// Promise rejections: QuickJS calls fn when a promise is rejected without a handler (handled 0)
+// and when a handler is added later (handled 1); JSC calls it (handled 0) only for promises still
+// unhandled once the microtask queue is empty. Report at the end of the frame for the same result.
+typedef void mjs_rejection_fn(mjs_ctx *ctx, mjs_val promise, mjs_val reason, int handled);
+void mjs_set_rejection_tracker(mjs_ctx *ctx, mjs_rejection_fn *fn);
 mjs_val mjs_new_function_data(mjs_ctx *ctx, mjs_fn_data *fn, const char *name, int length, int magic, int ndata,
                               mjs_val *data);
 #ifdef __cplusplus

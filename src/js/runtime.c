@@ -31,6 +31,12 @@
 
 #define FRAME_MS (1000.0 / 60.0)
 
+// QuickJS (Bellard's) GC hooks: a collection observer for STATS and a growth threshold for the
+// "scene" policy. JSC paces its own collections (JSC_logGC=1 logs them).
+#if defined(MVMZ_QJS_BELLARD) && !defined(MVMZ_JS_JSC)
+#define QJS_GC_HOOKS 1
+#endif
+
 static const MvmzRuntimeConfig *g_cfg;
 static double g_origin;          // mono ms at start (performance.now() origin)
 static double g_vnow;            // virtual clock
@@ -39,8 +45,8 @@ static int g_exit_code;          // -1 running
 static char g_index_dir[1024];
 static char g_user_dir[PATH_MAX];
 static char g_shot_pending[128];
-static JSValue g_after_frame = JS_UNDEFINED;
-static JSValue g_set_pad = JS_UNDEFINED;   // the prelude's I.setGamepad
+static mjs_val g_after_frame = MJS_UNDEFINED;
+static mjs_val g_set_pad = MJS_UNDEFINED;   // the prelude's I.setGamepad
 static MvmzPad g_pads_sent[4];
 static double g_script_ms;
 
@@ -78,55 +84,55 @@ int mvmz_runtime_find_index(const char *game_dir, char *out, unsigned outsz)
 }
 
 // ------------------------------------------------------------------ host functions
-static JSValue h_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_log)
 {
-    const char *s = argc ? JS_ToCString(ctx, argv[argc - 1]) : NULL;
+    const char *s = argc ? mjs_to_cstring(ctx, argv[argc - 1]) : NULL;
     if (s) {
         mvmz_log("%s", s);
-        JS_FreeCString(ctx, s);
+        mjs_free_cstring(ctx, s);
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue h_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_now)
 {
-    return JS_NewFloat64(ctx, rt_now());
+    return mjs_new_float64(ctx, rt_now());
 }
 
 // readFile(relPath, text) -> string | ArrayBuffer | null; relPath relative to the game folder
-static JSValue h_read_file(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_read_file)
 {
-    const char *rel = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    const char *rel = argc > 0 ? mjs_to_cstring(ctx, argv[0]) : NULL;
     if (!rel)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     char path[1024];
     int k = mvmz_files_resolve(rel, path, sizeof path);
-    JS_FreeCString(ctx, rel);
+    mjs_free_cstring(ctx, rel);
     if (k != 1)
-        return JS_NULL;
+        return MJS_NULL;
     size_t len;
     uint8_t *data = mvmz_read_file(path, &len);
     if (!data)
-        return JS_NULL;
-    int text = argc > 1 && JS_ToBool(ctx, argv[1]);
-    JSValue v = text ? JS_NewStringLen(ctx, (const char *)data, len) : JS_NewArrayBufferCopy(ctx, data, len);
+        return MJS_NULL;
+    int text = argc > 1 && mjs_to_bool(ctx, argv[1]);
+    mjs_val v = text ? mjs_new_string_len(ctx, (const char *)data, len) : mjs_new_array_buffer_copy(ctx, data, len);
     free(data);
     return v;
 }
 
 // realPath(relPath) -> absolute path with the real case, or null
-static JSValue h_real_path(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_real_path)
 {
-    const char *rel = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    const char *rel = argc > 0 ? mjs_to_cstring(ctx, argv[0]) : NULL;
     if (!rel)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     char path[1024];
     int k = mvmz_files_resolve(rel, path, sizeof path);
-    JS_FreeCString(ctx, rel);
-    return k ? JS_NewString(ctx, path) : JS_NULL;
+    mjs_free_cstring(ctx, rel);
+    return k ? mjs_new_string(ctx, path) : MJS_NULL;
 }
 
-static int run_source(JSContext *ctx, const char *src, size_t len, const char *name, int game)
+static int run_source(mjs_ctx *ctx, const char *src, size_t len, const char *name, int game)
 {
     char *resolved = NULL;
     if (game && g_cfg->strres) {
@@ -142,91 +148,82 @@ static int run_source(JSContext *ctx, const char *src, size_t len, const char *n
             mvmz_log("strres: %s: kept as is: %s (%.1f ms)", name, si.why, si.ms);
         }
     }
-    double t0 = mvmz_mono_ms();
-    JSValue fn = JS_Eval(ctx, src, len, name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
-    double t1 = mvmz_mono_ms();
-    free(resolved);
-    int r = 0;
-    if (JS_IsException(fn)) {
-        mvmz_loop_report_exception(ctx);
-        r = -1;
-    } else {
-        JSValue v = JS_EvalFunction(ctx, fn);
-        if (JS_IsException(v)) {
-            mvmz_loop_report_exception(ctx);
-            r = -1;
-        }
-        JS_FreeValue(ctx, v);
-    }
+    double t0 = mvmz_mono_ms(), compile_ms;
+    int r = mjs_eval_script(ctx, src, len, name, &compile_ms);
     double t2 = mvmz_mono_ms();
+    free(resolved);
+    if (r)
+        mvmz_loop_report_exception(ctx);
     if (game) {
         g_script_ms += t2 - t0;
-        if (g_cfg->log_scripts)
-            mvmz_log("SCRIPT %-48s %8zu bytes  compile %7.2f ms  run %7.2f ms%s", name, len, t1 - t0, t2 - t1,
-                     r ? "  (error)" : "");
+        if (g_cfg->log_scripts && compile_ms >= 0)
+            mvmz_log("SCRIPT %-48s %8zu bytes  compile %7.2f ms  run %7.2f ms%s", name, len, compile_ms,
+                     t2 - t0 - compile_ms, r ? "  (error)" : "");
+        else if (g_cfg->log_scripts)   // JSC: compiles each function when first called
+            mvmz_log("SCRIPT %-48s %8zu bytes  parse+run %7.2f ms%s", name, len, t2 - t0, r ? "  (error)" : "");
     }
     return r;
 }
 
 // evalScript(relPath) -> 0 ran, 1 missing, 2 threw (the error is reported). A script that
 // throws still counts as loaded for its element's load event, as in a browser.
-static JSValue h_eval_script(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_eval_script)
 {
-    const char *rel = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    const char *rel = argc > 0 ? mjs_to_cstring(ctx, argv[0]) : NULL;
     if (!rel)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     char path[1024];
     int k = mvmz_files_resolve(rel, path, sizeof path);
     size_t len = 0;
     uint8_t *src = k == 1 ? mvmz_read_file(path, &len) : NULL;
     if (!src) {
         mvmz_log("script not found: %s", rel);
-        JS_FreeCString(ctx, rel);
-        return JS_NewInt32(ctx, 1);
+        mjs_free_cstring(ctx, rel);
+        return mjs_new_int32(ctx, 1);
     }
     int r = run_source(ctx, (const char *)src, len, rel, 1);
     free(src);
-    JS_FreeCString(ctx, rel);
-    return JS_NewInt32(ctx, r == 0 ? 0 : 2);
+    mjs_free_cstring(ctx, rel);
+    return mjs_new_int32(ctx, r == 0 ? 0 : 2);
 }
 
 // evalSource(source, name) -> true | false (inline <script> elements)
-static JSValue h_eval_source(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_eval_source)
 {
     size_t len;
-    const char *src = argc > 0 ? JS_ToCStringLen(ctx, &len, argv[0]) : NULL;
+    const char *src = argc > 0 ? mjs_to_cstring_len(ctx, &len, argv[0]) : NULL;
     if (!src)
-        return JS_EXCEPTION;
-    const char *name = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
+        return MJS_EXCEPTION;
+    const char *name = argc > 1 ? mjs_to_cstring(ctx, argv[1]) : NULL;
     int r = run_source(ctx, src, len, name ? name : "inline", 1);
-    JS_FreeCString(ctx, src);
+    mjs_free_cstring(ctx, src);
     if (name)
-        JS_FreeCString(ctx, name);
-    return JS_NewBool(ctx, r == 0);
+        mjs_free_cstring(ctx, name);
+    return mjs_new_bool(ctx, r == 0);
 }
 
-static JSValue h_storage_load(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_storage_load)
 {
     if (!g_cfg->storage_file)
-        return JS_NULL;
+        return MJS_NULL;
     size_t len;
     uint8_t *data = mvmz_read_file(g_cfg->storage_file, &len);
     if (!data)
-        return JS_NULL;
-    JSValue v = JS_NewStringLen(ctx, (const char *)data, len);
+        return MJS_NULL;
+    mjs_val v = mjs_new_string_len(ctx, (const char *)data, len);
     free(data);
     return v;
 }
 
 // storageSave(json): temp file + fsync + rename, so a crash never leaves half a file
-static JSValue h_storage_save(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_storage_save)
 {
     if (!g_cfg->storage_file)
-        return JS_FALSE;
+        return MJS_FALSE;
     size_t len;
-    const char *s = argc ? JS_ToCStringLen(ctx, &len, argv[0]) : NULL;
+    const char *s = argc ? mjs_to_cstring_len(ctx, &len, argv[0]) : NULL;
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.tmp", g_cfg->storage_file);
     FILE *f = fopen(tmp, "wb");
@@ -239,31 +236,31 @@ static JSValue h_storage_save(JSContext *ctx, JSValueConst this_val, int argc, J
         mvmz_log("storage: cannot write %s: %s", g_cfg->storage_file, strerror(errno));
         unlink(tmp);
     }
-    JS_FreeCString(ctx, s);
-    return JS_NewBool(ctx, ok);
+    mjs_free_cstring(ctx, s);
+    return mjs_new_bool(ctx, ok);
 }
 
-static JSValue h_exit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_exit)
 {
     int code = 0;
     if (argc)
-        JS_ToInt32(ctx, &code, argv[0]);
+        mjs_to_int32(ctx, &code, argv[0]);
     if (g_exit_code < 0)
         g_exit_code = code;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // shot(name): PNG of this frame, written after it is drawn (test API; needs a shot folder)
 // gc(): a full collection now (tests: finalizers of dropped native objects)
-static JSValue h_gc(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_gc)
 {
-    JS_RunGC(JS_GetRuntime(ctx));
-    return JS_UNDEFINED;
+    mjs_run_gc(ctx);
+    return MJS_UNDEFINED;
 }
 
 // STATS: what MV/MZ shows (scene, map id, player tile, events, the map's display name), so slow
 // stretches in a console log can be found again on the PC
-static void stats_where(JSContext *ctx)
+static void stats_where(mjs_ctx *ctx)
 {
     static const char src[] =
         "(()=>{try{const S=globalThis.SceneManager,s=S&&S._scene;if(!s)return'';let r=s.constructor.name;"
@@ -271,12 +268,12 @@ static void stats_where(JSContext *ctx)
         "if(m&&m._mapId&&r==='Scene_Map')r+=' map '+m._mapId+(p?' ('+p.x+','+p.y+')':'')+' '+m.events().length+' events'"
         "+(m.displayName&&m.displayName()?' \\''+String(m.displayName()).slice(0,40)+'\\'':'');"
         "return r}catch(e){return''}})()";
-    JSValue v = JS_Eval(ctx, src, sizeof src - 1, "<stats>", JS_EVAL_TYPE_GLOBAL);
-    const char *w = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+    mjs_val v = mjs_eval(ctx, src, sizeof src - 1, "<stats>");
+    const char *w = mjs_is_string(v) ? mjs_to_cstring(ctx, v) : NULL;
     mvmz_stats_set_where(w);
     if (w)
-        JS_FreeCString(ctx, w);
-    JS_FreeValue(ctx, v);
+        mjs_free_cstring(ctx, w);
+    mjs_free(ctx, v);
 }
 
 // ---- JS collections: STATS see every automatic one; policy "scene" (mvmz_runtime_set_gc_policy)
@@ -291,7 +288,7 @@ void mvmz_runtime_set_gc_policy(int policy)
     g_gc_policy = policy;
 }
 
-#ifdef MVMZ_QJS_BELLARD
+#ifdef QJS_GC_HOOKS
 static void gc_threshold(JSRuntime *rt)
 {
     if (g_gc_policy != MVMZ_GC_SCENE)
@@ -315,27 +312,27 @@ static void gc_observer(JSRuntime *rt, int end)
 // dead textures pile up in GL memory (mv-coffin, 2026-12-12: GL_OUT_OF_MEMORY, map tiles missing).
 // Policy "scene" collects at the end of a frame once live textures pass a budget, and every policy
 // collects at once when an upload runs out of GL memory (the binding then retries it).
-static JSRuntime *g_gc_rt;
+static mjs_ctx *g_gc_ctx;
 static uint64_t g_tex_next = (uint64_t)192 << 20;   // MVMZ_TEX_BUDGET_MB
 static uint64_t g_tex_budget = (uint64_t)192 << 20;
 
 static void gc_tex_oom(void)
 {
-    if (!g_gc_rt)
+    if (!g_gc_ctx)
         return;
     double t0 = mvmz_mono_ms();
-    JS_RunGC(g_gc_rt);
+    mjs_run_gc(g_gc_ctx);
     mvmz_log("gc: GL out of memory, collected in %.1f ms", mvmz_mono_ms() - t0);
 }
 
-static void gc_tex_budget(JSRuntime *rt)
+static void gc_tex_budget(mjs_ctx *ctx)
 {
     if (g_gc_policy != MVMZ_GC_SCENE || mvmz_webgl_stats.tex_live < g_tex_next)
         return;
     double t0 = mvmz_mono_ms(), before = mvmz_webgl_stats.tex_live / 1048576.0;
-    JS_RunGC(rt);
-#ifdef MVMZ_QJS_BELLARD
-    gc_threshold(rt);
+    mjs_run_gc(ctx);
+#ifdef QJS_GC_HOOKS
+    gc_threshold(JS_GetRuntime(ctx));
 #endif
     uint64_t after = mvmz_webgl_stats.tex_live, more = (uint64_t)64 << 20;
     // the next check waits for 64 MB more than what stayed alive (in use), at least the budget
@@ -344,7 +341,7 @@ static void gc_tex_budget(JSRuntime *rt)
              g_tex_budget / 1048576.0, mvmz_mono_ms() - t0, after / 1048576.0);
 }
 
-static void gc_scene_change(JSRuntime *rt)
+static void gc_scene_change(mjs_ctx *ctx)
 {
     if (!g_gc_at_frame_end)
         return;
@@ -352,19 +349,20 @@ static void gc_scene_change(JSRuntime *rt)
     if (g_gc_policy != MVMZ_GC_SCENE)
         return;
     double t0 = mvmz_mono_ms();
-    JS_RunGC(rt);
-#ifdef MVMZ_QJS_BELLARD
-    gc_threshold(rt);
-    mvmz_log("gc: scene change, %.1f ms, heap %.1f MB", mvmz_mono_ms() - t0, JS_GetMallocSize(rt) / 1048576.0);
+    mjs_run_gc(ctx);
+#ifdef QJS_GC_HOOKS
+    gc_threshold(JS_GetRuntime(ctx));
+    mvmz_log("gc: scene change, %.1f ms, heap %.1f MB", mvmz_mono_ms() - t0,
+             JS_GetMallocSize(JS_GetRuntime(ctx)) / 1048576.0);
 #else
     mvmz_log("gc: scene change, %.1f ms", mvmz_mono_ms() - t0);
 #endif
 }
 
-static JSValue h_scene_faded(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_scene_faded)
 {
     g_gc_at_frame_end = 1;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // ---- sampling profiler (MVMZ_SAMPLE=ms, PC): test API sampleReport(name) logs the table of the
@@ -372,14 +370,14 @@ static JSValue h_scene_faded(JSContext *ctx, JSValueConst this_val, int argc, JS
 static int g_sample_frames;
 static double g_sample_slow;   // MVMZ_SAMPLE_SLOW=ms: a table for each frame with at least ms of JS only
 
-static JSValue h_sample_report(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_sample_report)
 {
-    const char *name = argc ? JS_ToCString(ctx, argv[0]) : NULL;
+    const char *name = argc ? mjs_to_cstring(ctx, argv[0]) : NULL;
     sampler_report(name ? name : "report", g_sample_frames);
     if (name)
-        JS_FreeCString(ctx, name);
+        mjs_free_cstring(ctx, name);
     g_sample_frames = 0;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // menu "When behind": at most this many game updates per rendered frame (0 = the engine's rule)
@@ -389,51 +387,49 @@ void mvmz_runtime_set_max_updates(int n)
     g_max_updates = n > 0 ? n : 0;
 }
 
-static JSValue h_max_updates(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_max_updates)
 {
-    return JS_NewInt32(ctx, g_max_updates);
+    return mjs_new_int32(ctx, g_max_updates);
 }
 
-static JSValue h_real_now(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_real_now)
 {
-    return JS_NewFloat64(ctx, mvmz_mono_ms());   // real ms, also under --virtual-clock (benchmarks)
+    return mjs_new_float64(ctx, mvmz_mono_ms());   // real ms, also under --virtual-clock (benchmarks)
 }
 
-static JSValue h_gl_time(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_gl_time)
 {
-    return JS_NewFloat64(ctx, mvmz_webgl_time(NULL));   // ms inside WebGL methods (MVMZ_GL_TIME=1)
+    return mjs_new_float64(ctx, mvmz_webgl_time(NULL));   // ms inside WebGL methods (MVMZ_GL_TIME=1)
 }
 
-static JSValue h_shot(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_shot)
 {
     if (!g_cfg->shot_dir)
-        return JS_FALSE;
-    const char *s = argc ? JS_ToCString(ctx, argv[0]) : NULL;
+        return MJS_FALSE;
+    const char *s = argc ? mjs_to_cstring(ctx, argv[0]) : NULL;
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     snprintf(g_shot_pending, sizeof g_shot_pending, "%s", s);
     for (char *c = g_shot_pending; *c; c++)
         if (*c == '/' || *c == '\\')
             *c = '_';
-    JS_FreeCString(ctx, s);
-    return JS_TRUE;
+    mjs_free_cstring(ctx, s);
+    return MJS_TRUE;
 }
 
-static JSValue h_set_after_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_set_after_frame)
 {
-    JS_FreeValue(ctx, g_after_frame);
-    g_after_frame = argc ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
-    return JS_UNDEFINED;
+    mjs_unkeep(ctx, g_after_frame);
+    g_after_frame = argc ? mjs_keep(ctx, argv[0]) : MJS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue h_mem(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_mem)
 {
-    JSMemoryUsage mu;
-    JS_ComputeMemoryUsage(JS_GetRuntime(ctx), &mu);
-    JSValue o = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, o, "heapUsed", JS_NewFloat64(ctx, (double)mu.malloc_size));
-    JS_SetPropertyStr(ctx, o, "heapTotal", JS_NewFloat64(ctx, (double)mu.malloc_limit > 0 ? (double)mu.malloc_limit
-                                                                                          : (double)mu.malloc_size));
+    double used = (double)mjs_heap_bytes(ctx);
+    mjs_val o = mjs_new_object(ctx);
+    mjs_set_property_str(ctx, o, "heapUsed", mjs_new_float64(ctx, used));
+    mjs_set_property_str(ctx, o, "heapTotal", mjs_new_float64(ctx, used));
     return o;
 }
 
@@ -461,20 +457,16 @@ static void take_shot(void)
 // Unhandled rejections are reported like Chrome's "Uncaught (in promise)": only if still
 // unhandled after the microtasks have run (a .catch later in a chain marks them handled).
 #define MAX_REJECTIONS 64
-#ifndef MVMZ_QJS_BELLARD
-typedef bool mvmz_js_bool;   // quickjs-ng: callbacks take bool (Bellard: JS_BOOL, see quickjs-bellard-api.h.in)
-#endif
-static JSValue g_rej_promise[MAX_REJECTIONS], g_rej_reason[MAX_REJECTIONS];
+static mjs_val g_rej_promise[MAX_REJECTIONS], g_rej_reason[MAX_REJECTIONS];   // kept (mjs_keep)
 static int g_nrej;
 
-static void promise_rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason,
-                                      mvmz_js_bool is_handled, void *opaque)
+static void promise_rejection_tracker(mjs_ctx *ctx, mjs_val promise, mjs_val reason, int is_handled)
 {
     if (is_handled) {
         for (int i = 0; i < g_nrej; i++)
-            if (JS_VALUE_GET_PTR(g_rej_promise[i]) == JS_VALUE_GET_PTR(promise)) {
-                JS_FreeValue(ctx, g_rej_promise[i]);
-                JS_FreeValue(ctx, g_rej_reason[i]);
+            if (mjs_same_object(g_rej_promise[i], promise)) {
+                mjs_unkeep(ctx, g_rej_promise[i]);
+                mjs_unkeep(ctx, g_rej_reason[i]);
                 g_rej_promise[i] = g_rej_promise[--g_nrej];
                 g_rej_reason[i] = g_rej_reason[g_nrej];
                 break;
@@ -482,61 +474,63 @@ static void promise_rejection_tracker(JSContext *ctx, JSValueConst promise, JSVa
         return;
     }
     if (g_nrej < MAX_REJECTIONS) {
-        g_rej_promise[g_nrej] = JS_DupValue(ctx, promise);
-        g_rej_reason[g_nrej++] = JS_DupValue(ctx, reason);
+        g_rej_promise[g_nrej] = mjs_keep(ctx, promise);
+        g_rej_reason[g_nrej++] = mjs_keep(ctx, reason);
     }
 }
 
-static void report_rejections(JSContext *ctx, int log)
+static void report_rejections(mjs_ctx *ctx, int log)
 {
     for (int i = 0; i < g_nrej; i++) {
-        JSValueConst reason = g_rej_reason[i];
+        mjs_val reason = g_rej_reason[i];
         if (log) {
-            const char *s = JS_ToCString(ctx, reason);
-            JSValue st = JS_IsError(reason) ? JS_GetPropertyStr(ctx, reason, "stack") : JS_UNDEFINED;
-            const char *stack = JS_IsString(st) ? JS_ToCString(ctx, st) : NULL;
+            const char *s = mjs_to_cstring(ctx, reason);
+            if (!s)
+                mjs_free(ctx, mjs_get_exception(ctx));   // a reason whose toString throws
+            mjs_val st = mjs_is_error(ctx, reason) ? mjs_get_property_str(ctx, reason, "stack") : MJS_UNDEFINED;
+            const char *stack = mjs_is_string(st) ? mjs_to_cstring(ctx, st) : NULL;
             int dup = stack && s && strstr(stack, s) != NULL;
             mvmz_log("[uncaught in promise] %s%s%s", dup ? "" : s ? s : "?", stack && !dup ? "\n" : "", stack ? stack : "");
             if (stack)
-                JS_FreeCString(ctx, stack);
-            JS_FreeValue(ctx, st);
+                mjs_free_cstring(ctx, stack);
+            mjs_free(ctx, st);
             if (s)
-                JS_FreeCString(ctx, s);
+                mjs_free_cstring(ctx, s);
         }
-        JS_FreeValue(ctx, g_rej_promise[i]);
-        JS_FreeValue(ctx, g_rej_reason[i]);
+        mjs_unkeep(ctx, g_rej_promise[i]);
+        mjs_unkeep(ctx, g_rej_reason[i]);
     }
     g_nrej = 0;
 }
 
-static void install_host(JSContext *ctx, JSValue host)
+static void install_host(mjs_ctx *ctx, mjs_val host)
 {
-    JS_SetPropertyStr(ctx, host, "log", JS_NewCFunction(ctx, h_log, "log", 2));
-    JS_SetPropertyStr(ctx, host, "now", JS_NewCFunction(ctx, h_now, "now", 0));
-    JS_SetPropertyStr(ctx, host, "readFile", JS_NewCFunction(ctx, h_read_file, "readFile", 2));
-    JS_SetPropertyStr(ctx, host, "realPath", JS_NewCFunction(ctx, h_real_path, "realPath", 1));
-    JS_SetPropertyStr(ctx, host, "evalScript", JS_NewCFunction(ctx, h_eval_script, "evalScript", 1));
-    JS_SetPropertyStr(ctx, host, "evalSource", JS_NewCFunction(ctx, h_eval_source, "evalSource", 2));
-    JS_SetPropertyStr(ctx, host, "storageLoad", JS_NewCFunction(ctx, h_storage_load, "storageLoad", 0));
-    JS_SetPropertyStr(ctx, host, "storageSave", JS_NewCFunction(ctx, h_storage_save, "storageSave", 1));
-    JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
-    JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
-    JS_SetPropertyStr(ctx, host, "gc", JS_NewCFunction(ctx, h_gc, "gc", 0));
-    JS_SetPropertyStr(ctx, host, "realNow", JS_NewCFunction(ctx, h_real_now, "realNow", 0));
-    JS_SetPropertyStr(ctx, host, "sampleReport", JS_NewCFunction(ctx, h_sample_report, "sampleReport", 1));
-    JS_SetPropertyStr(ctx, host, "maxUpdates", JS_NewCFunction(ctx, h_max_updates, "maxUpdates", 0));
-    JS_SetPropertyStr(ctx, host, "sceneFaded", JS_NewCFunction(ctx, h_scene_faded, "sceneFaded", 0));
-    JS_SetPropertyStr(ctx, host, "glTime", JS_NewCFunction(ctx, h_gl_time, "glTime", 0));
-    JS_SetPropertyStr(ctx, host, "setAfterFrame", JS_NewCFunction(ctx, h_set_after_frame, "setAfterFrame", 1));
-    JS_SetPropertyStr(ctx, host, "memoryUsage", JS_NewCFunction(ctx, h_mem, "memoryUsage", 0));
+    mjs_set_property_str(ctx, host, "log", mjs_new_function(ctx, h_log, "log", 2));
+    mjs_set_property_str(ctx, host, "now", mjs_new_function(ctx, h_now, "now", 0));
+    mjs_set_property_str(ctx, host, "readFile", mjs_new_function(ctx, h_read_file, "readFile", 2));
+    mjs_set_property_str(ctx, host, "realPath", mjs_new_function(ctx, h_real_path, "realPath", 1));
+    mjs_set_property_str(ctx, host, "evalScript", mjs_new_function(ctx, h_eval_script, "evalScript", 1));
+    mjs_set_property_str(ctx, host, "evalSource", mjs_new_function(ctx, h_eval_source, "evalSource", 2));
+    mjs_set_property_str(ctx, host, "storageLoad", mjs_new_function(ctx, h_storage_load, "storageLoad", 0));
+    mjs_set_property_str(ctx, host, "storageSave", mjs_new_function(ctx, h_storage_save, "storageSave", 1));
+    mjs_set_property_str(ctx, host, "exit", mjs_new_function(ctx, h_exit, "exit", 1));
+    mjs_set_property_str(ctx, host, "shot", mjs_new_function(ctx, h_shot, "shot", 1));
+    mjs_set_property_str(ctx, host, "gc", mjs_new_function(ctx, h_gc, "gc", 0));
+    mjs_set_property_str(ctx, host, "realNow", mjs_new_function(ctx, h_real_now, "realNow", 0));
+    mjs_set_property_str(ctx, host, "sampleReport", mjs_new_function(ctx, h_sample_report, "sampleReport", 1));
+    mjs_set_property_str(ctx, host, "maxUpdates", mjs_new_function(ctx, h_max_updates, "maxUpdates", 0));
+    mjs_set_property_str(ctx, host, "sceneFaded", mjs_new_function(ctx, h_scene_faded, "sceneFaded", 0));
+    mjs_set_property_str(ctx, host, "glTime", mjs_new_function(ctx, h_gl_time, "glTime", 0));
+    mjs_set_property_str(ctx, host, "setAfterFrame", mjs_new_function(ctx, h_set_after_frame, "setAfterFrame", 1));
+    mjs_set_property_str(ctx, host, "memoryUsage", mjs_new_function(ctx, h_mem, "memoryUsage", 0));
 #ifdef MVMZ_PS4
-    JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "ps4"));
+    mjs_set_property_str(ctx, host, "platform", mjs_new_string(ctx, "ps4"));
 #else
-    JS_SetPropertyStr(ctx, host, "platform", JS_NewString(ctx, "pc"));
+    mjs_set_property_str(ctx, host, "platform", mjs_new_string(ctx, "pc"));
 #endif
-    JS_SetPropertyStr(ctx, host, "gameDir", JS_NewString(ctx, g_index_dir));
-    JS_SetPropertyStr(ctx, host, "userDir", JS_NewString(ctx, g_user_dir));
-    JS_SetPropertyStr(ctx, host, "engine", JS_NewString(ctx, JS_GetVersion()));
+    mjs_set_property_str(ctx, host, "gameDir", mjs_new_string(ctx, g_index_dir));
+    mjs_set_property_str(ctx, host, "userDir", mjs_new_string(ctx, g_user_dir));
+    mjs_set_property_str(ctx, host, "engine", mjs_new_string(ctx, mjs_engine_name()));
     mvmz_loop_init(ctx, host, rt_now);
     mvmz_workers_start(2);   // sound decoding (DESIGN 5.5)
     mvmz_text_install(ctx, host);
@@ -550,9 +544,9 @@ static void install_host(JSContext *ctx, JSValue host)
 }
 
 // Hands the platform's pads to the Gamepad objects; only changes are sent.
-static void feed_pads(JSContext *ctx, const MvmzPlatform *pf)
+static void feed_pads(mjs_ctx *ctx, const MvmzPlatform *pf)
 {
-    if (!pf->pads || !JS_IsFunction(ctx, g_set_pad))
+    if (!pf->pads || !mjs_is_function(ctx, g_set_pad))
         return;
     MvmzPad pads[4];
     memset(pads, 0, sizeof pads);
@@ -561,23 +555,23 @@ static void feed_pads(JSContext *ctx, const MvmzPlatform *pf)
         if (!memcmp(&pads[i], &g_pads_sent[i], sizeof pads[i]))
             continue;
         g_pads_sent[i] = pads[i];
-        JSValue args[3] = {JS_NewInt32(ctx, i), JS_NewString(ctx, pads[i].id), JS_NULL};
+        mjs_val args[3] = {mjs_new_int32(ctx, i), mjs_new_string(ctx, pads[i].id), MJS_NULL};
         if (pads[i].connected) {
-            JSValue st = JS_NewObject(ctx), b = JS_NewArray(ctx), a = JS_NewArray(ctx);
+            mjs_val st = mjs_new_object(ctx), b = mjs_new_array(ctx), a = mjs_new_array(ctx);
             for (int k = 0; k < 17; k++)
-                JS_SetPropertyUint32(ctx, b, k, JS_NewFloat64(ctx, pads[i].buttons[k]));
+                mjs_set_property_uint32(ctx, b, k, mjs_new_float64(ctx, pads[i].buttons[k]));
             for (int k = 0; k < 4; k++)
-                JS_SetPropertyUint32(ctx, a, k, JS_NewFloat64(ctx, pads[i].axes[k]));
-            JS_SetPropertyStr(ctx, st, "buttons", b);
-            JS_SetPropertyStr(ctx, st, "axes", a);
+                mjs_set_property_uint32(ctx, a, k, mjs_new_float64(ctx, pads[i].axes[k]));
+            mjs_set_property_str(ctx, st, "buttons", b);
+            mjs_set_property_str(ctx, st, "axes", a);
             args[2] = st;
         }
-        JSValue r = JS_Call(ctx, g_set_pad, JS_UNDEFINED, 3, args);
-        if (JS_IsException(r))
+        mjs_val r = mjs_call(ctx, g_set_pad, MJS_UNDEFINED, 3, args);
+        if (mjs_is_exception(r))
             mvmz_loop_report_exception(ctx);
-        JS_FreeValue(ctx, r);
+        mjs_free(ctx, r);
         for (int k = 0; k < 3; k++)
-            JS_FreeValue(ctx, args[k]);
+            mjs_free(ctx, args[k]);
     }
 }
 
@@ -621,61 +615,68 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         g_user_dir[0] = 0;
     }
 
-    JSRuntime *rt = mvmz_js_new_runtime();
+    mjs_ctx *ctx = mvmz_js_new_engine();
+    if (!ctx) {
+        mvmz_log("runtime: cannot create the JS engine");
+        return 1;
+    }
+    mjs_enter(ctx);   // set-up; the loop takes it for each frame's JS (mjs_enter)
     g_origin = mvmz_mono_ms();
     g_vnow = 0;
     g_date_anchor = mvmz_date_now_ms();
-    JS_SetDateNowFunc(rt_date_now);
-    JS_SetHostPromiseRejectionTracker(rt, promise_rejection_tracker, NULL);
-    JSContext *ctx = mvmz_js_new_context(rt);
-    mvmz_log("runtime: QuickJS %s, game %s%s", JS_GetVersion(), g_index_dir,
-             cfg->virtual_clock ? ", virtual clock" : "");
-    if (sampler_install(rt, ctx) && getenv("MVMZ_SAMPLE_SLOW"))   // MVMZ_SAMPLE set
+    mjs_set_date_now(rt_date_now);
+    mjs_set_rejection_tracker(ctx, promise_rejection_tracker);
+    mvmz_log("runtime: %s, game %s%s", mjs_engine_name(), g_index_dir, cfg->virtual_clock ? ", virtual clock" : "");
+    if (sampler_install(ctx) && getenv("MVMZ_SAMPLE_SLOW"))   // MVMZ_SAMPLE set
         g_sample_slow = atof(getenv("MVMZ_SAMPLE_SLOW"));
     if (mvmz_webgl_init(ctx) != 0) {
         mvmz_log("runtime: WebGL init failed");
+        mjs_leave(ctx);
+        mjs_free_engine(ctx);
         return 1;
     }
 
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue host = JS_NewObject(ctx);
+    mjs_val global = mjs_get_global(ctx);
+    mjs_val host = mjs_new_object(ctx);
     install_host(ctx, host);
-    JSValue host_keep = JS_DupValue(ctx, host);
+    mjs_val host_keep = mjs_keep(ctx, host);
     // the prelude takes __mvmz into its closures and deletes the global
-    JS_SetPropertyStr(ctx, global, "__mvmz", host);
+    mjs_set_property_str(ctx, global, "__mvmz", host);
     double tp = mvmz_mono_ms();
     for (const MvmzPreludeFile *f = mvmz_prelude_files; f->name; f++) {
         if (mvmz_js_eval(ctx, f->src, f->len, f->name) != 0) {
             mvmz_log("runtime: prelude %s failed", f->name);
-            JS_FreeValue(ctx, global);
-            JS_FreeValue(ctx, host_keep);
+            mjs_free(ctx, global);
+            mjs_unkeep(ctx, host_keep);
             g_exit_code = 1;
             goto out;
         }
     }
     mvmz_log("runtime: prelude ready in %.1f ms", mvmz_mono_ms() - tp);
-    g_set_pad = JS_GetPropertyStr(ctx, host_keep, "setGamepad");
+    mjs_val set_pad = mjs_get_property_str(ctx, host_keep, "setGamepad");
+    g_set_pad = mjs_keep(ctx, set_pad);
+    mjs_free(ctx, set_pad);
     memset(g_pads_sent, 0, sizeof g_pads_sent);
     for (int i = 0; i < 8 && cfg->test_scripts[i]; i++) {
         if (mvmz_js_eval_file(ctx, cfg->test_scripts[i]) != 0) {
             mvmz_log("runtime: test script %s failed", cfg->test_scripts[i]);
-            JS_FreeValue(ctx, global);
-            JS_FreeValue(ctx, host_keep);
+            mjs_free(ctx, global);
+            mjs_unkeep(ctx, host_keep);
             g_exit_code = 1;
             goto out;
         }
     }
-    JSValue boot = JS_GetPropertyStr(ctx, global, "__mvmzBoot");
-    JS_FreeValue(ctx, global);
-    JS_FreeValue(ctx, host_keep);
+    mjs_val boot = mjs_get_property_str(ctx, global, "__mvmzBoot");
+    mjs_free(ctx, global);
+    mjs_unkeep(ctx, host_keep);
     double tb = mvmz_mono_ms();
-    JSValue r = JS_Call(ctx, boot, JS_UNDEFINED, 0, NULL);
-    JS_FreeValue(ctx, boot);
-    if (JS_IsException(r)) {
+    mjs_val r = mjs_call(ctx, boot, MJS_UNDEFINED, 0, NULL);
+    mjs_free(ctx, boot);
+    if (mjs_is_exception(r)) {
         mvmz_js_log_exception(ctx);
         g_exit_code = 1;
     }
-    JS_FreeValue(ctx, r);
+    mjs_free(ctx, r);
     mvmz_loop_microtasks(ctx);
     mvmz_log("runtime: index.html scripts ran in %.1f ms (game scripts %.1f ms)", mvmz_mono_ms() - tb, g_script_ms);
 
@@ -684,18 +685,19 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     mvmz_stats_init(cfg->stats_interval);
     if (getenv("MVMZ_GC") && !strcmp(getenv("MVMZ_GC"), "scene"))
         g_gc_policy = MVMZ_GC_SCENE;
-#ifdef MVMZ_QJS_BELLARD
+#ifdef QJS_GC_HOOKS
     JS_SetGCObserver(gc_observer);
-    gc_threshold(rt);
+    gc_threshold(JS_GetRuntime(ctx));
 #endif
     if (getenv("MVMZ_TEX_BUDGET_MB"))
         g_tex_budget = g_tex_next = (uint64_t)atoi(getenv("MVMZ_TEX_BUDGET_MB")) << 20;
-    g_gc_rt = rt;
+    g_gc_ctx = ctx;
     mvmz_webgl_set_oom_handler(gc_tex_oom);
     if (g_gc_policy == MVMZ_GC_SCENE)
         mvmz_log("gc: policy scene (collect at scene changes after a fade-out, and when textures pass %.0f MB; heap "
                  "may double between collections)",
                  g_tex_budget / 1048576.0);
+    mjs_leave(ctx);
     while (g_exit_code < 0) {
         if (cfg->max_frames && frame >= cfg->max_frames) {
             mvmz_log("runtime: frame limit %d reached", cfg->max_frames);
@@ -710,6 +712,7 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
             g_vnow += FRAME_MS;
         double frame_start = mvmz_mono_ms();
         double now = rt_now();
+        mjs_enter(ctx);
         sampler_begin();
         g_sample_frames++;
         feed_pads(ctx, pf);
@@ -727,26 +730,31 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
             sampler_report(js_ms >= g_sample_slow ? name : "", js_ms >= g_sample_slow ? 1 : 0);   // 0: discard
             g_sample_frames = 0;
         }
+        mjs_leave(ctx);   // JSC: pending microtasks run here; its collector may go on while we wait
         if (pf->present)
             present_ms = pf->present();
+        mjs_enter(ctx);
         if (mvmz_stats_due()) {
             stats_where(ctx);
-#ifdef MVMZ_QJS_BELLARD
-            mvmz_stats_gc(-1, JS_GetMallocSize(rt) / 1048576.0);
+#ifdef QJS_GC_HOOKS
+            mvmz_stats_gc(-1, JS_GetMallocSize(JS_GetRuntime(ctx)) / 1048576.0);
+#elif defined(MVMZ_JS_JSC)
+            mvmz_stats_gc(-1, mjs_heap_bytes(ctx) / 1048576.0);
 #endif
         }
         mvmz_stats_frame(frame_start, js_ms, present_ms);
-        gc_scene_change(rt);
-        gc_tex_budget(rt);
+        gc_scene_change(ctx);
+        gc_tex_budget(ctx);
         take_shot();
-        if (JS_IsFunction(ctx, g_after_frame)) {
-            JSValue a = JS_NewInt32(ctx, frame);
-            JSValue v = JS_Call(ctx, g_after_frame, JS_UNDEFINED, 1, &a);
-            if (JS_IsException(v))
+        if (mjs_is_function(ctx, g_after_frame)) {
+            mjs_val a = mjs_new_int32(ctx, frame);
+            mjs_val v = mjs_call(ctx, g_after_frame, MJS_UNDEFINED, 1, &a);
+            if (mjs_is_exception(v))
                 mvmz_loop_report_exception(ctx);
-            JS_FreeValue(ctx, v);
+            mjs_free(ctx, v);
             mvmz_loop_microtasks(ctx);
         }
+        mjs_leave(ctx);
         frame++;
         if (!pf->paced_by_present && !cfg->virtual_clock) {
             next += FRAME_MS;
@@ -760,20 +768,21 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         }
     }
     mvmz_log("runtime: stopped after %d frames, exit code %d", frame, g_exit_code);
-out:
+    mjs_enter(ctx);
+out:   // with the engine entered
     mvmz_workers_stop(ctx);
     report_rejections(ctx, 0);
     mvmz_audio_js_free(ctx);
-    JS_FreeValue(ctx, g_after_frame);
-    g_after_frame = JS_UNDEFINED;
-    JS_FreeValue(ctx, g_set_pad);
-    g_set_pad = JS_UNDEFINED;
+    mjs_unkeep(ctx, g_after_frame);
+    g_after_frame = MJS_UNDEFINED;
+    mjs_unkeep(ctx, g_set_pad);
+    g_set_pad = MJS_UNDEFINED;
     mvmz_loop_free(ctx);
-    sampler_uninstall(rt);
+    sampler_uninstall();
     mvmz_webgl_set_oom_handler(NULL);
-    g_gc_rt = NULL;
-    JS_FreeContext(ctx);
-    JS_FreeRuntime(rt);
-    JS_SetDateNowFunc(NULL);
+    g_gc_ctx = NULL;
+    mjs_leave(ctx);
+    mjs_free_engine(ctx);
+    mjs_set_date_now(NULL);
     return g_exit_code;
 }
