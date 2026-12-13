@@ -67,6 +67,9 @@ if(MVMZ_JSC_DIR)
       message(FATAL_ERROR "MVMZ_JSC_DIR on the PS4 needs MVMZ_LIBCXX (libc++ 18) and MVMZ_ICU")
     endif()
     # PacBrew's PS4 ICU lacks formatting (UCONFIG_NO_FORMATTING): our own build, same version
+    # jsc_cpus.c: CPU masks of the game thread and of every thread JSC starts (pthread_create wrapped)
+    target_sources(jsc_trial PRIVATE jsc/jsc_cpus.c)
+    target_link_options(jsc_trial PRIVATE "LINKER:--wrap=pthread_create")
     target_link_libraries(jsc_trial PRIVATE spike_lib mvmz_ps4 ${JSC_LIBS} ${MVMZ_ICU}/lib/libicui18n.a
                           ${MVMZ_ICU}/lib/libicuuc.a ${MVMZ_ICU}/lib/libicudata.a ${MVMZ_LIBCXX}/lib/libc++.a
                           ${MVMZ_LIBCXX}/lib/libc++abi.a unwind)

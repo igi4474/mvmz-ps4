@@ -261,3 +261,25 @@ Criteria after this run:
   (`WTF_numberOfProcessorCores` in `jsc-trial.txt`, read before JSC starts) and log the threads'
   CPU affinity; if the threads share one core, pin them to the others.
 - (d) **Open**: +176 MB against QuickJS; the room the game leaves is still to be measured.
+
+### 12.2 Third console run: JSC told it has 6 cores (2026-12-13)
+
+`WTF_numberOfProcessorCores=6` in `jsc-trial.txt`: JSC starts 3 Baseline, 2 DFG and 5 FTL
+compiler threads and 6 GC markers (1, 1, 1 and 1 before). Same build otherwise.
+
+| | 1 core (§12.1) | 6 cores |
+|---|---|---|
+| JSC run time | 31.9 s / 31.2 s | 33.8 s / 35.2 s |
+| map update p50 / mean (ms) | 5.6 / 6.5 | 6.8 to 7.0 / 8.0 to 8.9 |
+| frames over 50 ms / over 100 ms in the measured windows | 14 / 2 to 3 | 16 to 17 / 7 |
+| longest measured frame | 186 ms | 248 ms |
+| total compile time per run, DFG / FTL | 12.4 to 12.9 s / 16.0 to 16.4 s | 21.1 to 22.9 s / 38.4 to 41.6 s |
+
+The compile counts are the same (~2,520 / 2,620 / 380 per run), but each compile takes about
+twice as long, and the game thread gets slower. With six times the threads, no more CPU is to be
+had: the threads very likely share one or two cores with the game thread. The new 200 ms frames
+are FTL compiles finishing around a GC cycle.
+
+Next build: `spike/jsc/jsc_cpus.c` logs the process's and the game thread's CPU masks, and wraps
+`pthread_create` so every thread JSC starts logs its CPU and mask. With `MVMZ_TRIAL_SPREAD=1` the
+game thread stays on its own core and new threads get the process's other cores.

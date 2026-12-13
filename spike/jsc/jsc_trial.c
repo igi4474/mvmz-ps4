@@ -28,6 +28,11 @@ int jsc_datalog_to_memory(size_t cap);
 void jsc_datalog_mark(const char *line);
 long jsc_datalog_save(const char *path);
 static const char *g_datalog_path;
+#ifdef MVMZ_PS4
+// jsc_cpus.c: CPU masks of the game thread and of the threads JSC starts
+void jsc_cpus_setup(void);
+void jsc_cpus_log(const char *what);
+#endif
 
 static long peak_rss_kb(void)
 {
@@ -66,6 +71,9 @@ static int run_all(const char *game, const char *harness, const char *bench)
             mvmz_log("jsc-trial: JSC log %ld bytes to %s", jsc_datalog_save(g_datalog_path), g_datalog_path);
         mvmz_log("jsc-trial: JSC run %d exit %d in %.1f s, peak RSS %ld KB", round, j, (mvmz_mono_ms() - t0) / 1000,
                  peak_rss_kb());
+#ifdef MVMZ_PS4
+        jsc_cpus_log("game thread after the JSC run");
+#endif
         rc |= j;
     }
     mvmz_log("jsc-trial: done, %s", rc ? "with failures" : "all runs finished");
@@ -78,6 +86,7 @@ static char g_game[512];
 static int worker(void *arg)
 {
     (void)arg;
+    jsc_cpus_setup();
     return run_all(g_game, "/app0/jsc/headless", "/app0/jsc/mz-bench.js");
 }
 
@@ -113,6 +122,7 @@ int mvmz_app_main(int argc, char **argv)
     g_datalog_path = MVMZ_PS4_DATA "/jsc-datalog.txt";
     remove(g_datalog_path);
     jsc_headless_frame_marks = jsc_datalog_to_memory(32u << 20);
+    jsc_cpus_log("main thread");
     SDL_Init(0);
     // a 16 MB stack, as the spike app: the main thread has 2 MB
     SDL_Thread *t = SDL_CreateThreadWithStackSize(worker, "jsc-trial", 16 * 1024 * 1024, NULL);
