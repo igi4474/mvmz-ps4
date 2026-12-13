@@ -16,10 +16,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "host/clock.h"
 #include "host/log.h"
 
 // libkernel (OpenOrbis' header declares some of these without parameters)
@@ -119,4 +121,48 @@ int __wrap_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)
     if (r)
         free(t);
     return r;
+}
+
+// malloc under threads (study §12.5): the same allocate/free work on n threads at once, as JSC's
+// compiler and GC threads do next to the game thread. With one global allocator lock the total
+// rate does not grow with n. Logs the rate for each n; before jsc_cpus_setup (no thread logs).
+#define MB_OPS 400000
+#define MB_LIVE 256
+
+static void *malloc_worker(void *arg)
+{
+    unsigned seed = (unsigned)(uintptr_t)arg * 2654435761u + 1;
+    void *live[MB_LIVE] = {0};
+    for (int i = 0; i < MB_OPS; i++) {
+        seed = seed * 1103515245u + 12345u;
+        int k = (seed >> 8) % MB_LIVE;
+        free(live[k]);
+        live[k] = malloc(16 + ((seed >> 16) % 496));   // 16 to 511 bytes, as compiler nodes
+        if (live[k])
+            *(volatile char *)live[k] = 1;
+    }
+    for (int k = 0; k < MB_LIVE; k++)
+        free(live[k]);
+    return NULL;
+}
+
+void jsc_cpus_malloc_bench(void)
+{
+    static const int ns[] = {1, 2, 4, 5};
+    char line[256];
+    int o = snprintf(line, sizeof line, "jsc-cpus: malloc+free, M ops/s in total by threads:");
+    for (unsigned j = 0; j < sizeof ns / sizeof ns[0]; j++) {
+        int n = ns[j];
+        pthread_t t[8];
+        double t0 = mvmz_mono_ms();
+        int started = 0;
+        for (; started < n; started++)
+            if (pthread_create(&t[started], NULL, malloc_worker, (void *)(uintptr_t)(started + 1)))
+                break;
+        for (int i = 0; i < started; i++)
+            pthread_join(t[i], NULL);
+        double ms = mvmz_mono_ms() - t0;
+        o += snprintf(line + o, sizeof line - o, " %d: %.1f (%.0f ms)", started, 2.0 * MB_OPS * started / ms / 1000.0, ms);
+    }
+    mvmz_log("%s", line);
 }

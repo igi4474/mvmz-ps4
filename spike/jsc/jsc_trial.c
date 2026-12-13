@@ -33,6 +33,7 @@ static const char *g_datalog_path;
 // jsc_cpus.c: CPU masks of the game thread and of the threads JSC starts
 void jsc_cpus_setup(void);
 void jsc_cpus_log(const char *what);
+void jsc_cpus_malloc_bench(void);
 #endif
 
 static long peak_rss_kb(void)
@@ -89,6 +90,7 @@ static int worker(void *arg)
     (void)arg;
     // before any JSC thread: threads racing on one function-local static must not abort
     mvmz_log("jsc-trial: static-init guard test, 6 threads: %d construction(s)", jsc_guard_selftest(6));
+    jsc_cpus_malloc_bench();
     jsc_cpus_setup();
     return run_all(g_game, "/app0/jsc/headless", "/app0/jsc/mz-bench.js");
 }

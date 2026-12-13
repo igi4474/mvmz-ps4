@@ -322,3 +322,27 @@ Also: the log came out spliced and repeated when several threads logged at once;
 writes under its lock. And JSC's single core is our libc++ patch at work: it undefines
 `__FreeBSD__` (musl paths), so WTF's `OS(FREEBSD)` is false and `numberOfProcessorCores()` falls
 back to 1.
+
+### 12.5 Sixth console run: spread with the guard fixed (2026-12-13)
+
+The guard test passes on the console (six threads, one construction) and all four runs finish.
+Game thread alone on core 0 (`0x1`), JSC's threads (6-core counts, as §12.2) on cores 1 to 5:
+
+| | 1 core (§12.1) | 6 cores (§12.2) | 6 cores, spread |
+|---|---|---|---|
+| map update p50 (ms) | 5.6 | 6.8 to 7.0 | 6.6 to 6.8 |
+| battle update p50 (ms) | 4.4 | 4.4 to 4.6 | 4.3 to 4.4 |
+| measured frames over 100 ms | 2 to 3 | 7 | 7 to 9 |
+| longest measured frame (ms) | 186 | 248 | 208 / 334 |
+| DFG / FTL compile time per run (s) | 12.4 to 12.9 / 16.0 to 16.4 | 21 to 23 / 38 to 42 | 20.1 / 34.6 to 36.0 |
+
+With five cores of their own the compiler threads are as slow as when they shared, and the game
+thread is no faster: the threads do not lose time to each other's cores but to something they
+share. The likely one: JSC on the PS4 uses system malloc (`USE_SYSTEM_MALLOC`, libpas is not
+enabled for this port), which is the OpenOrbis libc's malloc, linked statically, musl-based, with
+one lock for the whole process. Compiler threads allocate heavily, and the game thread's own
+allocations wait behind them.
+
+Next run: a malloc test at start (`jsc_cpus_malloc_bench`, the same work on 1, 2, 4 and 5
+threads; with one lock the total rate does not grow), and JSC back to one thread per tier with
+the game thread on its own core.
