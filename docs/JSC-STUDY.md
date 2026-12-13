@@ -283,3 +283,19 @@ are FTL compiles finishing around a GC cycle.
 Next build: `spike/jsc/jsc_cpus.c` logs the process's and the game thread's CPU masks, and wraps
 `pthread_create` so every thread JSC starts logs its CPU and mask. With `MVMZ_TRIAL_SPREAD=1` the
 game thread stays on its own core and new threads get the process's other cores.
+
+### 12.3 Fourth console run: CPU masks (2026-12-13)
+
+Same settings as §12.2 plus `MVMZ_TRIAL_SPREAD=1`. Speeds as in §12.2 (map update p50 6.6 ms,
+longest measured frames 210 to 230 ms), because the spread could not be applied:
+- The FreeBSD cpuset syscalls fail with ENOSYS (78) on the console, so no mask was read or set.
+- `sysconf(_SC_NPROCESSORS_ONLN)` returns 8 in our code, so JSC's count of 1 comes from
+  elsewhere in its build (`WTF_numberOfProcessorCores` overrides it in any case).
+- JSC's threads start on cores 0 to 5 (logged per thread); the game thread runs on core 2 at
+  start and on core 0 after the first JSC run. So the threads are **not** confined to one core.
+- JSC sets thread priorities only on Darwin (`ThreadQOS`), so its compiler and GC threads run at
+  the game thread's priority and take turns with it whenever they share its core.
+
+Next build: libkernel's `scePthreadGetaffinity`/`scePthreadSetaffinity` and
+`scePthreadGetprio`/`scePthreadSetprio` instead of the cpuset syscalls, the same spread option,
+and `MVMZ_TRIAL_HELPER_PRIO` to run JSC's threads below the game thread.

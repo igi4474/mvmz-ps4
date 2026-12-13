@@ -1,82 +1,84 @@
-// mvmz-ps4 JSC trial (PS4 only): which cores the game thread and JSC's helper threads run on.
+// mvmz-ps4 JSC trial (PS4 only): which cores and priorities the game thread and JSC's helper
+// threads (compilers, GC markers) run with, and options to separate them.
 //
-// Third console run (docs/JSC-STUDY.md §12.2): with more compiler threads the same compiles took twice
-// as long and the game thread's frames grew, as if every thread shared one or two cores. Threads
-// inherit their creator's CPU mask, so JSC's compiler and GC threads (created from the game
-// thread) may all be pinned where the game thread is. This logs the masks (FreeBSD cpuset
-// syscalls), and every thread started through pthread_create (linked with
-// --wrap=pthread_create) logs its CPU and mask when it starts. With MVMZ_TRIAL_SPREAD=1 the game
-// thread is pinned to the core it runs on and new threads get the process's other cores.
+// docs/JSC-STUDY.md §12.2-12.3: with more compiler threads the same compiles took twice as long
+// and the game thread's frames grew. JSC's threads start on cores 0 to 5 and run at the game
+// thread's priority (JSC sets priorities only on Darwin), so whatever lands on the game thread's
+// core competes with it as an equal. The FreeBSD cpuset syscalls are not there (ENOSYS); libkernel's
+// scePthread affinity and priority calls are used instead (OrbisPthread is pthread_t).
+//
+// Every thread started through pthread_create (linked with --wrap=pthread_create) logs its CPU,
+// mask and priority when it starts. Options (jsc-trial.txt):
+//   MVMZ_TRIAL_SPREAD=1       game thread pinned to one core (MVMZ_TRIAL_GAME_CPU, else the one it
+//                             runs on), new threads to the game thread's other cores
+//   MVMZ_TRIAL_HELPER_PRIO=n  new threads at priority n (256 highest .. 767 lowest)
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/syscall.h>
-#include <orbis/libkernel.h>
 
 #include "host/log.h"
 
-// FreeBSD <sys/cpuset.h>
-#define CPU_LEVEL_ROOT 1
-#define CPU_LEVEL_CPUSET 2
-#define CPU_LEVEL_WHICH 3
-#define CPU_WHICH_TID 1
-#define CPU_WHICH_PID 2
-
-static int cpuset_get(int level, int which, uint64_t *mask)
-{
-    uint64_t m[2] = {0, 0};
-    long r = syscall(SYS_cpuset_getaffinity, level, which, (int64_t)-1, sizeof m, m);
-    *mask = m[0];
-    return r == 0 ? 0 : errno;
-}
-
-static int thread_set(uint64_t mask)
-{
-    uint64_t m[2] = {mask, 0};
-    long r = syscall(SYS_cpuset_setaffinity, CPU_LEVEL_WHICH, CPU_WHICH_TID, (int64_t)-1, sizeof m, m);
-    return r == 0 ? 0 : errno;
-}
+// libkernel (OpenOrbis' header declares some of these without parameters)
+int32_t sceKernelGetCurrentCpu(void);
+int scePthreadGetaffinity(pthread_t thread, uint64_t *mask);
+int scePthreadSetaffinity(pthread_t thread, uint64_t mask);
+int scePthreadGetprio(pthread_t thread, int *prio);
+int scePthreadSetprio(pthread_t thread, int prio);
 
 static volatile int g_wrap_on;
-static uint64_t g_helper_mask;   // 0: new threads keep the inherited mask
+static uint64_t g_helper_mask;   // 0: new threads keep what they inherit
+static int g_helper_prio;        // 0: likewise
 static int g_thread_n;
+
+static void self_state(uint64_t *mask, int *prio)
+{
+    *mask = 0;
+    *prio = -1;
+    scePthreadGetaffinity(pthread_self(), mask);
+    scePthreadGetprio(pthread_self(), prio);
+}
 
 void jsc_cpus_log(const char *what)
 {
-    uint64_t t = 0;
-    int e = cpuset_get(CPU_LEVEL_WHICH, CPU_WHICH_TID, &t);
-    mvmz_log("jsc-cpus: %s: cpu %d, thread mask %#llx (err %d)", what, sceKernelGetCurrentCpu(),
-             (unsigned long long)t, e);
+    uint64_t m;
+    int p;
+    self_state(&m, &p);
+    mvmz_log("jsc-cpus: %s: cpu %d, mask %#llx, prio %d", what, sceKernelGetCurrentCpu(), (unsigned long long)m, p);
+}
+
+static long env_long(const char *name, long dflt)
+{
+    const char *s = getenv(name);
+    return s && *s ? strtol(s, NULL, 0) : dflt;
 }
 
 // The game thread, before any engine starts.
 void jsc_cpus_setup(void)
 {
-    uint64_t root = 0, proc = 0;
-    int er = cpuset_get(CPU_LEVEL_ROOT, CPU_WHICH_PID, &root);
-    int ep = cpuset_get(CPU_LEVEL_CPUSET, CPU_WHICH_PID, &proc);
-    mvmz_log("jsc-cpus: sysconf(_SC_NPROCESSORS_ONLN) %ld; root mask %#llx (err %d), process mask %#llx (err %d)",
-             sysconf(_SC_NPROCESSORS_ONLN), (unsigned long long)root, er, (unsigned long long)proc, ep);
+    mvmz_log("jsc-cpus: sysconf(_SC_NPROCESSORS_ONLN) %ld", sysconf(_SC_NPROCESSORS_ONLN));
     jsc_cpus_log("game thread at start");
-    const char *s = getenv("MVMZ_TRIAL_SPREAD");
-    if (s && !strcmp(s, "1")) {
-        uint64_t avail = ep == 0 && proc ? proc : root;
-        int cpu = sceKernelGetCurrentCpu();
+    uint64_t avail;
+    int prio;
+    self_state(&avail, &prio);
+    if (env_long("MVMZ_TRIAL_SPREAD", 0) == 1) {
+        long cpu = env_long("MVMZ_TRIAL_GAME_CPU", sceKernelGetCurrentCpu());
         uint64_t game = cpu >= 0 && cpu < 64 ? 1ull << cpu : 0;
         if (game && (avail & game) && (avail & ~game)) {
-            int e = thread_set(game);
+            int e = scePthreadSetaffinity(pthread_self(), game);
             g_helper_mask = avail & ~game;
-            mvmz_log("jsc-cpus: spread: game thread to %#llx (err %d), new threads to %#llx",
-                     (unsigned long long)game, e, (unsigned long long)g_helper_mask);
+            mvmz_log("jsc-cpus: spread: game thread to %#llx (rc %#x), new threads to %#llx", (unsigned long long)game,
+                     e, (unsigned long long)g_helper_mask);
             jsc_cpus_log("game thread after spread");
         } else
-            mvmz_log("jsc-cpus: spread: not possible (cpu %d, available %#llx)", cpu, (unsigned long long)avail);
+            mvmz_log("jsc-cpus: spread: not possible (cpu %ld, mask %#llx)", cpu, (unsigned long long)avail);
     }
+    g_helper_prio = (int)env_long("MVMZ_TRIAL_HELPER_PRIO", 0);
+    if (g_helper_prio)
+        mvmz_log("jsc-cpus: new threads at priority %d (game thread %d)", g_helper_prio, prio);
     g_wrap_on = 1;
 }
 
@@ -90,14 +92,16 @@ static void *trampoline(void *p)
 {
     struct tramp t = *(struct tramp *)p;
     free(p);
-    uint64_t before = 0, after = 0;
-    cpuset_get(CPU_LEVEL_WHICH, CPU_WHICH_TID, &before);
-    int e = -1;
+    uint64_t m0, m1;
+    int p0, p1, em = 0, ep = 0;
+    self_state(&m0, &p0);
     if (g_helper_mask)
-        e = thread_set(g_helper_mask);
-    cpuset_get(CPU_LEVEL_WHICH, CPU_WHICH_TID, &after);
-    mvmz_log("jsc-cpus: thread %d starts: cpu %d, mask %#llx -> %#llx (set err %d)", t.n, sceKernelGetCurrentCpu(),
-             (unsigned long long)before, (unsigned long long)after, e);
+        em = scePthreadSetaffinity(pthread_self(), g_helper_mask);
+    if (g_helper_prio)
+        ep = scePthreadSetprio(pthread_self(), g_helper_prio);
+    self_state(&m1, &p1);
+    mvmz_log("jsc-cpus: thread %d starts: cpu %d, mask %#llx -> %#llx (rc %#x), prio %d -> %d (rc %#x)", t.n,
+             sceKernelGetCurrentCpu(), (unsigned long long)m0, (unsigned long long)m1, em, p0, p1, ep);
     return t.fn(t.arg);
 }
 
