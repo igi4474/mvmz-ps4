@@ -77,24 +77,24 @@ JSContext *mvmz_js_new_context(JSRuntime *rt)
     return ctx;
 }
 
-void mvmz_js_log_exception(JSContext *ctx)
+void mvmz_js_log_exception(mjs_ctx *ctx)
 {
-    JSValue ex = JS_GetException(ctx);
-    const char *msg = JS_ToCString(ctx, ex);
+    mjs_val ex = mjs_get_exception(ctx);
+    const char *msg = mjs_to_cstring(ctx, ex);
     const char *stack = NULL;
-    JSValue st = JS_UNDEFINED;
-    if (JS_IsError(ex)) {
-        st = JS_GetPropertyStr(ctx, ex, "stack");
-        if (!JS_IsUndefined(st))
-            stack = JS_ToCString(ctx, st);
+    mjs_val st = MJS_UNDEFINED;
+    if (mjs_is_error(ctx, ex)) {
+        st = mjs_get_property_str(ctx, ex, "stack");
+        if (!mjs_is_undefined(st))
+            stack = mjs_to_cstring(ctx, st);
     }
     mvmz_log("[js exception] %s%s%s", msg ? msg : "?", stack ? "\n" : "", stack ? stack : "");
     if (stack)
-        JS_FreeCString(ctx, stack);
+        mjs_free_cstring(ctx, stack);
     if (msg)
-        JS_FreeCString(ctx, msg);
-    JS_FreeValue(ctx, st);
-    JS_FreeValue(ctx, ex);
+        mjs_free_cstring(ctx, msg);
+    mjs_free(ctx, st);
+    mjs_free(ctx, ex);
 }
 
 int mvmz_js_eval(JSContext *ctx, const char *src, size_t len, const char *filename)

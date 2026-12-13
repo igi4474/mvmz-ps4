@@ -72,6 +72,7 @@ static inline int mjs_is_object(mjs_val v) { return JS_IsObject(v); }
 static inline int mjs_is_string(mjs_val v) { return JS_IsString(v); }
 static inline int mjs_is_number(mjs_val v) { return JS_IsNumber(v); }
 static inline int mjs_is_function(mjs_ctx *ctx, mjs_val v) { return JS_IsFunction(ctx, v); }
+static inline int mjs_is_error(mjs_ctx *ctx, mjs_val v) { (void)ctx; return JS_IsError(v); }
 static inline int mjs_same_object(mjs_val a, mjs_val b)
 {
     return JS_IsObject(a) && JS_IsObject(b) && JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b);
@@ -169,6 +170,18 @@ mjs_val mjs_new_array_buffer(mjs_ctx *ctx, size_t len);
 // A new ArrayBuffer holding a copy of the bytes.
 mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, size_t len);
 
+// A value kept beyond the call where an mjs_ref slot does not fit (values moved between queue
+// slots): mjs_keep it when storing, mjs_unkeep it when dropping, once each.
+static inline mjs_val mjs_keep(mjs_ctx *ctx, mjs_val v) { return JS_DupValue(ctx, v); }
+static inline void mjs_unkeep(mjs_ctx *ctx, mjs_val v) { JS_FreeValue(ctx, v); }
+// Runs one pending job (promise reaction, queued microtask): 1 ran, 0 none, -1 it threw (the
+// exception is pending).
+static inline int mjs_run_pending_job(mjs_ctx *ctx)
+{
+    JSContext *jctx;
+    return JS_ExecutePendingJob(JS_GetRuntime(ctx), &jctx);
+}
+
 // Stored references
 static inline void mjs_ref_init(mjs_ref *slot) { *slot = JS_NULL; }
 // slot = v if v is an object, else null; `owner` is the object whose class marks the slot.
@@ -237,6 +250,9 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 #define mjs_set_extra_memory mjs_jsc_set_extra_memory
 #define mjs_new_string mjs_jsc_new_string
 #define mjs_new_string_len mjs_jsc_new_string_len
+#define mjs_keep mjs_jsc_keep
+#define mjs_unkeep mjs_jsc_unkeep
+#define mjs_run_pending_job mjs_jsc_run_pending_job
 #define mjs_to_utf16 mjs_jsc_to_utf16
 #define mjs_new_error mjs_jsc_new_error
 #define mjs_throw mjs_jsc_throw
@@ -264,6 +280,7 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 #define mjs_new_typed_array_copy mjs_jsc_new_typed_array_copy
 #define mjs_new_typed_array_over mjs_jsc_new_typed_array_over
 #define mjs_is_function mjs_jsc_is_function
+#define mjs_is_error mjs_jsc_is_error
 #define mjs_new_array_buffer_malloced mjs_jsc_new_array_buffer_malloced
 #define mjs_new_array_buffer mjs_jsc_new_array_buffer
 #define mjs_new_array_buffer_copy mjs_jsc_new_array_buffer_copy
@@ -294,6 +311,9 @@ void *mjs_get_opaque2(mjs_ctx *ctx, mjs_val v, mjs_class_id id);
 void mjs_set_extra_memory(mjs_ctx *ctx, mjs_val obj, size_t bytes);
 mjs_val mjs_new_string(mjs_ctx *ctx, const char *s);
 mjs_val mjs_new_string_len(mjs_ctx *ctx, const char *s, size_t len);
+mjs_val mjs_keep(mjs_ctx *ctx, mjs_val v);
+void mjs_unkeep(mjs_ctx *ctx, mjs_val v);
+int mjs_run_pending_job(mjs_ctx *ctx);
 uint16_t *mjs_to_utf16(mjs_ctx *ctx, mjs_val v, size_t *n);
 mjs_val mjs_new_error(mjs_ctx *ctx);
 mjs_val mjs_throw(mjs_ctx *ctx, mjs_val v);
@@ -321,6 +341,7 @@ int mjs_get_bytes_kept(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len);
 mjs_val mjs_new_typed_array_copy(mjs_ctx *ctx, int type, const void *data, size_t bytes);
 mjs_val mjs_new_typed_array_over(mjs_ctx *ctx, mjs_val buffer, int type);
 int mjs_is_function(mjs_ctx *ctx, mjs_val v);
+int mjs_is_error(mjs_ctx *ctx, mjs_val v);
 mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_t len);
 mjs_val mjs_new_array_buffer(mjs_ctx *ctx, size_t len);
 mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, size_t len);

@@ -21,6 +21,7 @@
 #include <JavaScriptCore/APICast.h>
 #include <JavaScriptCore/CallFrameInlines.h>
 #include <JavaScriptCore/Error.h>
+#include <JavaScriptCore/ErrorInstance.h>
 #include <JavaScriptCore/GetterSetter.h>
 #include <JavaScriptCore/JSArrayBuffer.h>
 #include <JavaScriptCore/JSArrayBufferView.h>
@@ -378,6 +379,29 @@ extern "C" void mjs_jsc_ref_clear(mjs_ctx *ctx, mjs_ref *slot)
 
 extern "C" void mjs_ref_mark(mjs_rt *rt, mjs_ref *slot, mjs_mark_func *mf) { (void)rt, (void)slot, (void)mf; }
 
+extern "C" mjs_val mjs_keep(mjs_ctx *ctx, mjs_val v)
+{
+    JSValue j = J(v);
+    if (j.isCell())
+        G(ctx)->vm().heap.protect(j);
+    return v;
+}
+
+extern "C" void mjs_unkeep(mjs_ctx *ctx, mjs_val v)
+{
+    JSValue j = J(v);
+    if (j.isCell())
+        G(ctx)->vm().heap.unprotect(j);
+}
+
+// JSC runs all pending microtasks in one drain; one that throws is reported by JSC itself (the
+// global object's uncaught-exception report), not left pending
+extern "C" int mjs_run_pending_job(mjs_ctx *ctx)
+{
+    G(ctx)->vm().drainMicrotasks();
+    return 0;
+}
+
 extern "C" mjs_val mjs_new_string(mjs_ctx *ctx, const char *s)
 {
     JSStringRef str = JSStringCreateWithUTF8CString(s);
@@ -669,6 +693,12 @@ extern "C" mjs_val mjs_new_typed_array_over(mjs_ctx *ctx, mjs_val buffer, int ty
         return MJS_EXCEPTION;
     }
     return reinterpret_cast<mjs_val>(a);
+}
+
+extern "C" int mjs_is_error(mjs_ctx *ctx, mjs_val v)
+{
+    JSValue j = J(v);
+    return j.isCell() && dynamicDowncast<ErrorInstance>(j.asCell()) != nullptr;
 }
 
 extern "C" int mjs_is_function(mjs_ctx *ctx, mjs_val v)

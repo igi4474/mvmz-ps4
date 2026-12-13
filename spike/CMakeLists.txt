@@ -75,7 +75,8 @@ if(MVMZ_JSC_DIR)
   # yet: built so the JSC side keeps compiling)
   add_library(jsc_runtime OBJECT ${CMAKE_SOURCE_DIR}/src/canvas/c2d.c ${CMAKE_SOURCE_DIR}/src/audio/audio_js.c
     ${CMAKE_SOURCE_DIR}/src/nwjs/fs.c ${CMAKE_SOURCE_DIR}/src/nwjs/zlib.c ${CMAKE_SOURCE_DIR}/src/nwjs/hash.c
-    ${CMAKE_SOURCE_DIR}/src/nwjs/lzstring.c ${CMAKE_SOURCE_DIR}/src/media/image.c ${CMAKE_SOURCE_DIR}/src/net/text.c)
+    ${CMAKE_SOURCE_DIR}/src/nwjs/lzstring.c ${CMAKE_SOURCE_DIR}/src/media/image.c ${CMAKE_SOURCE_DIR}/src/net/text.c
+    ${CMAKE_SOURCE_DIR}/src/js/loop.c)
   target_compile_definitions(jsc_runtime PRIVATE MVMZ_JS_JSC=1)
   target_include_directories(jsc_runtime PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
   target_link_libraries(jsc_runtime PRIVATE mvmz_host pixman freetype vorbis)
