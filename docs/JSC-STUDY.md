@@ -346,3 +346,36 @@ allocations wait behind them.
 Next run: a malloc test at start (`jsc_cpus_malloc_bench`, the same work on 1, 2, 4 and 5
 threads; with one lock the total rate does not grow), and JSC back to one thread per tier with
 the game thread on its own core.
+
+### 12.6 Seventh console run: malloc test; one thread per tier, game thread alone (2026-12-13)
+
+Malloc test at start (`jsc_cpus_malloc_bench`, 400,000 malloc+free per thread, 16 to 511 bytes):
+
+| threads | 1 | 2 | 4 | 5 |
+|---|---|---|---|---|
+| total rate, M ops/s | 2.3 | 0.9 | 0.5 | 0.6 |
+
+The total rate falls to a quarter with four threads: the system malloc (OpenOrbis libc, one
+lock) serialises every thread that allocates and loses most of its time handing the lock over.
+This is why more compiler threads made the compiles and the game thread slower (§12.2, §12.5).
+
+Then JSC with one thread per tier (default counts: 2 Baseline, 1 DFG, 1 FTL, 1 GC marker) and
+the game thread alone on core 0 (`MVMZ_TRIAL_SPREAD=1`), JSC's threads on cores 1 to 5:
+
+| | 1 core (§12.1) | 1 core, spread |
+|---|---|---|
+| map update p50 / mean (ms) | 5.6 / 6.5 to 6.8 | 5.4 / 6.4 to 6.5 |
+| measured frames over 50 / over 100 ms | 14 / 2 to 3 | 15 / 1 |
+| longest measured frame (ms) | 185 to 186 | 126 / 100 |
+| frames 502, 662, 822 (QuickJS ~285 ms) | 89 to 186 | 85 to 95 |
+
+- The game's heavy frames no longer grow when FTL compiles: compile work stays off the game
+  thread once nothing else runs on its core.
+- The 126 ms frame (601, run 1; 615 in run 2 at 89 ms) is a GC cycle's end with no compile in
+  it; QuickJS takes under 50 ms there. The 100 ms one (1970, run 2) is a heavy game frame
+  (175 ms on QuickJS) with an FTL compile.
+
+Criterion (c), compile stalls: **met in this setup** (no measured frame over 100 ms because of
+compiles; one at 100.4 ms is game work plus FTL). GC still costs up to ~126 ms in one frame, and
+every thread allocating through one lock remains the limit. Next: an allocator that scales
+across threads (one with per-thread caches in place of the libc malloc, or JSC's own libpas).
