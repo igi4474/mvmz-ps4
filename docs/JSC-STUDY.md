@@ -786,3 +786,10 @@ is garbage waiting for one, which the cap trims. Run K repeats run J with the fi
 GL error: run J named it, "0x0501 in present: restoring attribute 0's pointer". The PS4 driver
 reads back values for attribute 0 that glVertexAttribPointer refuses when the script never set it;
 present now restores only valid values (the GL defaults otherwise) and logs what it read once.
+
+Run K (the trial with the fix): the same as run J to the megabyte (930.2 MB mapped, mimalloc peak
+498 MB, 6 full and 93 eden collections, the caps changed nothing): the headless trial has a stub
+Canvas 2D in JavaScript (spike/headless/browser.js), so it never had the leak. The trial measures
+the engine; the app's memory is measured in the app (run L: mz-bench with 2700-frame phases on both
+apps, `env MVMZ_MEM_LOG 300`; on the PS4 the line reads mimalloc's allocated bytes). The GL error is
+gone: attribute 0 reads back all zeros on the PS4 when never set.

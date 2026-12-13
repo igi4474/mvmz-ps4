@@ -177,6 +177,12 @@ static void mi_line(const char *who, const char *when)
              (long long)st.purge_calls.total, (long long)st.reset_calls.total);
 }
 
+double mvmz_ps4_mi_allocated_mb(void)
+{
+    mi_stats_t_decl(st);
+    return mi_stats_get(&st) ? st.allocated.current / 1048576.0 : -1;
+}
+
 void mvmz_ps4_mi_report(const char *who)
 {
     mi_line(who, "as is");

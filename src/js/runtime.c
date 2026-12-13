@@ -286,6 +286,9 @@ static int g_mem_log;
 #ifdef MVMZ_JS_JSC
 size_t mjs_jsc_protected_count(mjs_ctx *ctx);
 #endif
+#ifdef MVMZ_PS4
+double mvmz_ps4_mi_allocated_mb(void);   // alloc_check.c: mimalloc's allocated bytes now
+#endif
 static int g_mem_log_gc;   // MVMZ_MEM_LOG_GC=1: a full collection first, to see what is live
 
 static void mem_log(mjs_ctx *ctx, int frame)
@@ -301,6 +304,8 @@ static void mem_log(mjs_ctx *ctx, int frame)
 #ifdef __GLIBC__
     struct mallinfo2 mi = mallinfo2();
     mall = (mi.uordblks + mi.hblkhd) / 1048576.0;
+#elif defined(MVMZ_PS4)
+    mall = mvmz_ps4_mi_allocated_mb();
 #endif
     long prot = -1;
 #ifdef MVMZ_JS_JSC
