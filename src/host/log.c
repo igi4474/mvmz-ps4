@@ -13,12 +13,14 @@ static pthread_mutex_t g_tail_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void mvmz_log_open(const char *path)
 {
+    pthread_mutex_lock(&g_tail_lock);
     if (g_logf) {
         fclose(g_logf);
         g_logf = NULL;
     }
     if (path)
         g_logf = fopen(path, "a");
+    pthread_mutex_unlock(&g_tail_lock);
 }
 
 void mvmz_vlog(const char *fmt, va_list ap)
@@ -30,13 +32,15 @@ void mvmz_vlog(const char *fmt, va_list ap)
     pthread_mutex_lock(&g_tail_lock);
     snprintf(g_tail[g_tail_n % TAIL], sizeof g_tail[0], "%.*s", (int)(n && !*nl ? n - 1 : n), buf);
     g_tail_n++;
-    pthread_mutex_unlock(&g_tail_lock);
+    // the writes too, under the lock: on the PS4, lines logged at once from several threads came
+    // out spliced and repeated in the log file
     fprintf(stderr, "<mvmz> %s%s", buf, nl);
     fflush(stderr);
     if (g_logf) {
         fprintf(g_logf, "%s%s", buf, nl);
         fflush(g_logf);
     }
+    pthread_mutex_unlock(&g_tail_lock);
 }
 
 void mvmz_log(const char *fmt, ...)

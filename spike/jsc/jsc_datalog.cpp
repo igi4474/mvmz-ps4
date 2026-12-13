@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <pthread.h>
+#include <unistd.h>
 
 namespace {
 
@@ -101,4 +103,44 @@ extern "C" long jsc_datalog_save(const char* path)
     });
     fclose(f);
     return static_cast<long>(n);
+}
+
+// libc++abi's guard for function-local statics: threads released together on a static whose
+// constructor takes 100 ms. With OpenOrbis' SYS_gettid (getpid) every thread had the same id and
+// the second one aborted as "recursive initialization" (console run, study §12.4); with
+// patches/libcxxabi-18-ps4-threadid.patch the constructor runs once and the others wait.
+// Returns the number of constructions (1 is right), or -1 if a thread could not start.
+namespace {
+struct SlowInit {
+    SlowInit()
+    {
+        __atomic_add_fetch(&count, 1, __ATOMIC_RELAXED);
+        usleep(100 * 1000);
+    }
+    static int count;
+};
+int SlowInit::count;
+volatile int g_go;
+
+void* guardThread(void*)
+{
+    while (!__atomic_load_n(&g_go, __ATOMIC_ACQUIRE)) { }
+    static SlowInit s;
+    (void)s;
+    return nullptr;
+}
+}
+
+extern "C" int jsc_guard_selftest(int threads)
+{
+    pthread_t t[16];
+    int n = 0;
+    for (; n < threads && n < 16; n++) {
+        if (pthread_create(&t[n], nullptr, guardThread, nullptr))
+            break;
+    }
+    __atomic_store_n(&g_go, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < n; i++)
+        pthread_join(t[i], nullptr);
+    return n == threads ? SlowInit::count : -1;
 }

@@ -27,6 +27,7 @@ extern int jsc_headless_frame_marks;
 int jsc_datalog_to_memory(size_t cap);
 void jsc_datalog_mark(const char *line);
 long jsc_datalog_save(const char *path);
+int jsc_guard_selftest(int threads);
 static const char *g_datalog_path;
 #ifdef MVMZ_PS4
 // jsc_cpus.c: CPU masks of the game thread and of the threads JSC starts
@@ -86,6 +87,8 @@ static char g_game[512];
 static int worker(void *arg)
 {
     (void)arg;
+    // before any JSC thread: threads racing on one function-local static must not abort
+    mvmz_log("jsc-trial: static-init guard test, 6 threads: %d construction(s)", jsc_guard_selftest(6));
     jsc_cpus_setup();
     return run_all(g_game, "/app0/jsc/headless", "/app0/jsc/mz-bench.js");
 }

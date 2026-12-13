@@ -299,3 +299,26 @@ longest measured frames 210 to 230 ms), because the spread could not be applied:
 Next build: libkernel's `scePthreadGetaffinity`/`scePthreadSetaffinity` and
 `scePthreadGetprio`/`scePthreadSetprio` instead of the cpuset syscalls, the same spread option,
 and `MVMZ_TRIAL_HELPER_PRIO` to run JSC's threads below the game thread.
+
+### 12.4 Fifth console run: crash in libc++abi's static-init guard (2026-12-13)
+
+With libkernel's calls the spread works: the app may use cores 0 to 5 (`0x3f`, priority 700 for
+every thread), the game thread went to core 2 alone (`0x4`) and JSC's threads to `0x3b`. JSC's
+first run then aborted as its threads started: `abort` from `__cxa_guard_acquire` ("detected
+recursive initialization"), called from WTF's `myThreadData()` (ParkingLot) on a new
+AutomaticThread (backtrace symbolized from the console's crash report; the binary loads at
+0x400000).
+
+Cause: libc++abi tells threads apart with `syscall(SYS_gettid)`, and OpenOrbis' `syscall.h`
+defines `SYS_gettid` as `__NR_getpid`: every thread gets the process id. The first time two
+threads initialise the same function-local static at once, the waiting one sees its own id as
+the owner and aborts. Earlier runs got away with it because the threads rarely started truly
+in parallel; the full app would have hit it sooner or later. Fix:
+`spike/jsc/patches/libcxxabi-18-ps4-threadid.patch` (`scePthreadGetthreadid()`), applied by
+`build-libcxx-ps4.sh`; the trial starts with a test (six threads on one slow static: one
+construction, no abort).
+
+Also: the log came out spliced and repeated when several threads logged at once; `mvmz_log` now
+writes under its lock. And JSC's single core is our libc++ patch at work: it undefines
+`__FreeBSD__` (musl paths), so WTF's `OS(FREEBSD)` is false and `numberOfProcessorCores()` falls
+back to 1.

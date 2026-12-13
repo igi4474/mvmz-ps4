@@ -10,6 +10,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 OO=${OPENORBIS:-/opt/pacbrew/ps4/openorbis}
 # libc++ 18 on musl-on-FreeBSD: musl paths, as OpenOrbis did for its libc++ 12
 git -C "$SRC" apply --check "$HERE/patches/libcxx-18-ps4.patch" 2>/dev/null && git -C "$SRC" apply "$HERE/patches/libcxx-18-ps4.patch"
+# libc++abi's static-init guard: a real thread id (OpenOrbis' SYS_gettid is getpid)
+git -C "$SRC" apply --check "$HERE/patches/libcxxabi-18-ps4-threadid.patch" 2>/dev/null && git -C "$SRC" apply "$HERE/patches/libcxxabi-18-ps4-threadid.patch"
 # OpenOrbis' math.h declares C++ overloads of isinf, isnan... for its libc++ 12; libc++ 18 has its
 # own. A patched copy in an overlay folder (searched before the sysroot) keeps the C macros instead.
 mkdir -p "$P/include/oo-overlay"
