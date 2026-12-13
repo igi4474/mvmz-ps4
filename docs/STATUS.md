@@ -380,3 +380,15 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   jsc-trial.txt: `mi_<option>=n`; jsc-trial-next.txt queues the next launch's settings.
 - Next: the user's decision on the JSC go/no-go; JSC's non-GC malloc peak (+75 MB) if memory
   matters later.
+
+### HANDOFF 2026-12-13 (evening) — reproducible JSC build, source archive, the app on JSC; start here
+- docs/JSC-STUDY.md §14.4. JSC/ICU/libc++ build from a clean checkout (`fetch-deps.sh --jsc`,
+  `build-ps4.sh --jsc`); `make-source-archive.sh` + `--check` (built offline from the archive);
+  docs/RELEASE.md: attach the archive to every release.
+- Every binding, the loop and the runtime host are on the engine layer; QuickJS stays the default
+  (ctest 24/24 with JSC configured: 15 QuickJS + 9 API tests on JSC). PC program on JSC:
+  `build-pc/spike/mvmz_jsc`; PS4: `scripts/make-pkg.sh app-jsc` (title MVMZ00002), built, not yet
+  on the console (FTP was off).
+- Run I (JSC trial: slow frames split, GL storage reported vs not, GL error trace) is queued on the
+  console (jsc-trial.txt, next, next2); logs jsc-trial-log-I1/I2/I3.txt.
+- Before a JSC release: libunwind from the pinned LLVM (the prebuilt one holds local paths).

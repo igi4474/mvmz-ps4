@@ -696,6 +696,17 @@ too, as `jsc_api_*`) and `mvmz_app_jsc` (PS4: `scripts/build-ps4.sh --jsc`, then
 keeps the game thread alone on its core and starts the other threads on the others
 (`spike/jsc/jsc_cpus.c`, as in run G).
 
-**Before JSC ships in the app:** the JSC trial binary holds two local paths, from the toolchain's
-prebuilt libunwind (assert strings); the app's eboot has none.
+PC checks (2026-12-13): all API tests pass on both engines; mz-bench inside the app gives the same
+checksums on both engines (mz-visu map and battle, mv-coffin map). Game update on the PC
+(llvmpipe, so render times mean little): mz-visu map 3.99 -> 0.92 ms, mv-coffin 0.86 -> 0.24 ms.
+Memory on the PC, mv-coffin through mz-bench: peak RSS 458 MB on QuickJS, 784-795 MB on JSC (JS
+heap ~350-420 MB: decoded images in ArrayBuffers wait for JSC's collector, which on a PC with
+plenty of RAM sets a large budget). Reporting GL storage changed little there (peak 784 vs 795 MB,
+24 vs 25 collections); the console (run I, and the app on JSC) decides, since JSC sizes its heap
+from the machine's RAM.
+Before a release with JSC: the app on JSC links the toolchain's prebuilt libunwind, which holds two
+local paths (assert strings); build libunwind from the pinned LLVM (already fetched) instead.
+
+**Before JSC ships in the app:** the JSC binaries (trial, app on JSC) hold two local paths, from
+the toolchain's prebuilt libunwind (assert strings); the QuickJS app's eboot has none.
 
