@@ -42,7 +42,14 @@ case "$FLAVOR" in
     EBOOT="$B/spike/jsc/eboot.bin"; ELF="$B/spike/jsc_trial" ;;
   *) echo "unknown flavor $FLAVOR"; exit 1 ;;
 esac
-VERSION="01.00"
+# VERSION (e.g. 0.1.0-alpha) -> the SFO's XX.YY: major, then minor and patch (0.1.0 -> 00.10)
+APP_VERSION=$(head -n1 "$HERE/VERSION")
+if [[ "$APP_VERSION" =~ ^([0-9]{1,2})\.([0-9])\.([0-9])([-+].*)?$ ]]; then
+  VERSION=$(printf "%02d.%d%d" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+else
+  echo "make-pkg: VERSION '$APP_VERSION' does not map to the SFO's XX.YY (major up to 99, minor and patch 0-9)"; exit 1
+fi
+echo "make-pkg: version $APP_VERSION (SFO $VERSION)"
 OUT="$HOME/ps4/out/mvmz-$FLAVOR"
 
 # eboot.bin is made by scripts/build-ps4.sh, not by ninja: refuse a stale one (run 4 went out with

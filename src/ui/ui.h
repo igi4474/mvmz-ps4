@@ -95,7 +95,12 @@ typedef struct {
     void *apply_ud;
     int engines;               // 1: the app has both JS engines (the "JS engine" row can change)
     const char *engine_now;    // the engine running this game ("QuickJS", "JavaScriptCore")
+    // the start-up JIT check (host/jitprobe.c), for the "JIT check" row
+    int jit_state;             // UI_JIT_*
+    // "Retry JIT check": removes the probe's markers (the next start probes again); 0 when done
+    int (*jit_retry)(void *ud);
 } UiMenu;
+enum { UI_JIT_NONE, UI_JIT_PASSED, UI_JIT_FAILED, UI_JIT_RETRY };   // NONE: one engine, no check
 int ui_menu_run(const UiIO *io, UiMenu *m);
 
 // FPS counter in a corner (UI_FPS_*), drawn over the game frame.

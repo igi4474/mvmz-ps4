@@ -18,8 +18,6 @@ void mvmz_ps4_mem_sample(void);                  // updates the peaks (cheap)
 void mvmz_ps4_mem_line(const char *prefix);      // one line: resident peak, flexible in use, mapped
 void mvmz_ps4_mem_report_peak(const char *who);  // the line above and the mappings by name
 void mvmz_ps4_mem_limit(void);                   // launch.txt mem-limit: map and touch until refused
-// jitprobe.c: 1 if code in RWX memory runs (what JSC's JIT needs); logged, guarded by a marker file
-int mvmz_ps4_jit_probe(void);
 void mvmz_ps4_mem_probe(void);                   // launch.txt mem-probe: mmap/madvise behaviour
 // alloc_check.c: libc-allocated memory (strdup, FILE, getline) is mimalloc's; failures (0 = good)
 int mvmz_ps4_alloc_check(const char *file);

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "version.h"
 #include "host/fileio.h"
 #include "host/log.h"
 #include "js/runtime.h"
@@ -568,7 +569,7 @@ static void draw_picker(const char *games_dir, int sel, int focus, const Anim *a
     }
     x += ui_hint(x, 1030, UI_B_TRIANGLE, "Refresh") + 40;
     ui_hint(x, 1030, UI_B_CIRCLE, "Quit");
-    ui_text("In game: touchpad for the menu", 1824, 1030, 22, 400, UI_FAINT, UI_RIGHT, 0);
+    ui_text("In game: touchpad for the menu   \xC2\xB7   v" MVMZ_VERSION, 1824, 1030, 22, 400, UI_FAINT, UI_RIGHT, 0);
     ui_pop();
 
     // quit dialog

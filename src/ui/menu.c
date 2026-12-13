@@ -7,17 +7,17 @@
 #include "host/log.h"
 #include "ui/ui.h"
 
-enum { M_RESUME, M_FPS, M_BEHIND, M_VOLUME, M_SCREEN, M_COUNTER, M_CONFIRM, M_ENGINE, M_LIST, M_QUIT, M_N };
+enum { M_RESUME, M_FPS, M_BEHIND, M_VOLUME, M_SCREEN, M_COUNTER, M_CONFIRM, M_ENGINE, M_JIT, M_LIST, M_QUIT, M_N };
 
 static const char *k_screen[UI_SCREEN_N] = {"Fit (smooth)", "Fit (sharp)", "Integer scale", "Stretch"};
 static const char *k_corner[UI_FPS_N] = {"Off", "Top left", "Top right", "Bottom left", "Bottom right"};
 static const char *k_engine[UI_ENGINE_N] = {"Auto", "QuickJS", "JavaScriptCore"};
 static const char *k_labels[M_N] = {"Resume", "FPS limit", "When behind", "Volume", "Screen", "FPS counter", "Confirm button",
-                                    "JS engine", "Quit to game list", "Quit mvmz-ps4"};
+                                    "JS engine", "JIT check", "Quit to game list", "Quit mvmz-ps4"};
 
 #define PANEL_W 700.0f
-#define ROW_H 62.0f
-#define ROW_Y0 286.0f
+#define ROW_H 57.0f
+#define ROW_Y0 280.0f
 
 static void value_of(const UiMenu *m, int item, char *out, int sz)
 {
@@ -31,6 +31,11 @@ static void value_of(const UiMenu *m, int item, char *out, int sz)
     case M_ENGINE:
         snprintf(out, (size_t)sz, "%s", m->engines ? k_engine[m->game->engine] : (m->engine_now ? m->engine_now : "QuickJS"));
         break;
+    case M_JIT: {
+        static const char *k_jit[] = {"Not used", "Passed", "Failed", "At next start"};
+        snprintf(out, (size_t)sz, "%s", k_jit[m->jit_state >= 0 && m->jit_state <= UI_JIT_RETRY ? m->jit_state : 0]);
+        break;
+    }
     default: out[0] = 0;
     }
 }
@@ -182,7 +187,7 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
         UiColor lc = is_sel ? UI_TEXT : UI_DIM;
         if (i == M_QUIT || i == M_LIST)
             lc = is_sel ? ui_rgba(255, 150, 160, 1) : ui_rgba(200, 140, 150, 1);
-        ui_text(k_labels[i], 80, y + 42, 28, is_sel ? 700 : 600, lc, UI_LEFT, 0);
+        ui_text(k_labels[i], 80, y + 36, 28, is_sel ? 700 : 600, lc, UI_LEFT, 0);
         char v[64];
         value_of(m, i, v, sizeof v);
         if (!v[0])
@@ -195,22 +200,26 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
         if (i == M_VOLUME) {
             // a bar
             float bw = 180, bx = rx - 30 - bw;
-            ui_rect(bx, y + 27, bw, 10, 5, ui_rgba(255, 255, 255, 0.12f), ui_rgba(255, 255, 255, 0.12f));
+            ui_rect(bx, y + 21, bw, 10, 5, ui_rgba(255, 255, 255, 0.12f), ui_rgba(255, 255, 255, 0.12f));
             float f = m->global->volume / 100.0f;
             if (f > 0)
-                ui_rect(bx, y + 27, bw * f, 10, 5, UI_ACCENT, UI_ACCENT2);
-            ui_text(v, bx - 18, y + 42, 24, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
-            ui_text("\xE2\x97\x80", bx - 92, y + 41, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
-            ui_text("\xE2\x96\xB6", rx, y + 41, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
+                ui_rect(bx, y + 21, bw * f, 10, 5, UI_ACCENT, UI_ACCENT2);
+            ui_text(v, bx - 18, y + 36, 24, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
+            ui_text("\xE2\x97\x80", bx - 92, y + 35, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
+            ui_text("\xE2\x96\xB6", rx, y + 35, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
             continue;
         }
         float vw = ui_text_width(v, 26, 700);
-        ui_text("\xE2\x96\xB6", rx, y + 41, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
+        if (i == M_JIT) {   // a status with an action on Cross, not a value to change
+            ui_text(v, rx - 26, y + 36, 26, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
+            continue;
+        }
+        ui_text("\xE2\x96\xB6", rx, y + 35, 16, 700, has_right(m, i) ? arrow : off, UI_CENTER, 0);
         float sc = is_sel ? 1 + 0.08f * bump : 1;
-        ui_push(0, 0, sc, rx - 26 - vw / 2, y + 32, 1);
-        ui_text(v, rx - 26, y + 42, 26, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
+        ui_push(0, 0, sc, rx - 26 - vw / 2, y + 26, 1);
+        ui_text(v, rx - 26, y + 36, 26, 700, is_sel ? UI_TEXT : UI_DIM, UI_RIGHT, 0);
         ui_pop();
-        ui_text("\xE2\x97\x80", rx - 52 - vw, y + 41, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
+        ui_text("\xE2\x97\x80", rx - 52 - vw, y + 35, 16, 700, has_left(m, i) ? arrow : off, UI_CENTER, 0);
     }
     // note under the list
     const char *note = NULL;
@@ -233,6 +242,14 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
                  now);
         note = engine_note;
     }
+    else if (sel == M_JIT && m->jit_state == UI_JIT_PASSED)
+        note = "JIT code runs here: JavaScriptCore can be used.";
+    else if (sel == M_JIT && m->jit_state == UI_JIT_FAILED)
+        note = "JIT refused: games run on QuickJS. Cross: check again.";
+    else if (sel == M_JIT && m->jit_state == UI_JIT_RETRY)
+        note = "Checked again at the next start (Quit to game list).";
+    else if (sel == M_JIT)
+        note = "This build has one engine: no JIT check.";
     else if (sel == M_LIST || sel == M_QUIT)
         note = "Progress since your last save is lost.";
     if (note)
@@ -308,7 +325,12 @@ int ui_menu_run(const UiIO *io, UiMenu *m)
                         closing = 1;
                     else if (sel == M_LIST || sel == M_QUIT)
                         confirm = sel;
-                    else if (cycle(m, sel)) {
+                    else if (sel == M_JIT) {
+                        if (m->jit_state == UI_JIT_FAILED && m->jit_retry && m->jit_retry(m->apply_ud) == 0) {
+                            m->jit_state = UI_JIT_RETRY;
+                            bump = 1;
+                        }
+                    } else if (cycle(m, sel)) {
                         bump = 1;
                         if (m->apply)
                             m->apply(m->apply_ud);

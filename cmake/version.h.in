@@ -1,0 +1,5 @@
+// Generated from VERSION by CMakeLists.txt: do not edit.
+#ifndef MVMZ_VERSION_H
+#define MVMZ_VERSION_H
+#define MVMZ_VERSION "@MVMZ_VERSION@"
+#endif

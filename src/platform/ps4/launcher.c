@@ -41,6 +41,8 @@
 #include "webgl/webgl.h"
 
 #include "js/engine.h"
+#include "version.h"
+#include "host/jitprobe.h"
 
 // The JS engines of this build (src/js/engine.h): QuickJS alone, or QuickJS and JavaScriptCore
 // (MVMZ_DUAL_ENGINE: scripts/build-ps4.sh --jsc). g_js is the one that runs the game, chosen at
@@ -56,7 +58,16 @@ static const MvmzEngine *const k_engines[] = {&mvmz_engine_quickjs};
 #define N_ENGINES ((int)(sizeof k_engines / sizeof k_engines[0]))
 static const MvmzEngine *g_js = &mvmz_engine_quickjs;
 #ifdef MVMZ_DUAL_ENGINE
-static int g_jit_ok = -1;           // the start-up probe (jitprobe.c); -1 not run
+static int g_jit_ok = -1;           // the start-up probe (host/jitprobe.c): 1 passed; -1 not run
+static int g_jit_retry_asked;       // "Retry JIT check" chosen: the next start probes again
+static int retry_jit_check(void *ud)
+{
+    (void)ud;
+    if (mvmz_jit_probe_reset(MVMZ_PS4_DATA) != 0)
+        return -1;
+    g_jit_retry_asked = 1;
+    return 0;
+}
 #endif
 static int g_launch_engine = -1;    // launch.txt "engine auto|quickjs|jsc": UI_ENGINE_*, -1 none
 
@@ -342,6 +353,10 @@ static void overlay(void *ud)
         m.frame_tex = g_js->webgl_shown_frame(&m.frame_w, &m.frame_h);
         m.engines = N_ENGINES > 1;
         m.engine_now = g_js->name;
+#ifdef MVMZ_DUAL_ENGINE
+        m.jit_state = g_jit_retry_asked ? UI_JIT_RETRY : g_jit_ok == 1 ? UI_JIT_PASSED : UI_JIT_FAILED;
+        m.jit_retry = retry_jit_check;
+#endif
         m.frame_flip = 1;
         m.global = &g_global;
         m.game = &g_game;
@@ -502,6 +517,7 @@ static int has_index(const char *folder)
 // launch.txt (test runs): the folder name it holds, if that is a game. Optional lines after it:
 //   test <file.js>   a test script (the PC's --test; window.__mvmzTest), e.g. tools/bench/mz-bench.js
 //   virtual-clock    the clock advances exactly 1/60 s per frame (the PC's --virtual-clock)
+//   shots            the test script's shot(name) writes /data/mvmz-ps4/shots/<game>-<engine>/<name>.png
 //   gl-time          add up the time spent in WebGL methods (MVMZ_GL_TIME=1 on the PC)
 //   pgl-buffers N    Piglet config field 0x5C (SDL sets 2; perhaps the display buffer count)
 //   pad-log          log every raw controller button change and the SDL buttons it maps to
@@ -528,7 +544,8 @@ static int has_index(const char *folder)
 // Read before the GL starts (pgl-buffers); the game line is checked once the games are known.
 static char g_launch_game[256];
 static char g_test_script[256];
-static int g_launch_virtual_clock;
+static int g_launch_virtual_clock, g_launch_shots;
+static char g_shot_dir[600];
 static int g_swap_probe, g_jit_bench, g_mem_probe, g_mem_limit;
 // launch.txt queue: the option lines to keep, the games still to run, and whether this run came
 // from a queue
@@ -580,6 +597,8 @@ static void read_launch_file(void)
         if (!strncmp(opt, "test ", 5) && opt[5]) {
             snprintf(g_test_script, sizeof g_test_script, "%s", opt + 5);
             mvmz_log("launcher: launch.txt: test script %s", g_test_script);
+        } else if (!strcmp(opt, "shots")) {
+            g_launch_shots = 1;
         } else if (!strcmp(opt, "virtual-clock")) {
             g_launch_virtual_clock = 1;
             mvmz_log("launcher: launch.txt: virtual clock");
@@ -734,7 +753,7 @@ int mvmz_app_main(int argc, char **argv)
     (void)argc;
     (void)argv;
     mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
-    mvmz_log("launcher: ---- start ----");
+    mvmz_log("launcher: ---- start ---- mvmz-ps4 v%s", MVMZ_VERSION);
     mvmz_ps4_mem_budget("app start");
     if (mvmz_ps4_alloc_check("/app0/eboot.bin") != 0)
         mvmz_ps4_notify("mvmz: allocator check failed (see /data/mvmz-ps4/log.txt)");
@@ -766,7 +785,12 @@ int mvmz_app_main(int argc, char **argv)
     }
     mvmz_ps4_mem_budget("GL ready");
 #ifdef MVMZ_DUAL_ENGINE
-    g_jit_ok = mvmz_ps4_jit_probe();
+    {
+        int pr = mvmz_jit_probe(MVMZ_PS4_DATA);
+        g_jit_ok = pr == MVMZ_JIT_PASSED;
+        if (pr == MVMZ_JIT_FAILED_NOW)
+            mvmz_ps4_notify("mvmz: this system refused JIT code: games run on QuickJS");
+    }
 #endif
     if (g_jit_bench)
         jitbench_run();
@@ -814,7 +838,9 @@ int mvmz_app_main(int argc, char **argv)
     g_cfg.game_dir = game_dir;
     g_cfg.user_dir = user_dir;
     g_cfg.storage_file = storage;
-    g_cfg.strres = 1;
+    g_cfg.strres = g_game.strres;
+    if (!g_game.strres)
+        mvmz_log("launcher: string resolver off for this game (settings)");
     g_cfg.stats_interval = 5;
     if (g_test_script[0] && !picker) {
         g_cfg.test_scripts[0] = g_test_script;
@@ -824,6 +850,13 @@ int mvmz_app_main(int argc, char **argv)
              g_engine == 'Z' ? "MZ" : "MV", user_dir, g_game.fps_limit, g_game.confirm_circle ? "circle" : "cross",
              g_game.slow_down ? "slow down" : "catch up");
     choose_engine();
+    if (g_cfg.test_scripts[0] && g_launch_shots) {   // the engine may still fall back on the game thread: named as chosen here
+        snprintf(g_shot_dir, sizeof g_shot_dir, MVMZ_PS4_DATA "/shots/%s-%s", g_folder, g_js->name);
+        mkdir(MVMZ_PS4_DATA "/shots", 0777);
+        mkdir(g_shot_dir, 0777);
+        g_cfg.shot_dir = g_shot_dir;
+        mvmz_log("launcher: launch.txt: screenshots to %s", g_shot_dir);
+    }
     mvmz_audio_set_master(g_global.volume / 100.0);
     g_js->set_max_updates(max_updates());
     if (dev) {

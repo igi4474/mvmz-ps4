@@ -1,7 +1,7 @@
 #pragma once
 // Launcher settings, all inside the data folder (PS4: /data/mvmz-ps4), never in game folders:
 //   settings.ini            volume, screen scaling, FPS counter, JS engine (all games)
-//   settings/<game>.ini     FPS limit, confirm button, when behind, JS engine (per game)
+//   settings/<game>.ini     FPS limit, confirm button, when behind, JS engine, string resolver (per game)
 //   history.txt             when each game was last started (the picker sorts by it)
 
 enum { UI_SCREEN_FIT_SMOOTH, UI_SCREEN_FIT_SHARP, UI_SCREEN_INTEGER, UI_SCREEN_STRETCH, UI_SCREEN_N };
@@ -25,6 +25,8 @@ typedef struct {
     int confirm_circle;   // 1: Circle confirms, Cross cancels (Japanese layout)
     int slow_down;        // "When behind": 1 = one game update per frame (slow motion), 0 = catch up
     int engine;           // UI_ENGINE_*: auto follows UiGlobal.engine
+    int strres;           // the string resolver for obfuscated plugins (src/js/strres.c): 1 on (default);
+                          // "string_resolver=off" in the game's ini, no menu row
 } UiGame;
 
 void ui_settings_root(const char *dir);   // default /data/mvmz-ps4 (PC tests: a temp folder)

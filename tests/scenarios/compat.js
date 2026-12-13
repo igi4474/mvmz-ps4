@@ -173,8 +173,21 @@
     T.exit(0);
   });
 
-  let i = 0, since = 0;
+  let i = 0, since = 0, lastScene = '', stuckAt = 0;
   T.onFrame((f) => {
+    if (scene() !== lastScene) { lastScene = scene(); T.log('scene ' + lastScene + ' at frame ' + f + ' (step ' + (steps[i] ? steps[i].name : 'end') + ')'); }
+    if (window.DataManager && !DataManager.__compatHooked && DataManager.loadGame) {
+      DataManager.__compatHooked = true;
+      const load = DataManager.loadGame;
+      DataManager.loadGame = function (id) {
+        let r;
+        try { r = load.apply(this, arguments); } catch (e) { T.log('loadGame(' + id + ') threw ' + (e && e.stack || e)); throw e; }
+        if (r && typeof r.then === 'function') r.then((v) => T.log('loadGame(' + id + ') -> ' + v), (e) => T.log('loadGame(' + id + ') rejected ' + e));
+        else T.log('loadGame(' + id + ') -> ' + r);
+        return r;
+      };
+    }
+    if (stuckAt) { if (f >= stuckAt) { T.exit(3); return true; } return false; }   // the stuck shot is written first
     if (i >= steps.length) return true;
     // messages on the map (opening cutscenes, events walked into): answered with OK
     if (f % 15 === 0 && scene() === 'Scene_Map' && window.$gameMessage && $gameMessage.isBusy()) T.press('Enter', 3);
@@ -191,8 +204,8 @@
       out('stuck', { step: s.name, scene: scene(), message: !!(window.$gameMessage && $gameMessage.isBusy()),
         windows: { list: win(sc._listWindow), action: win(sc._actionWindow), confirm: win(sc._confirmWindow) } });
       T.shot('stuck');
-      T.exit(3);
-      return true;
+      stuckAt = f + 3;
+      return false;
     }
     return false;
   });

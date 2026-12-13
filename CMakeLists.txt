@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.16)
 project(mvmz-ps4 C)
 
 set(CMAKE_C_STANDARD 11)
+# The release version: VERSION (one line, e.g. 0.1.0-alpha); also read by scripts/make-pkg.sh
+file(STRINGS ${CMAKE_SOURCE_DIR}/VERSION MVMZ_VERSION LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/VERSION)
+configure_file(cmake/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
+include_directories(${CMAKE_BINARY_DIR}/generated)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -118,6 +123,7 @@ add_library(mvmz_host STATIC
   src/host/fileio.c
   src/host/jshost.c
   src/host/workers.c
+  src/host/jitprobe.c
   src/js/strres.c)
 target_include_directories(mvmz_host PUBLIC src)
 target_link_libraries(mvmz_host PUBLIC mvmz_jslayer quickjs)
@@ -137,7 +143,7 @@ if(PS4)
     message(FATAL_ERROR "Run scripts/build-deps-ps4.sh first (no ${MVMZ_PS4_DEPS}/lib/libSDL2.a)")
   endif()
   add_library(mvmz_ps4 STATIC src/platform/ps4/ps4main.c src/platform/ps4/memstat.c src/platform/ps4/alloc_check.c
-    src/platform/ps4/jitprobe.c ${PS4_COMPAT_SRC})
+    ${PS4_COMPAT_SRC})
   target_include_directories(mvmz_ps4 PUBLIC src ${MVMZ_PS4_DEPS}/include/SDL2)
   target_compile_definitions(mvmz_ps4 PUBLIC _REENTRANT)
   target_compile_options(mvmz_ps4 PRIVATE -Wall)
@@ -284,6 +290,10 @@ if(NOT PS4)
   add_test(NAME ui_shots
     COMMAND sh -c "rm -rf ui-shots && mkdir -p ui-shots/settings ui-shots/games && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ui-shots/games/fixture && cp -r ${CMAKE_SOURCE_DIR}/tests/api/fixture ui-shots/games/fixture-two && mkdir -p ui-shots/games/not-a-game && $<TARGET_FILE:ui_shots> ${CMAKE_SOURCE_DIR}/assets/fonts ui-shots/games ui-shots/settings ui-shots/out")
   set_tests_properties(ui_shots PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all passed" FAIL_REGULAR_EXPRESSION "FAIL")
+  add_executable(jitprobe_test tests/c/jitprobe_test.c)
+  target_link_libraries(jitprobe_test PRIVATE mvmz_host)
+  add_test(NAME c_jitprobe COMMAND jitprobe_test)
+  set_tests_properties(c_jitprobe PROPERTIES PASS_REGULAR_EXPRESSION "RESULT: all [0-9]+ passed" FAIL_REGULAR_EXPRESSION "FAIL")
   add_executable(strres_test tests/c/strres_test.c)
   target_link_libraries(strres_test PRIVATE mvmz_host quickjs m)
   add_test(NAME c_strres COMMAND strres_test)
