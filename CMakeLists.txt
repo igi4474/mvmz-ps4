@@ -177,9 +177,15 @@ target_include_directories(mvmz_gl PUBLIC src)
 target_compile_options(mvmz_gl PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---------------------------------------------------------------- WebGL 1 binding
+# the JS engine layer on QuickJS (src/js/mvmz_js.h); the JSC one is in spike/ for now
+add_library(mvmz_jslayer STATIC src/js/mvmz_js_qjs.c)
+target_include_directories(mvmz_jslayer PUBLIC src)
+target_link_libraries(mvmz_jslayer PUBLIC quickjs)
+target_compile_options(mvmz_jslayer PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
 add_library(mvmz_webgl STATIC src/webgl/webgl.c)
 target_include_directories(mvmz_webgl PUBLIC src)
-target_link_libraries(mvmz_webgl PUBLIC mvmz_host mvmz_gl)
+target_link_libraries(mvmz_webgl PUBLIC mvmz_jslayer mvmz_host mvmz_gl)
 target_compile_options(mvmz_webgl PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ---------------------------------------------------------------- the runtime (Phase 2)

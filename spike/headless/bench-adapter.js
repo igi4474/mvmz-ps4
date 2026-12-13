@@ -7,9 +7,11 @@
   const H = globalThis.__host;
   globalThis.__mvmzTest = {
     realNow: () => H.realNow(),
-    glTime: () => 0,            // null WebGL: no time in GL
+    glTime: () => 0,            // no time in GL measured here
     exit: (code) => H.exit(code | 0),
     log: (s) => H.log(String(s)),
+    // each measured frame's update and render ms, for the full-frame figure (spike/fullframe.c)
+    frame: H.benchFrame ? (phase, u, r) => H.benchFrame(String(phase), +u, +r) : undefined,
   };
   // JSC's console prints nothing without a client: both engines log through the host
   const out = (...a) => H.log(a.map(String).join(' '));

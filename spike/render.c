@@ -51,6 +51,11 @@ static void timer_init(void)
     q_getui64v = (PfnGetQueryObjectui64v)mvmz_gl_proc("glGetQueryObjectui64vEXT");
     if (!q_gen || !q_begin || !q_end || !q_getuiv || !q_getui64v)
         return;
+    // a query an earlier run left running (each run, and each engine's copy of this file, inits
+    // again on the same GL context): end it, else the begin below fails (GL_INVALID_OPERATION)
+    q_end(Q_TIME_ELAPSED);
+    while (glGetError() != GL_NO_ERROR) {
+    }
     q_gen(NQ, g_q);
     for (int i = 0; i < NQ; i++)
         g_q_pending[i] = 0;
@@ -102,65 +107,54 @@ static void timer_begin(void)
     g_q_active = 1;
 }
 
-// stb_image allocates with malloc (STBI_MALLOC default)
-static void *realloc_stb(JSRuntime *rt, void *opaque, void *ptr, size_t size)
-{
-    if (!size) {
-        free(ptr);
-        return NULL;
-    }
-    return realloc(ptr, size);
-}
 
 // decodeImage(ArrayBuffer) -> {width, height, rgba: ArrayBuffer (straight alpha)} or null
-static JSValue h_decode_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_decode_image)
 {
     size_t len;
-    uint8_t *data = argc ? JS_GetArrayBuffer(ctx, &len, argv[0]) : NULL;
-    if (!data) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return JS_NULL;
-    }
+    uint8_t *data;
+    if (mjs_get_bytes(ctx, argv[0], &data, &len))
+        return MJS_NULL;
     double t0 = mvmz_mono_ms();
     int w, h, comp;
     stbi_uc *px = stbi_load_from_memory(data, (int)len, &w, &h, &comp, 4);
     g_decode_ms += mvmz_mono_ms() - t0;
     if (!px) {
         mvmz_log("render: image decode failed: %s", stbi_failure_reason());
-        return JS_NULL;
+        return MJS_NULL;
     }
     g_decoded++;
-    JSValue o = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, o, "width", JS_NewInt32(ctx, w));
-    JS_SetPropertyStr(ctx, o, "height", JS_NewInt32(ctx, h));
-    JS_SetPropertyStr(ctx, o, "rgba", JS_NewArrayBuffer(ctx, px, (size_t)w * h * 4, 0, realloc_stb, NULL, false));
+    mjs_val o = mjs_new_object(ctx);
+    mjs_set_property_str(ctx, o, "width", mjs_new_int32(ctx, w));
+    mjs_set_property_str(ctx, o, "height", mjs_new_int32(ctx, h));
+    mjs_set_property_str(ctx, o, "rgba", mjs_new_array_buffer_malloced(ctx, px, (size_t)w * h * 4));   // stb_image mallocs
     return o;
 }
 
 // glStats() -> [webgl calls, draws, uploaded pixels, images decoded, decode ms, ms in heavy GL calls,
 //              GPU ms (timer queries, -1 without them), buffer re-allocations, re-allocated bytes]
-static JSValue h_gl_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(h_gl_stats)
 {
-    JSValue a = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, a, 0, JS_NewFloat64(ctx, (double)mvmz_webgl_stats.calls));
-    JS_SetPropertyUint32(ctx, a, 1, JS_NewFloat64(ctx, (double)mvmz_webgl_stats.draws));
-    JS_SetPropertyUint32(ctx, a, 2, JS_NewFloat64(ctx, (double)mvmz_webgl_stats.upload_px));
-    JS_SetPropertyUint32(ctx, a, 3, JS_NewInt32(ctx, g_decoded));
-    JS_SetPropertyUint32(ctx, a, 4, JS_NewFloat64(ctx, g_decode_ms));
-    JS_SetPropertyUint32(ctx, a, 5, JS_NewFloat64(ctx, mvmz_webgl_stats.heavy_ns / 1e6));
-    JS_SetPropertyUint32(ctx, a, 6, JS_NewFloat64(ctx, g_q_have ? g_gpu_ms : -1));
-    JS_SetPropertyUint32(ctx, a, 7, JS_NewFloat64(ctx, (double)mvmz_webgl_stats.realloc_n));
-    JS_SetPropertyUint32(ctx, a, 8, JS_NewFloat64(ctx, (double)mvmz_webgl_stats.realloc_bytes));
+    mjs_val a = mjs_new_array(ctx);
+    mjs_set_property_uint32(ctx, a, 0, mjs_new_float64(ctx, (double)mvmz_webgl_stats.calls));
+    mjs_set_property_uint32(ctx, a, 1, mjs_new_float64(ctx, (double)mvmz_webgl_stats.draws));
+    mjs_set_property_uint32(ctx, a, 2, mjs_new_float64(ctx, (double)mvmz_webgl_stats.upload_px));
+    mjs_set_property_uint32(ctx, a, 3, mjs_new_int32(ctx, g_decoded));
+    mjs_set_property_uint32(ctx, a, 4, mjs_new_float64(ctx, g_decode_ms));
+    mjs_set_property_uint32(ctx, a, 5, mjs_new_float64(ctx, mvmz_webgl_stats.heavy_ns / 1e6));
+    mjs_set_property_uint32(ctx, a, 6, mjs_new_float64(ctx, g_q_have ? g_gpu_ms : -1));
+    mjs_set_property_uint32(ctx, a, 7, mjs_new_float64(ctx, (double)mvmz_webgl_stats.realloc_n));
+    mjs_set_property_uint32(ctx, a, 8, mjs_new_float64(ctx, (double)mvmz_webgl_stats.realloc_bytes));
     return a;
 }
 
-static int r_init(JSContext *ctx, JSValue host)
+static int r_init(mjs_ctx *ctx, mjs_val host)
 {
     g_decode_ms = 0;
     g_gpu_ms = 0;
     g_decoded = 0;
-    JS_SetPropertyStr(ctx, host, "decodeImage", JS_NewCFunction(ctx, h_decode_image, "decodeImage", 1));
-    JS_SetPropertyStr(ctx, host, "glStats", JS_NewCFunction(ctx, h_gl_stats, "glStats", 0));
+    mjs_set_property_str(ctx, host, "decodeImage", mjs_new_function(ctx, h_decode_image, "decodeImage", 1));
+    mjs_set_property_str(ctx, host, "glStats", mjs_new_function(ctx, h_gl_stats, "glStats", 0));
     int rc = mvmz_webgl_init(ctx);
     if (!rc)
         timer_init();

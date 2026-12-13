@@ -1,7 +1,7 @@
 # Phase 1 feasibility spike programs.
 set(SPIKE_WARN -Wall -Wextra -Wno-unused-parameter)
 
-add_library(spike_lib STATIC jsbench.c headless.c glprobe.c render.c execmem.c)
+add_library(spike_lib STATIC jsbench.c headless.c glprobe.c render.c execmem.c fullframe.c)
 target_include_directories(spike_lib PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/third_party)
 target_link_libraries(spike_lib PUBLIC mvmz_host mvmz_gl mvmz_webgl mvmz_runtime)
 target_compile_definitions(spike_lib PRIVATE MVMZ_SPIKE_LIB=1)
@@ -18,7 +18,7 @@ else()
   target_compile_options(spike_app PRIVATE ${SPIKE_WARN})
   # stand-alone tools
   add_executable(jsbench jsbench.c)
-  add_executable(headless headless.c ${CMAKE_SOURCE_DIR}/src/js/sampler.c)
+  add_executable(headless headless.c fullframe.c ${CMAKE_SOURCE_DIR}/src/js/sampler.c)
   foreach(t jsbench headless)
     target_include_directories(${t} PRIVATE ${CMAKE_SOURCE_DIR})
     target_link_libraries(${t} PRIVATE mvmz_host m)
@@ -55,15 +55,23 @@ if(MVMZ_JSC_DIR)
   else()
     set(JSC_SHIM_CXX clang++)
   endif()
-  set(JSC_SHIM_OBJ ${CMAKE_CURRENT_BINARY_DIR}/jsc_datalog.o ${CMAKE_CURRENT_BINARY_DIR}/jsc_fastcall.o)
-  foreach(shim jsc_datalog jsc_fastcall)
-    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${shim}.o
-      COMMAND ${JSC_SHIM_CXX} ${JSC_SHIM_FLAGS} -I${MVMZ_JSC_DIR}/JavaScriptCore/PrivateHeaders
-              -I${MVMZ_JSC_DIR}/JavaScriptCore/Headers -c ${CMAKE_CURRENT_SOURCE_DIR}/jsc/${shim}.cpp
-              -o ${CMAKE_CURRENT_BINARY_DIR}/${shim}.o
-      DEPENDS jsc/${shim}.cpp VERBATIM)
+  set(JSC_SHIM_OBJ ${CMAKE_CURRENT_BINARY_DIR}/jsc_datalog.o ${CMAKE_CURRENT_BINARY_DIR}/jsc_fastcall.o
+      ${CMAKE_CURRENT_BINARY_DIR}/mvmz_js_jsc.o)
+  foreach(shim jsc/jsc_datalog jsc/jsc_fastcall ../src/js/mvmz_js_jsc)
+    get_filename_component(shim_name ${shim} NAME)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${shim_name}.o
+      COMMAND ${JSC_SHIM_CXX} ${JSC_SHIM_FLAGS} -DMVMZ_JS_JSC=1 -I${CMAKE_SOURCE_DIR}/src
+              -I${MVMZ_JSC_DIR}/JavaScriptCore/PrivateHeaders -I${MVMZ_JSC_DIR}/JavaScriptCore/Headers
+              -c ${CMAKE_CURRENT_SOURCE_DIR}/${shim}.cpp -o ${CMAKE_CURRENT_BINARY_DIR}/${shim_name}.o
+      DEPENDS ${shim}.cpp ${CMAKE_SOURCE_DIR}/src/js/mvmz_js.h VERBATIM)
   endforeach()
-  add_executable(jsc_trial jsc/jsc_trial.c jsc/jsc_headless.c jsc/callbench.c ${JSC_SHIM_OBJ})
+  # the WebGL binding and the render harness once more, on the JSC side of the engine layer
+  add_library(jsc_webgl OBJECT ${CMAKE_SOURCE_DIR}/src/webgl/webgl.c render.c)
+  target_compile_definitions(jsc_webgl PRIVATE MVMZ_JS_JSC=1)
+  target_include_directories(jsc_webgl PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/third_party)
+  target_link_libraries(jsc_webgl PRIVATE mvmz_gl mvmz_host)
+  target_compile_options(jsc_webgl PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  add_executable(jsc_trial jsc/jsc_trial.c jsc/jsc_headless.c jsc/callbench.c ${JSC_SHIM_OBJ} $<TARGET_OBJECTS:jsc_webgl>)
   target_include_directories(jsc_trial PRIVATE ${MVMZ_JSC_DIR}/JavaScriptCore/Headers)
   target_compile_definitions(jsc_trial PRIVATE MVMZ_JSC_LIB=1)
   if(PS4)

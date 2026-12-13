@@ -175,6 +175,8 @@
     SceneManager.updateMain = function () {
       // the previous frame is complete here: record it
       if (rec && frame > 0) { rec.u.push(upd); rec.r.push(ren); rec.ugl.push(ugl); rec.rgl.push(rgl); }
+      // headless hosts: each measured frame, to add the present (spike/fullframe.c)
+      if (rec && frame > 0 && T && T.frame) T.frame(steps[step].name, upd, ren);
       upd = ren = ugl = rgl = 0;
       frame++;
       tick();

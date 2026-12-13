@@ -22,6 +22,7 @@
 #include "host/jshost.h"
 #include "host/log.h"
 #include "spike/headless.h"
+#include "spike/fullframe.h"
 
 #define FRAME_MS (1000.0 / 60.0)
 
@@ -393,8 +394,22 @@ static int call_loop(JSContext *ctx, JSValueConst loop, const char *name, double
     return out;
 }
 
+// benchFrame(phase, update ms, render ms): mz-bench's measured frames (spike/fullframe.c)
+static JSValue h_bench_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    const char *phase = JS_ToCString(ctx, argv[0]);
+    double u = 0, r = 0;
+    JS_ToFloat64(ctx, &u, argv[1]);
+    JS_ToFloat64(ctx, &r, argv[2]);
+    if (fullframe_bench(phase ? phase : "?", u, r))
+        take_shot(phase ? phase : "bench");   // the first measured frame (same frame on every engine)
+    JS_FreeCString(ctx, phase);
+    return JS_UNDEFINED;
+}
+
 int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
 {
+    fullframe_reset();
     snprintf(g_game_dir, sizeof g_game_dir, "%s", game_dir);
     g_exit_requested = -1;            // per-run state (the spike app runs several games)
     g_total_script_ms = 0;
@@ -424,6 +439,7 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     JS_SetPropertyStr(ctx, host, "phase", JS_NewCFunction(ctx, h_phase, "phase", 1));
     JS_SetPropertyStr(ctx, host, "exit", JS_NewCFunction(ctx, h_exit, "exit", 1));
     JS_SetPropertyStr(ctx, host, "shot", JS_NewCFunction(ctx, h_shot, "shot", 1));
+    JS_SetPropertyStr(ctx, host, "benchFrame", JS_NewCFunction(ctx, h_bench_frame, "benchFrame", 3));
     if (g_program_check && !g_renderer)
         JS_SetPropertyStr(ctx, host, "checkProgram", JS_NewCFunction(ctx, h_check_program, "checkProgram", 2));
 #ifdef MVMZ_PS4
@@ -443,8 +459,11 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
     static const char *const render_files[] = {"webgl1-consts.js", "browser.js", "webgl-native.js", "scenario.js", NULL};
     // bench mode: MVMZ_HEADLESS_BENCH=<script> (tools/bench/mz-bench.js) instead of scenario.js
     static const char *const bench_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "bench-adapter.js", "", NULL};
+    static const char *const render_bench_files[] = {"webgl1-consts.js", "browser.js", "webgl-native.js",
+                                                     "bench-adapter.js", "", NULL};
     const char *bench = getenv("MVMZ_HEADLESS_BENCH");
-    const char *const *harness_files = bench ? bench_files : g_renderer ? render_files : null_files;
+    const char *const *harness_files = bench ? (g_renderer ? render_bench_files : bench_files)
+                                             : g_renderer ? render_files : null_files;
     for (int i = 0; harness_files[i]; i++) {
         char path[1100];
         if (!harness_files[i][0])
@@ -495,14 +514,17 @@ int headless_run(const char *game_dir, const char *harness_dir, int max_frames)
         phase_add(&g_phase, t1 - t0 - g_check_ms);
         if (t1 - t0 - g_check_ms >= 50.0)
             mvmz_log("headless: slow frame %d: %.1f ms", frame, t1 - t0 - g_check_ms);
+        double present_ms = g_renderer ? g_renderer->present() : 0;
         if (g_renderer)
-            phase_add(&g_gpu, g_renderer->present());
+            phase_add(&g_gpu, present_ms);
+        fullframe_host(t1 - t0 - g_check_ms, present_ms);
         // the scenario's own work (dispatching input, bookkeeping) is outside the measured time
         call_loop(ctx, loop, "afterFrame", frame);
         mvmz_js_run_jobs(rt);
     }
     sampler_report(g_phase.name, g_phase.n);
     phase_flush();
+    fullframe_flush();
     sampler_uninstall(rt);
     if (frame >= max_frames)
         mvmz_log("headless: frame limit %d reached", max_frames);

@@ -1,11 +1,28 @@
 #pragma once
-// WebGL 1 for QuickJS on top of OpenGL ES 2.0 (Piglet on PS4, Mesa through EGL on PC).
+// WebGL 1 for the JS engine layer (src/js/mvmz_js.h: QuickJS, or JSC with MVMZ_JS_JSC) on top of OpenGL ES 2.0 (Piglet on PS4, Mesa through EGL on PC).
 // Installs WebGLRenderingContext and the WebGL object classes on the global object. Every
 // context draws its default framebuffer into an FBO of the canvas size; mvmz_webgl_present()
 // scales the main one (the last context that drew into its default framebuffer) to the screen.
 #include <stdint.h>
 
-#include "quickjs.h"
+#include "js/mvmz_js.h"
+
+#ifdef MVMZ_JS_JSC   // the binding compiled for JSC links next to the QuickJS one: its own names
+#define mvmz_webgl_stats mvmz_webgl_jsc_stats
+#define mvmz_webgl_init mvmz_webgl_jsc_init
+#define mvmz_webgl_present mvmz_webgl_jsc_present
+#define mvmz_webgl_present_ex mvmz_webgl_jsc_present_ex
+#define mvmz_webgl_shown_frame mvmz_webgl_jsc_shown_frame
+#define mvmz_webgl_read_frame mvmz_webgl_jsc_read_frame
+#define mvmz_webgl_frame_size mvmz_webgl_jsc_frame_size
+#define mvmz_webgl_check_errors mvmz_webgl_jsc_check_errors
+#define mvmz_webgl_fix_glsl mvmz_webgl_jsc_fix_glsl
+#define mvmz_webgl_time mvmz_webgl_jsc_time
+#define mvmz_webgl_set_time mvmz_webgl_jsc_set_time
+#define mvmz_webgl_set_upload_log mvmz_webgl_jsc_set_upload_log
+#define mvmz_webgl_set_oom_handler mvmz_webgl_jsc_set_oom_handler
+#define mvmz_webgl_release_dead mvmz_webgl_jsc_release_dead
+#endif
 
 typedef struct {
     uint64_t calls;       // WebGL method calls
@@ -26,7 +43,7 @@ typedef struct {
 extern MvmzWebglStats mvmz_webgl_stats;
 
 // Call once per JS context, with the GL context current. Returns 0 on success.
-int mvmz_webgl_init(JSContext *ctx);
+int mvmz_webgl_init(mjs_ctx *ctx);
 // Draws the main context's frame to the window-system framebuffer (screen_w x screen_h), keeping
 // the WebGL state as it was. Does not swap (mvmz_gl_present does). No-op without a main context.
 void mvmz_webgl_present(int screen_w, int screen_h);
@@ -55,3 +72,6 @@ void mvmz_webgl_set_upload_log(double kb);
 // Called when a texture upload runs out of GL memory, before one retry: the runtime collects JS
 // garbage there, which deletes the textures of dead objects.
 void mvmz_webgl_set_oom_handler(void (*fn)(void));
+// Deletes now the GL objects of WebGL objects finalized outside a WebGL call (JSC: at the end of a
+// runtime, its finalizers run when the context is released). No-op on QuickJS.
+void mvmz_webgl_release_dead(void);

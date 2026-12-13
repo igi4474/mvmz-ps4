@@ -16,6 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef MVMZ_JS_JSC
+#include <pthread.h>
+#endif
 
 #include "gl/gl.h"
 #include "gl/glctx.h"
@@ -38,8 +41,8 @@ enum { K_BUFFER, K_TEXTURE, K_FRAMEBUFFER, K_RENDERBUFFER, K_SHADER, K_PROGRAM, 
 static const char *const k_class_names[K_COUNT] = {"WebGLBuffer",  "WebGLTexture", "WebGLFramebuffer",
                                                    "WebGLRenderbuffer", "WebGLShader",  "WebGLProgram",
                                                    "WebGLVertexArrayObjectOES"};
-static JSClassID k_class_id[K_COUNT];
-static JSClassID g_ctx_class, g_loc_class, g_info_class, g_prec_class;
+static mjs_class_id k_class_id[K_COUNT];
+static mjs_class_id g_ctx_class, g_loc_class, g_info_class, g_prec_class;
 
 typedef struct {
     char name[128];   // as scripts see it (WebGL form: arrays end in "[0]")
@@ -69,8 +72,8 @@ typedef struct {
 
 #define MAX_CANVAS_BUFFERS 3
 typedef struct WglCtx {
-    JSValue canvas;
-    JSValue ext[8];            // getExtension results, by index into k_ext
+    mjs_ref canvas;
+    mjs_ref ext[8];            // getExtension results, by index into k_ext
     int lost;
     int premul, flip_y, colorspace;
     int attr_alpha, attr_depth, attr_stencil, attr_antialias, attr_premul, attr_preserve, attr_fail_caveat;
@@ -82,9 +85,9 @@ typedef struct WglCtx {
     GLuint ring_fbo[MAX_CANVAS_BUFFERS], ring_tex[MAX_CANVAS_BUFFERS];
     int nring, draw_i, shown_i, drawn;
     int fb_w, fb_h;
-    // shadow of the bindings scripts can read back; JS_NULL = none / default
-    JSValue fb, array_buf, elem_buf, rb, program, vao;
-    JSValue tex2d[MAX_UNITS], cube[MAX_UNITS];
+    // shadow of the bindings scripts can read back; MJS_NULL = none / default
+    mjs_ref fb, array_buf, elem_buf, rb, program, vao;
+    mjs_ref tex2d[MAX_UNITS], cube[MAX_UNITS];
     int unit;
 } WglCtx;
 
@@ -150,33 +153,91 @@ static void tex_forget(GlObj *o)
     }
 }
 
-static void obj_finalizer(JSRuntime *rt, JSValue val)
+static void gl_delete(int kind, GLuint n)
 {
-    JSClassID cid;
-    GlObj *o = JS_GetAnyOpaque(val, &cid);
+    switch (kind) {
+    case K_BUFFER: glDeleteBuffers(1, &n); break;
+    case K_TEXTURE: glDeleteTextures(1, &n); break;
+    case K_FRAMEBUFFER: glDeleteFramebuffers(1, &n); break;
+    case K_RENDERBUFFER: glDeleteRenderbuffers(1, &n); break;
+    case K_SHADER: glDeleteShader(n); break;
+    case K_PROGRAM: glDeleteProgram(n); break;
+    case K_VAO: if (p_glDeleteVertexArraysOES) p_glDeleteVertexArraysOES(1, &n); break;
+    }
+}
+
+#ifdef MVMZ_JS_JSC
+// JSC runs finalizers when it sweeps, which need not be inside a WebGL call or on the GL thread:
+// the GL objects of collected WebGL objects are deleted at the next WebGL call (dead_flush).
+static pthread_mutex_t g_dead_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int kind;
+    GLuint name;
+} *g_dead;
+static int g_ndead, g_dead_cap;
+static volatile int g_dead_any;
+
+static void dead_add(int kind, GLuint n)
+{
+    pthread_mutex_lock(&g_dead_lock);
+    if (g_ndead == g_dead_cap) {
+        int cap = g_dead_cap ? g_dead_cap * 2 : 256;
+        void *p = realloc(g_dead, (size_t)cap * sizeof *g_dead);
+        if (p) {
+            g_dead = p;
+            g_dead_cap = cap;
+        }
+    }
+    if (g_ndead < g_dead_cap) {
+        g_dead[g_ndead].kind = kind;
+        g_dead[g_ndead].name = n;
+        g_ndead++;
+    }
+    g_dead_any = 1;
+    pthread_mutex_unlock(&g_dead_lock);
+}
+
+static void dead_flush(void)
+{
+    if (!g_dead_any)
+        return;
+    pthread_mutex_lock(&g_dead_lock);
+    for (int i = 0; i < g_ndead; i++)
+        gl_delete(g_dead[i].kind, g_dead[i].name);
+    g_ndead = 0;
+    g_dead_any = 0;
+    pthread_mutex_unlock(&g_dead_lock);
+}
+#else
+#define dead_add(kind, n) gl_delete(kind, n)
+#define dead_flush() ((void)0)
+#endif
+
+void mvmz_webgl_release_dead(void)
+{
+    dead_flush();
+}
+
+static void obj_finalizer(mjs_rt *rt, void *opaque)
+{
+    (void)rt;
+    GlObj *o = opaque;
     if (!o)
         return;
     if (!o->deleted && o->name) {
-        GLuint n = o->name;
-        switch (o->kind) {
-        case K_BUFFER: glDeleteBuffers(1, &n); break;
-        case K_TEXTURE: glDeleteTextures(1, &n); tex_forget(o); break;
-        case K_FRAMEBUFFER: glDeleteFramebuffers(1, &n); break;
-        case K_RENDERBUFFER: glDeleteRenderbuffers(1, &n); break;
-        case K_SHADER: glDeleteShader(n); break;
-        case K_PROGRAM: glDeleteProgram(n); break;
-        case K_VAO: if (p_glDeleteVertexArraysOES) p_glDeleteVertexArraysOES(1, &n); break;
-        }
+        dead_add(o->kind, o->name);
+        if (o->kind == K_TEXTURE)
+            tex_forget(o);
     }
     free(o->shadow);
     free(o->uni);
     free(o);
 }
 
-static void plain_finalizer(JSRuntime *rt, JSValue val)
+static void plain_finalizer(mjs_rt *rt, void *opaque)
 {
-    JSClassID cid;
-    free(JS_GetAnyOpaque(val, &cid));
+    (void)rt;
+    free(opaque);
 }
 
 static void ctx_free_gl(WglCtx *c)
@@ -199,19 +260,19 @@ static void ctx_free_gl(WglCtx *c)
     X(canvas) X(fb) X(array_buf) \
     X(elem_buf) X(rb) X(program) X(vao)
 
-static void ctx_finalizer(JSRuntime *rt, JSValue val)
+static void ctx_finalizer(mjs_rt *rt, void *opaque)
 {
-    WglCtx *c = JS_GetOpaque(val, g_ctx_class);
+    WglCtx *c = opaque;
     if (!c)
         return;
-#define FREEV(f) JS_FreeValueRT(rt, c->f);
+#define FREEV(f) mjs_ref_free_rt(rt, &c->f);
     CTX_VALUES(FREEV)
 #undef FREEV
     for (int i = 0; i < 8; i++)
-        JS_FreeValueRT(rt, c->ext[i]);
+        mjs_ref_free_rt(rt, &c->ext[i]);
     for (int i = 0; i < MAX_UNITS; i++) {
-        JS_FreeValueRT(rt, c->tex2d[i]);
-        JS_FreeValueRT(rt, c->cube[i]);
+        mjs_ref_free_rt(rt, &c->tex2d[i]);
+        mjs_ref_free_rt(rt, &c->cube[i]);
     }
     ctx_free_gl(c);
     if (g_cur == c)
@@ -221,131 +282,95 @@ static void ctx_finalizer(JSRuntime *rt, JSValue val)
     free(c);
 }
 
-static void ctx_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark)
+static void ctx_mark(mjs_rt *rt, void *opaque, mjs_mark_func *mark)
 {
-    WglCtx *c = JS_GetOpaque(val, g_ctx_class);
+    WglCtx *c = opaque;
     if (!c)
         return;
-#define MARKV(f) JS_MarkValue(rt, c->f, mark);
+#define MARKV(f) mjs_ref_mark(rt, &c->f, mark);
     CTX_VALUES(MARKV)
 #undef MARKV
     for (int i = 0; i < 8; i++)
-        JS_MarkValue(rt, c->ext[i], mark);
+        mjs_ref_mark(rt, &c->ext[i], mark);
     for (int i = 0; i < MAX_UNITS; i++) {
-        JS_MarkValue(rt, c->tex2d[i], mark);
-        JS_MarkValue(rt, c->cube[i], mark);
+        mjs_ref_mark(rt, &c->tex2d[i], mark);
+        mjs_ref_mark(rt, &c->cube[i], mark);
     }
 }
 
-static void set_shadow(JSContext *ctx, JSValue *slot, JSValueConst v)
+static void set_shadow(mjs_ctx *ctx, mjs_ref *slot, mjs_val v)
 {
-    JSValue old = *slot;
-    *slot = JS_IsObject(v) ? JS_DupValue(ctx, v) : JS_NULL;
-    JS_FreeValue(ctx, old);
+    mjs_ref_set(ctx, MJS_UNDEFINED, slot, v);
 }
 
 // ------------------------------------------------------------------ argument helpers
 // WebGL converts arguments with WebIDL rules; numbers are by far the common case.
-static inline int32_t I(JSContext *ctx, JSValueConst v)
+static inline int32_t I(mjs_ctx *ctx, mjs_val v)
 {
-    if (JS_VALUE_GET_TAG(v) == JS_TAG_INT)
-        return JS_VALUE_GET_INT(v);
-    int32_t r = 0;
-    if (JS_ToInt32(ctx, &r, v))
-        JS_FreeValue(ctx, JS_GetException(ctx));
-    return r;
+    return mjs_arg_int32(ctx, v);
 }
-static inline uint32_t U(JSContext *ctx, JSValueConst v)
+static inline uint32_t U(mjs_ctx *ctx, mjs_val v)
 {
     return (uint32_t)I(ctx, v);
 }
-static inline double F(JSContext *ctx, JSValueConst v)
+static inline double F(mjs_ctx *ctx, mjs_val v)
 {
-    if (JS_VALUE_GET_TAG(v) == JS_TAG_INT)
-        return JS_VALUE_GET_INT(v);
-    double r = 0;
-    if (JS_ToFloat64(ctx, &r, v))
-        JS_FreeValue(ctx, JS_GetException(ctx));
-    return r;
+    return mjs_arg_float64(ctx, v);
 }
-static inline int B(JSContext *ctx, JSValueConst v)
+static inline int B(mjs_ctx *ctx, mjs_val v)
 {
-    return JS_ToBool(ctx, v) > 0;
+    return mjs_to_bool(ctx, v) > 0;
 }
 
 // Bytes of an ArrayBuffer or ArrayBufferView. 0 = ok.
-static int get_bytes(JSContext *ctx, JSValueConst v, uint8_t **p, size_t *len)
+static int get_bytes(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len)
 {
-    size_t n;
-    uint8_t *ab = JS_GetArrayBuffer(ctx, &n, v);
-    if (ab) {
-        *p = ab;
-        *len = n;
-        return 0;
-    }
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    size_t off = 0, bpe = 0;
-    JSValue buf = JS_GetTypedArrayBuffer(ctx, v, &off, &n, &bpe);
-    if (JS_IsException(buf)) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return -1;
-    }
-    size_t total;
-    ab = JS_GetArrayBuffer(ctx, &total, buf);
-    JS_FreeValue(ctx, buf);   // the view keeps the buffer alive
-    if (!ab)
-        return -1;
-    *p = ab + off;
-    *len = n;
-    return 0;
+    return mjs_get_bytes(ctx, v, p, len);
 }
 
 // GL name of a WebGL object argument of class `kind`; null/undefined -> 0. -1 = wrong type.
-static int obj_arg(JSContext *ctx, JSValueConst v, int kind, GLuint *out)
+static int obj_arg(mjs_ctx *ctx, mjs_val v, int kind, GLuint *out)
 {
-    if (JS_IsNull(v) || JS_IsUndefined(v)) {
+    if (mjs_is_null(v) || mjs_is_undefined(v)) {
         *out = 0;
         return 0;
     }
-    GlObj *o = JS_GetOpaque(v, k_class_id[kind]);
+    GlObj *o = mjs_get_opaque(v, k_class_id[kind]);
     if (!o)
         return -1;
     *out = o->deleted ? 0 : o->name;
     return 0;
 }
 
-static JSValue new_obj(JSContext *ctx, int kind, GLuint name)
+static mjs_val new_obj(mjs_ctx *ctx, int kind, GLuint name)
 {
     GlObj *o = calloc(1, sizeof *o);
     if (!o)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     o->name = name;
     o->kind = kind;
-    JSValue v = JS_NewObjectClass(ctx, k_class_id[kind]);
-    if (JS_IsException(v)) {
+    mjs_val v = mjs_new_object_class(ctx, k_class_id[kind], o);
+    if (mjs_is_exception(v))
         free(o);
-        return v;
-    }
-    JS_SetOpaque(v, o);
     return v;
 }
 
 // ------------------------------------------------------------------ default framebuffer
-static void canvas_size(JSContext *ctx, WglCtx *c, int *w, int *h)
+static void canvas_size(mjs_ctx *ctx, WglCtx *c, int *w, int *h)
 {
-    JSValue vw = JS_GetPropertyStr(ctx, c->canvas, "width");
-    JSValue vh = JS_GetPropertyStr(ctx, c->canvas, "height");
+    mjs_val vw = mjs_get_property_str(ctx, c->canvas, "width");
+    mjs_val vh = mjs_get_property_str(ctx, c->canvas, "height");
     *w = I(ctx, vw);
     *h = I(ctx, vh);
-    JS_FreeValue(ctx, vw);
-    JS_FreeValue(ctx, vh);
+    mjs_free(ctx, vw);
+    mjs_free(ctx, vh);
     if (*w < 1)
         *w = 1;
     if (*h < 1)
         *h = 1;
 }
 
-static void ensure_default_fb(JSContext *ctx, WglCtx *c)
+static void ensure_default_fb(mjs_ctx *ctx, WglCtx *c)
 {
     int w, h;
     canvas_size(ctx, c, &w, &h);
@@ -414,9 +439,9 @@ static void ensure_default_fb(JSContext *ctx, WglCtx *c)
 }
 
 // Puts c's framebuffer binding into the GL (contexts share the one GL context).
-static void bind_current_fb(JSContext *ctx, WglCtx *c)
+static void bind_current_fb(mjs_ctx *ctx, WglCtx *c)
 {
-    if (JS_IsNull(c->fb)) {
+    if (mjs_is_null(c->fb)) {
         ensure_default_fb(ctx, c);
         glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
     } else {
@@ -434,12 +459,13 @@ static void bind_current_fb(JSContext *ctx, WglCtx *c)
         mvmz_webgl_stats.heavy_ns += mvmz_mono_ns() - t0_;       \
     } while (0)
 
-static inline WglCtx *get_ctx(JSContext *ctx, JSValueConst this_val)
+static inline WglCtx *get_ctx(mjs_ctx *ctx, mjs_val this_val)
 {
-    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    WglCtx *c = mjs_get_opaque2(ctx, this_val, g_ctx_class);
     if (!c)
         return NULL;
     mvmz_webgl_stats.calls++;
+    dead_flush();
     if (c != g_cur) {
         g_cur = c;
         bind_current_fb(ctx, c);
@@ -447,16 +473,16 @@ static inline WglCtx *get_ctx(JSContext *ctx, JSValueConst this_val)
     return c;
 }
 
-#define FN(name) static JSValue wgl_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+#define FN(name) static mjs_val wgl_##name(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv)
 #define CTX                                 \
     WglCtx *c = get_ctx(ctx, this_val);     \
     if (!c)                                 \
-        return JS_EXCEPTION;                \
+        return MJS_EXCEPTION;                \
     (void)c;
-#define TYPE_ERR() JS_ThrowTypeError(ctx, "WebGL: argument is not of the expected type")
+#define TYPE_ERR() mjs_throw_type_error(ctx, "WebGL: argument is not of the expected type")
 
 // ------------------------------------------------------------------ simple state calls
-#define SIMPLE1(name, call) FN(name) { CTX; call; return JS_UNDEFINED; }
+#define SIMPLE1(name, call) FN(name) { CTX; call; return MJS_UNDEFINED; }
 SIMPLE1(blendEquation, glBlendEquation(U(ctx, argv[0])))
 SIMPLE1(clearDepth, glClearDepthf((GLfloat)F(ctx, argv[0])))
 SIMPLE1(clearStencil, glClearStencil(I(ctx, argv[0])))
@@ -511,14 +537,14 @@ FN(activeTexture)
     if (t >= GL_TEXTURE0 && t < GL_TEXTURE0 + MAX_UNITS)
         c->unit = (int)(t - GL_TEXTURE0);
     glActiveTexture(t);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 static inline void note_draw(WglCtx *c)
 {
     mvmz_webgl_stats.draws++;
     g_draw_serial++;
-    if (JS_IsNull(c->fb)) {
+    if (mjs_is_null(c->fb)) {
         g_main = c;
         c->drawn = 1;
     }
@@ -528,11 +554,11 @@ FN(clear)
 {
     CTX;
     TIMED(glClear(U(ctx, argv[0])));
-    if (JS_IsNull(c->fb)) {
+    if (mjs_is_null(c->fb)) {
         g_main = c;
         c->drawn = 1;
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(drawArrays)
@@ -541,7 +567,7 @@ FN(drawArrays)
     TIMED(glDrawArrays(U(ctx, argv[0]), I(ctx, argv[1]), I(ctx, argv[2])));
     gl_check("drawArrays");
     note_draw(c);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(drawElements)
@@ -550,27 +576,27 @@ FN(drawElements)
     TIMED(glDrawElements(U(ctx, argv[0]), I(ctx, argv[1]), U(ctx, argv[2]), (const void *)(intptr_t)F(ctx, argv[3])));
     gl_check("drawElements");
     note_draw(c);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(getError)
 {
     CTX;
-    return JS_NewUint32(ctx, glGetError());
+    return mjs_new_uint32(ctx, glGetError());
 }
 
 FN(isEnabled)
 {
     CTX;
-    return JS_NewBool(ctx, glIsEnabled(U(ctx, argv[0])));
+    return mjs_new_bool(ctx, glIsEnabled(U(ctx, argv[0])));
 }
 
 FN(isContextLost)
 {
-    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    WglCtx *c = mjs_get_opaque2(ctx, this_val, g_ctx_class);
     if (!c)
-        return JS_EXCEPTION;
-    return JS_NewBool(ctx, c->lost);
+        return MJS_EXCEPTION;
+    return mjs_new_bool(ctx, c->lost);
 }
 
 FN(pixelStorei)
@@ -584,7 +610,7 @@ FN(pixelStorei)
     case WEBGL_UNPACK_COLORSPACE_CONVERSION: c->colorspace = v; break;
     default: glPixelStorei(p, v);
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // ------------------------------------------------------------------ objects
@@ -606,46 +632,40 @@ FN(createShader)
 {
     CTX;
     GLuint n = glCreateShader(U(ctx, argv[0]));
-    return n ? new_obj(ctx, K_SHADER, n) : JS_NULL;
+    return n ? new_obj(ctx, K_SHADER, n) : MJS_NULL;
 }
 
 // clear every shadow slot that holds `v`
-static void unshadow(JSContext *ctx, WglCtx *c, JSValueConst v)
+static void unshadow(mjs_ctx *ctx, WglCtx *c, mjs_val v)
 {
-    JSValue *slots[] = {&c->fb, &c->array_buf, &c->elem_buf, &c->rb, &c->program, &c->vao};
+    mjs_ref *slots[] = {&c->fb, &c->array_buf, &c->elem_buf, &c->rb, &c->program, &c->vao};
     for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++)
-        if (JS_IsObject(*slots[i]) && JS_VALUE_GET_PTR(*slots[i]) == JS_VALUE_GET_PTR(v)) {
-            JS_FreeValue(ctx, *slots[i]);
-            *slots[i] = JS_NULL;
-        }
+        if (mjs_same_object(*slots[i], v))
+            mjs_ref_clear(ctx, slots[i]);
     for (int i = 0; i < MAX_UNITS; i++) {
-        if (JS_IsObject(c->tex2d[i]) && JS_VALUE_GET_PTR(c->tex2d[i]) == JS_VALUE_GET_PTR(v)) {
-            JS_FreeValue(ctx, c->tex2d[i]);
-            c->tex2d[i] = JS_NULL;
-        }
-        if (JS_IsObject(c->cube[i]) && JS_VALUE_GET_PTR(c->cube[i]) == JS_VALUE_GET_PTR(v)) {
-            JS_FreeValue(ctx, c->cube[i]);
-            c->cube[i] = JS_NULL;
-        }
+        if (mjs_same_object(c->tex2d[i], v))
+            mjs_ref_clear(ctx, &c->tex2d[i]);
+        if (mjs_same_object(c->cube[i], v))
+            mjs_ref_clear(ctx, &c->cube[i]);
     }
 }
 
-static JSValue delete_obj(JSContext *ctx, JSValueConst this_val, JSValueConst v, int kind)
+static mjs_val delete_obj(mjs_ctx *ctx, mjs_val this_val, mjs_val v, int kind)
 {
     CTX;
-    if (JS_IsNull(v) || JS_IsUndefined(v))
-        return JS_UNDEFINED;
-    GlObj *o = JS_GetOpaque(v, k_class_id[kind]);
+    if (mjs_is_null(v) || mjs_is_undefined(v))
+        return MJS_UNDEFINED;
+    GlObj *o = mjs_get_opaque(v, k_class_id[kind]);
     if (!o)
         return TYPE_ERR();
     if (o->deleted)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     o->deleted = 1;
     free(o->shadow);
     o->shadow = NULL;
     o->size = 0;
     GLuint n = o->name;
-    int was_fb = kind == K_FRAMEBUFFER && JS_IsObject(c->fb) && JS_VALUE_GET_PTR(c->fb) == JS_VALUE_GET_PTR(v);
+    int was_fb = kind == K_FRAMEBUFFER && mjs_same_object(c->fb, v);
     unshadow(ctx, c, v);
     switch (kind) {
     case K_BUFFER: glDeleteBuffers(1, &n); break;
@@ -660,7 +680,7 @@ static JSValue delete_obj(JSContext *ctx, JSValueConst this_val, JSValueConst v,
     case K_PROGRAM: glDeleteProgram(n); break;
     case K_VAO: if (p_glDeleteVertexArraysOES) p_glDeleteVertexArraysOES(1, &n); break;
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 FN(deleteBuffer) { return delete_obj(ctx, this_val, argv[0], K_BUFFER); }
 FN(deleteTexture) { return delete_obj(ctx, this_val, argv[0], K_TEXTURE); }
@@ -669,11 +689,11 @@ FN(deleteRenderbuffer) { return delete_obj(ctx, this_val, argv[0], K_RENDERBUFFE
 FN(deleteShader) { return delete_obj(ctx, this_val, argv[0], K_SHADER); }
 FN(deleteProgram) { return delete_obj(ctx, this_val, argv[0], K_PROGRAM); }
 
-static JSValue is_obj(JSContext *ctx, JSValueConst this_val, JSValueConst v, int kind)
+static mjs_val is_obj(mjs_ctx *ctx, mjs_val this_val, mjs_val v, int kind)
 {
     CTX;
-    GlObj *o = JS_GetOpaque(v, k_class_id[kind]);
-    return JS_NewBool(ctx, o && !o->deleted && o->name);
+    GlObj *o = mjs_get_opaque(v, k_class_id[kind]);
+    return mjs_new_bool(ctx, o && !o->deleted && o->name);
 }
 FN(isBuffer) { return is_obj(ctx, this_val, argv[0], K_BUFFER); }
 FN(isTexture) { return is_obj(ctx, this_val, argv[0], K_TEXTURE); }
@@ -691,7 +711,7 @@ FN(bindBuffer)
         return TYPE_ERR();
     glBindBuffer(target, n);
     set_shadow(ctx, target == GL_ELEMENT_ARRAY_BUFFER ? &c->elem_buf : &c->array_buf, argv[1]);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(bindTexture)
@@ -703,7 +723,7 @@ FN(bindTexture)
         return TYPE_ERR();
     glBindTexture(target, n);
     set_shadow(ctx, target == GL_TEXTURE_CUBE_MAP ? &c->cube[c->unit] : &c->tex2d[c->unit], argv[1]);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(bindFramebuffer)
@@ -718,7 +738,7 @@ FN(bindFramebuffer)
         n = c->fbo;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, n);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(bindRenderbuffer)
@@ -729,7 +749,7 @@ FN(bindRenderbuffer)
         return TYPE_ERR();
     glBindRenderbuffer(GL_RENDERBUFFER, n);
     set_shadow(ctx, &c->rb, argv[1]);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // Buffers. Writing into a buffer the GPU may still read from makes Piglet wait for that GPU work
@@ -740,10 +760,10 @@ FN(bindRenderbuffer)
 // bufferSubData into the in-use buffer, 0.45 ms with bufferData.
 static GlObj *bound_buffer(WglCtx *c, uint32_t target)
 {
-    JSValue v = target == GL_ELEMENT_ARRAY_BUFFER ? c->elem_buf : target == GL_ARRAY_BUFFER ? c->array_buf : JS_NULL;
-    if (!JS_IsObject(v))
+    mjs_val v = target == GL_ELEMENT_ARRAY_BUFFER ? c->elem_buf : target == GL_ARRAY_BUFFER ? c->array_buf : MJS_NULL;
+    if (!mjs_is_object(v))
         return NULL;
-    GlObj *o = JS_GetOpaque(v, k_class_id[K_BUFFER]);
+    GlObj *o = mjs_get_opaque(v, k_class_id[K_BUFFER]);
     return o && !o->deleted ? o : NULL;
 }
 
@@ -771,7 +791,7 @@ FN(bufferData)
     CTX;
     uint32_t target = U(ctx, argv[0]), usage = U(ctx, argv[2]);
     GlObj *o = bound_buffer(c, target);
-    if (JS_IsNumber(argv[1])) {
+    if (mjs_is_number(argv[1])) {
         double n = F(ctx, argv[1]);
         if (n < 0)
             n = 0;
@@ -781,7 +801,7 @@ FN(bufferData)
         free(z);
         mvmz_webgl_stats.buf_bytes += (uint64_t)n;
         shadow_set(o, NULL, (size_t)n, usage);
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     }
     uint8_t *p;
     size_t len;
@@ -790,7 +810,7 @@ FN(bufferData)
     TIMED(glBufferData(target, (GLsizeiptr)len, p, usage));
     mvmz_webgl_stats.buf_bytes += len;
     shadow_set(o, p, len, usage);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(bufferSubData)
@@ -811,12 +831,12 @@ FN(bufferSubData)
             mvmz_webgl_stats.realloc_n++;
             mvmz_webgl_stats.realloc_bytes += o->size;
             mvmz_webgl_stats.buf_bytes += o->size;
-            return JS_UNDEFINED;
+            return MJS_UNDEFINED;
         }
     }
     TIMED(glBufferSubData(target, (GLintptr)off, (GLsizeiptr)len, p));
     mvmz_webgl_stats.buf_bytes += len;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(getBufferParameter)
@@ -824,7 +844,7 @@ FN(getBufferParameter)
     CTX;
     GLint v = 0;
     glGetBufferParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), &v);
-    return JS_NewInt32(ctx, v);
+    return mjs_new_int32(ctx, v);
 }
 
 FN(getTexParameter)
@@ -832,7 +852,7 @@ FN(getTexParameter)
     CTX;
     GLint v = 0;
     glGetTexParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), &v);
-    return JS_NewInt32(ctx, v);
+    return mjs_new_int32(ctx, v);
 }
 
 FN(framebufferTexture2D)
@@ -842,7 +862,7 @@ FN(framebufferTexture2D)
     if (obj_arg(ctx, argv[3], K_TEXTURE, &n))
         return TYPE_ERR();
     glFramebufferTexture2D(U(ctx, argv[0]), U(ctx, argv[1]), U(ctx, argv[2]), n, I(ctx, argv[4]));
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(framebufferRenderbuffer)
@@ -859,7 +879,7 @@ FN(framebufferRenderbuffer)
     } else {
         glFramebufferRenderbuffer(target, att, rbt, n);
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(renderbufferStorage)
@@ -869,7 +889,7 @@ FN(renderbufferStorage)
     if (fmt == WEBGL_DEPTH_STENCIL)
         fmt = g_has_packed_ds ? GL_DEPTH24_STENCIL8_OES : GL_STENCIL_INDEX8;
     glRenderbufferStorage(U(ctx, argv[0]), fmt, I(ctx, argv[2]), I(ctx, argv[3]));
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(getRenderbufferParameter)
@@ -877,13 +897,13 @@ FN(getRenderbufferParameter)
     CTX;
     GLint v = 0;
     glGetRenderbufferParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), &v);
-    return JS_NewInt32(ctx, v);
+    return mjs_new_int32(ctx, v);
 }
 
 FN(checkFramebufferStatus)
 {
     CTX;
-    return JS_NewUint32(ctx, glCheckFramebufferStatus(U(ctx, argv[0])));
+    return mjs_new_uint32(ctx, glCheckFramebufferStatus(U(ctx, argv[0])));
 }
 
 FN(getFramebufferAttachmentParameter)
@@ -891,7 +911,7 @@ FN(getFramebufferAttachmentParameter)
     CTX;
     GLint v = 0;
     glGetFramebufferAttachmentParameteriv(U(ctx, argv[0]), U(ctx, argv[1]), U(ctx, argv[2]), &v);
-    return JS_NewInt32(ctx, v);
+    return mjs_new_int32(ctx, v);
 }
 
 // ------------------------------------------------------------------ shader identifiers
@@ -1061,34 +1081,34 @@ char *mvmz_webgl_fix_glsl(const char *src, size_t len)
 }
 
 // A uniform/attribute name from a script as the GL knows it. Free with free_name().
-static const char *gl_name(JSContext *ctx, JSValueConst v, char **owned)
+static const char *gl_name(mjs_ctx *ctx, mjs_val v, char **owned)
 {
     *owned = NULL;
     size_t len;
-    const char *name = JS_ToCStringLen(ctx, &len, v);
+    const char *name = mjs_to_cstring_len(ctx, &len, v);
     if (!name)
         return NULL;
     char *r = rename_ids(name, len, 1);
     if (r) {
-        JS_FreeCString(ctx, name);
+        mjs_free_cstring(ctx, name);
         *owned = r;
         return r;
     }
     return name;
 }
-static void free_name(JSContext *ctx, const char *name, char *owned)
+static void free_name(mjs_ctx *ctx, const char *name, char *owned)
 {
     if (owned)
         free(owned);
     else if (name)
-        JS_FreeCString(ctx, name);
+        mjs_free_cstring(ctx, name);
 }
 
 // ------------------------------------------------------------------ shaders and programs
-static GLuint shader_arg(JSContext *ctx, JSValueConst v, int kind, int *bad)
+static GLuint shader_arg(mjs_ctx *ctx, mjs_val v, int kind, int *bad)
 {
     GLuint n = 0;
-    *bad = obj_arg(ctx, v, kind, &n) != 0 || JS_IsNull(v) || JS_IsUndefined(v);
+    *bad = obj_arg(ctx, v, kind, &n) != 0 || mjs_is_null(v) || mjs_is_undefined(v);
     return n;
 }
 
@@ -1100,9 +1120,9 @@ FN(shaderSource)
     if (bad)
         return TYPE_ERR();
     size_t len;
-    const char *src = JS_ToCStringLen(ctx, &len, argv[1]);
+    const char *src = mjs_to_cstring_len(ctx, &len, argv[1]);
     if (!src)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     // WebGL GLSL ES 1.00 goes to GLES2 as is (both are GLSL ES 1.00), but for reserved words
     // and precision (promote_precision)
     char *renamed = rename_ids(src, len, 1);
@@ -1115,8 +1135,8 @@ FN(shaderSource)
     glShaderSource(s, 1, srcs, lens);
     free(promoted);
     free(renamed);
-    JS_FreeCString(ctx, src);
-    return JS_UNDEFINED;
+    mjs_free_cstring(ctx, src);
+    return MJS_UNDEFINED;
 }
 
 FN(getShaderSource)
@@ -1130,11 +1150,11 @@ FN(getShaderSource)
     glGetShaderiv(s, GL_SHADER_SOURCE_LENGTH, &len);
     char *buf = malloc((size_t)len + 1);
     if (!buf)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     buf[0] = 0;
     glGetShaderSource(s, len + 1, NULL, buf);
     char *orig = rename_ids(buf, strlen(buf), 0);
-    JSValue r = JS_NewString(ctx, orig ? orig : buf);
+    mjs_val r = mjs_new_string(ctx, orig ? orig : buf);
     free(orig);
     free(buf);
     return r;
@@ -1155,7 +1175,7 @@ FN(compileShader)
         glGetShaderInfoLog(s, sizeof log, NULL, log);
         mvmz_log("webgl: shader compile failed: %s", log);
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(getShaderParameter)
@@ -1169,11 +1189,11 @@ FN(getShaderParameter)
     GLint v = 0;
     glGetShaderiv(s, p, &v);
     if (p == GL_COMPILE_STATUS || p == GL_DELETE_STATUS)
-        return JS_NewBool(ctx, v);
-    return JS_NewInt32(ctx, v);
+        return mjs_new_bool(ctx, v);
+    return mjs_new_int32(ctx, v);
 }
 
-static JSValue info_log(JSContext *ctx, GLuint n, int program)
+static mjs_val info_log(mjs_ctx *ctx, GLuint n, int program)
 {
     GLint len = 0;
     if (program)
@@ -1182,13 +1202,13 @@ static JSValue info_log(JSContext *ctx, GLuint n, int program)
         glGetShaderiv(n, GL_INFO_LOG_LENGTH, &len);
     char *buf = malloc((size_t)len + 1);
     if (!buf)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     buf[0] = 0;
     if (program)
         glGetProgramInfoLog(n, len + 1, NULL, buf);
     else
         glGetShaderInfoLog(n, len + 1, NULL, buf);
-    JSValue r = JS_NewString(ctx, buf);
+    mjs_val r = mjs_new_string(ctx, buf);
     free(buf);
     return r;
 }
@@ -1217,7 +1237,7 @@ FN(attachShader)
     if (b1 || b2)
         return TYPE_ERR();
     glAttachShader(p, s);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(detachShader)
@@ -1228,13 +1248,13 @@ FN(detachShader)
     if (b1 || b2)
         return TYPE_ERR();
     glDetachShader(p, s);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(getAttachedShaders)
 {
     CTX;
-    return JS_NewArray(ctx);   // not used by the measured games
+    return mjs_new_array(ctx);   // not used by the measured games
 }
 
 // ------------------------------------------------------------------ active uniforms
@@ -1480,7 +1500,7 @@ FN(linkProgram)
     TIMED(glLinkProgram(p));
     GLint ok = 0;
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    GlObj *po = JS_GetOpaque(argv[0], k_class_id[K_PROGRAM]);
+    GlObj *po = mjs_get_opaque(argv[0], k_class_id[K_PROGRAM]);
     if (!ok) {
         char log[1024] = "";
         glGetProgramInfoLog(p, sizeof log, NULL, log);
@@ -1493,7 +1513,7 @@ FN(linkProgram)
     } else if (po) {
         build_uniforms(po);
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(validateProgram)
@@ -1504,7 +1524,7 @@ FN(validateProgram)
     if (bad)
         return TYPE_ERR();
     glValidateProgram(p);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(getProgramParameter)
@@ -1516,13 +1536,13 @@ FN(getProgramParameter)
         return TYPE_ERR();
     uint32_t n = U(ctx, argv[1]);
     GLint v = 0;
-    GlObj *po = JS_GetOpaque(argv[0], k_class_id[K_PROGRAM]);
+    GlObj *po = mjs_get_opaque(argv[0], k_class_id[K_PROGRAM]);
     if (n == GL_ACTIVE_UNIFORMS && po && po->uni)
-        return JS_NewInt32(ctx, po->nuni);
+        return mjs_new_int32(ctx, po->nuni);
     glGetProgramiv(p, n, &v);
     if (n == GL_LINK_STATUS || n == GL_DELETE_STATUS || n == GL_VALIDATE_STATUS)
-        return JS_NewBool(ctx, v);
-    return JS_NewInt32(ctx, v);
+        return mjs_new_bool(ctx, v);
+    return mjs_new_int32(ctx, v);
 }
 
 FN(useProgram)
@@ -1533,7 +1553,7 @@ FN(useProgram)
         return TYPE_ERR();
     glUseProgram(n);
     set_shadow(ctx, &c->program, argv[0]);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(bindAttribLocation)
@@ -1546,10 +1566,10 @@ FN(bindAttribLocation)
     char *owned;
     const char *name = gl_name(ctx, argv[2], &owned);
     if (!name)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     glBindAttribLocation(p, U(ctx, argv[1]), name);
     free_name(ctx, name, owned);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(getAttribLocation)
@@ -1562,10 +1582,10 @@ FN(getAttribLocation)
     char *owned;
     const char *name = gl_name(ctx, argv[1], &owned);
     if (!name)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     GLint l = glGetAttribLocation(p, name);
     free_name(ctx, name, owned);
-    return JS_NewInt32(ctx, l);
+    return mjs_new_int32(ctx, l);
 }
 
 FN(getUniformLocation)
@@ -1578,7 +1598,7 @@ FN(getUniformLocation)
     char *owned;
     const char *name = gl_name(ctx, argv[1], &owned);
     if (!name)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     GLint l = glGetUniformLocation(p, name);
     if (l < 0 && !strchr(name, '[') && strlen(name) < 200) {
         // the array's name alone means its first element (GLES 2 §2.10.4); not every driver agrees
@@ -1588,21 +1608,18 @@ FN(getUniformLocation)
     }
     free_name(ctx, name, owned);
     if (l < 0)
-        return JS_NULL;
+        return MJS_NULL;
     GlLoc *o = malloc(sizeof *o);
     if (!o)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     o->loc = l;
-    JSValue v = JS_NewObjectClass(ctx, g_loc_class);
-    if (JS_IsException(v)) {
+    mjs_val v = mjs_new_object_class(ctx, g_loc_class, o);
+    if (mjs_is_exception(v))
         free(o);
-        return v;
-    }
-    JS_SetOpaque(v, o);
     return v;
 }
 
-static JSValue active_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int uniform)
+static mjs_val active_info(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv, int uniform)
 {
     CTX;
     int bad;
@@ -1613,11 +1630,11 @@ static JSValue active_info(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     GLsizei len = 0;
     GLint size = 0;
     GLenum type = 0;
-    GlObj *po = JS_GetOpaque(argv[0], k_class_id[K_PROGRAM]);
+    GlObj *po = mjs_get_opaque(argv[0], k_class_id[K_PROGRAM]);
     if (uniform && po && po->uni) {
         uint32_t i = U(ctx, argv[1]);
         if (i >= (uint32_t)po->nuni)
-            return JS_NULL;
+            return MJS_NULL;
         snprintf(name, sizeof name, "%s", po->uni[i].name);
         len = (GLsizei)strlen(name);
         size = po->uni[i].size;
@@ -1627,18 +1644,18 @@ static JSValue active_info(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     else
         glGetActiveAttrib(p, U(ctx, argv[1]), sizeof name - 4, &len, &size, &type, name);
     if (!len)
-        return JS_NULL;
+        return MJS_NULL;
     // WebGL: array uniforms are reported as "name[0]" (some GL drivers leave the suffix out)
     if (uniform && size > 1 && name[len - 1] != ']')
         strcat(name, "[0]");
-    JSValue o = JS_NewObjectClass(ctx, g_info_class);
-    if (JS_IsException(o))
+    mjs_val o = mjs_new_object_class(ctx, g_info_class, NULL);
+    if (mjs_is_exception(o))
         return o;
     char *orig = rename_ids(name, strlen(name), 0);
-    JS_DefinePropertyValueStr(ctx, o, "name", JS_NewString(ctx, orig ? orig : name), JS_PROP_ENUMERABLE);
+    mjs_define_property_value_str(ctx, o, "name", mjs_new_string(ctx, orig ? orig : name));
     free(orig);
-    JS_DefinePropertyValueStr(ctx, o, "size", JS_NewInt32(ctx, size), JS_PROP_ENUMERABLE);
-    JS_DefinePropertyValueStr(ctx, o, "type", JS_NewUint32(ctx, type), JS_PROP_ENUMERABLE);
+    mjs_define_property_value_str(ctx, o, "size", mjs_new_int32(ctx, size));
+    mjs_define_property_value_str(ctx, o, "type", mjs_new_uint32(ctx, type));
     return o;
 }
 FN(getActiveAttrib) { return active_info(ctx, this_val, argc, argv, 0); }
@@ -1654,25 +1671,25 @@ FN(getShaderPrecisionFormat)
     if (promote_precision() && (type == GL_LOW_INT || type == GL_MEDIUM_INT))
         type = GL_HIGH_INT;
     glGetShaderPrecisionFormat(U(ctx, argv[0]), type, range, &prec);
-    JSValue o = JS_NewObjectClass(ctx, g_prec_class);
-    if (JS_IsException(o))
+    mjs_val o = mjs_new_object_class(ctx, g_prec_class, NULL);
+    if (mjs_is_exception(o))
         return o;
-    JS_DefinePropertyValueStr(ctx, o, "rangeMin", JS_NewInt32(ctx, range[0]), JS_PROP_ENUMERABLE);
-    JS_DefinePropertyValueStr(ctx, o, "rangeMax", JS_NewInt32(ctx, range[1]), JS_PROP_ENUMERABLE);
-    JS_DefinePropertyValueStr(ctx, o, "precision", JS_NewInt32(ctx, prec), JS_PROP_ENUMERABLE);
+    mjs_define_property_value_str(ctx, o, "rangeMin", mjs_new_int32(ctx, range[0]));
+    mjs_define_property_value_str(ctx, o, "rangeMax", mjs_new_int32(ctx, range[1]));
+    mjs_define_property_value_str(ctx, o, "precision", mjs_new_int32(ctx, prec));
     return o;
 }
 
 FN(getUniform)
 {
     CTX;
-    return JS_NULL;   // not used by the measured games
+    return MJS_NULL;   // not used by the measured games
 }
 
 FN(getVertexAttrib)
 {
     CTX;
-    return JS_NULL;   // not used by the measured games
+    return MJS_NULL;   // not used by the measured games
 }
 
 FN(getVertexAttribOffset)
@@ -1680,13 +1697,13 @@ FN(getVertexAttribOffset)
     CTX;
     void *p = NULL;
     glGetVertexAttribPointerv(U(ctx, argv[0]), U(ctx, argv[1]), &p);
-    return JS_NewInt64(ctx, (int64_t)(intptr_t)p);
+    return mjs_new_int64(ctx, (int64_t)(intptr_t)p);
 }
 
 // ------------------------------------------------------------------ uniforms
-static inline int loc_arg(JSValueConst v, GLint *loc)
+static inline int loc_arg(mjs_val v, GLint *loc)
 {
-    GlLoc *l = JS_GetOpaque(v, g_loc_class);
+    GlLoc *l = mjs_get_opaque(v, g_loc_class);
     if (!l)
         return -1;   // null location: the call is a no-op in WebGL
     *loc = l->loc;
@@ -1699,10 +1716,10 @@ static inline int loc_arg(JSValueConst v, GLint *loc)
         CTX;                                                   \
         GLint l;                                               \
         if (loc_arg(argv[0], &l))                              \
-            return JS_UNDEFINED;                               \
+            return MJS_UNDEFINED;                               \
         glUniform##n##f(l, __VA_ARGS__);                       \
         gl_check("uniform" #n "f");                            \
-        return JS_UNDEFINED;                                   \
+        return MJS_UNDEFINED;                                   \
     }
 #define UNIFORM_I(n, ...)                                      \
     FN(uniform##n##i)                                          \
@@ -1710,10 +1727,10 @@ static inline int loc_arg(JSValueConst v, GLint *loc)
         CTX;                                                   \
         GLint l;                                               \
         if (loc_arg(argv[0], &l))                              \
-            return JS_UNDEFINED;                               \
+            return MJS_UNDEFINED;                               \
         glUniform##n##i(l, __VA_ARGS__);                       \
         gl_check("uniform" #n "i");                            \
-        return JS_UNDEFINED;                                   \
+        return MJS_UNDEFINED;                                   \
     }
 #define AF(i) (GLfloat)F(ctx, argv[i])
 #define AI(i) I(ctx, argv[i])
@@ -1727,9 +1744,9 @@ UNIFORM_I(3, AI(1), AI(2), AI(3))
 UNIFORM_I(4, AI(1), AI(2), AI(3), AI(4))
 
 // Float32Array / Int32Array (direct) or a plain array (converted). Returns the element count.
-static int get_floats(JSContext *ctx, JSValueConst v, const GLfloat **out)
+static int get_floats(mjs_ctx *ctx, mjs_val v, const GLfloat **out)
 {
-    if (JS_GetTypedArrayType(v) == JS_TYPED_ARRAY_FLOAT32) {
+    if (mjs_typed_array_type(v) == MJS_TA_FLOAT32) {
         uint8_t *p;
         size_t len;
         if (get_bytes(ctx, v, &p, &len))
@@ -1738,23 +1755,23 @@ static int get_floats(JSContext *ctx, JSValueConst v, const GLfloat **out)
         return (int)(len / 4);
     }
     int64_t n = 0;
-    if (JS_GetLength(ctx, v, &n) || n < 0) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (mjs_get_length(ctx, v, &n) || n < 0) {
+        mjs_clear_exception(ctx);
         return -1;
     }
     GLfloat *f = scratch((size_t)n * sizeof(GLfloat) + 4);
     for (int64_t i = 0; i < n; i++) {
-        JSValue e = JS_GetPropertyInt64(ctx, v, i);
+        mjs_val e = mjs_get_property_uint32(ctx, v, i);
         f[i] = (GLfloat)F(ctx, e);
-        JS_FreeValue(ctx, e);
+        mjs_free(ctx, e);
     }
     *out = f;
     return (int)n;
 }
 
-static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
+static int get_ints(mjs_ctx *ctx, mjs_val v, const GLint **out)
 {
-    if (JS_GetTypedArrayType(v) == JS_TYPED_ARRAY_INT32) {
+    if (mjs_typed_array_type(v) == MJS_TA_INT32) {
         uint8_t *p;
         size_t len;
         if (get_bytes(ctx, v, &p, &len))
@@ -1763,15 +1780,15 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
         return (int)(len / 4);
     }
     int64_t n = 0;
-    if (JS_GetLength(ctx, v, &n) || n < 0) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (mjs_get_length(ctx, v, &n) || n < 0) {
+        mjs_clear_exception(ctx);
         return -1;
     }
     GLint *f = scratch((size_t)n * sizeof(GLint) + 4);
     for (int64_t i = 0; i < n; i++) {
-        JSValue e = JS_GetPropertyInt64(ctx, v, i);
+        mjs_val e = mjs_get_property_uint32(ctx, v, i);
         f[i] = I(ctx, e);
-        JS_FreeValue(ctx, e);
+        mjs_free(ctx, e);
     }
     *out = f;
     return (int)n;
@@ -1783,7 +1800,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
         CTX;                                                   \
         GLint l;                                               \
         if (loc_arg(argv[0], &l))                              \
-            return JS_UNDEFINED;                               \
+            return MJS_UNDEFINED;                               \
         const GLfloat *d;                                      \
         int cnt = get_floats(ctx, argv[1], &d);                \
         if (cnt < 0)                                           \
@@ -1791,7 +1808,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
         if (cnt >= n)                                          \
             glUniform##n##fv(l, cnt / n, d);                   \
         gl_check("uniform" #n "fv");                           \
-        return JS_UNDEFINED;                                   \
+        return MJS_UNDEFINED;                                   \
     }
 #define UNIFORM_IV(n)                                          \
     FN(uniform##n##iv)                                         \
@@ -1799,7 +1816,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
         CTX;                                                   \
         GLint l;                                               \
         if (loc_arg(argv[0], &l))                              \
-            return JS_UNDEFINED;                               \
+            return MJS_UNDEFINED;                               \
         const GLint *d;                                        \
         int cnt = get_ints(ctx, argv[1], &d);                  \
         if (cnt < 0)                                           \
@@ -1807,7 +1824,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
         if (cnt >= n)                                          \
             glUniform##n##iv(l, cnt / n, d);                   \
         gl_check("uniform" #n "iv");                           \
-        return JS_UNDEFINED;                                   \
+        return MJS_UNDEFINED;                                   \
     }
 #define UNIFORM_MAT(n)                                         \
     FN(uniformMatrix##n##fv)                                   \
@@ -1815,7 +1832,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
         CTX;                                                   \
         GLint l;                                               \
         if (loc_arg(argv[0], &l))                              \
-            return JS_UNDEFINED;                               \
+            return MJS_UNDEFINED;                               \
         const GLfloat *d;                                      \
         int cnt = get_floats(ctx, argv[2], &d);                \
         if (cnt < 0)                                           \
@@ -1823,7 +1840,7 @@ static int get_ints(JSContext *ctx, JSValueConst v, const GLint **out)
         if (cnt >= n * n)                                      \
             glUniformMatrix##n##fv(l, cnt / (n * n), GL_FALSE, d); \
         gl_check("uniformMatrix" #n "fv");                     \
-        return JS_UNDEFINED;                                   \
+        return MJS_UNDEFINED;                                   \
     }
 UNIFORM_FV(1) UNIFORM_FV(2) UNIFORM_FV(3) UNIFORM_FV(4)
 UNIFORM_IV(1) UNIFORM_IV(2) UNIFORM_IV(3) UNIFORM_IV(4)
@@ -1838,56 +1855,56 @@ UNIFORM_MAT(2) UNIFORM_MAT(3) UNIFORM_MAT(4)
         if (cnt < n)                                           \
             return TYPE_ERR();                                 \
         glVertexAttrib##n##fv(U(ctx, argv[0]), d);             \
-        return JS_UNDEFINED;                                   \
+        return MJS_UNDEFINED;                                   \
     }
 VATTRIB_FV(1) VATTRIB_FV(2) VATTRIB_FV(3) VATTRIB_FV(4)
 
 // ------------------------------------------------------------------ textures
-static JSValue get_prop(JSContext *ctx, JSValueConst o, const char *name)
+static mjs_val get_prop(mjs_ctx *ctx, mjs_val o, const char *name)
 {
-    return JS_GetPropertyStr(ctx, o, name);
+    return mjs_get_property_str(ctx, o, name);
 }
 
-static int get_int_prop(JSContext *ctx, JSValueConst o, const char *name)
+static int get_int_prop(mjs_ctx *ctx, mjs_val o, const char *name)
 {
-    JSValue v = get_prop(ctx, o, name);
-    int r = JS_IsUndefined(v) || JS_IsNull(v) ? 0 : I(ctx, v);
-    JS_FreeValue(ctx, v);
+    mjs_val v = get_prop(ctx, o, name);
+    int r = mjs_is_undefined(v) || mjs_is_null(v) ? 0 : I(ctx, v);
+    mjs_free(ctx, v);
     return r;
 }
 
 // Pixels of a DOM source, converted for upload (premultiplied if asked, flipped if asked).
 // Returns a pointer valid until the next scratch use; NULL with *w,*h = 0 for an empty source.
-static const uint8_t *source_pixels(JSContext *ctx, WglCtx *c, JSValueConst src, int *w, int *h)
+static const uint8_t *source_pixels(mjs_ctx *ctx, WglCtx *c, mjs_val src, int *w, int *h)
 {
     *w = *h = 0;
-    if (!JS_IsObject(src))
+    if (!mjs_is_object(src))
         return NULL;
     const uint8_t *px = NULL;
     size_t len = 0;
     int premul_src = 0;
-    JSValue rgba = get_prop(ctx, src, "__rgba");
-    JSValue keep = JS_UNDEFINED;
-    if (JS_IsObject(rgba)) {
+    mjs_val rgba = get_prop(ctx, src, "__rgba");
+    mjs_val keep = MJS_UNDEFINED;
+    if (mjs_is_object(rgba)) {
         *w = get_int_prop(ctx, src, "__w");
         *h = get_int_prop(ctx, src, "__h");
-        JSValue pm = get_prop(ctx, src, "__premul");
-        premul_src = JS_ToBool(ctx, pm) > 0;
-        JS_FreeValue(ctx, pm);
+        mjs_val pm = get_prop(ctx, src, "__premul");
+        premul_src = mjs_to_bool(ctx, pm) > 0;
+        mjs_free(ctx, pm);
         uint8_t *p;
         keep = rgba;
         if (!get_bytes(ctx, rgba, &p, &len))
             px = p;
     } else {
-        JSValue data = get_prop(ctx, src, "data");
-        if (JS_GetTypedArrayType(data) >= 0) {
+        mjs_val data = get_prop(ctx, src, "data");
+        if (mjs_typed_array_type(data) >= 0) {
             uint8_t *p;
             if (!get_bytes(ctx, data, &p, &len)) {
                 px = p;
-                keep = JS_DupValue(ctx, data);
+                keep = mjs_dup(ctx, data);
             }
         }
-        JS_FreeValue(ctx, data);
+        mjs_free(ctx, data);
         *w = get_int_prop(ctx, src, "naturalWidth");
         *h = get_int_prop(ctx, src, "naturalHeight");
         if (!*w || !*h) {
@@ -1898,18 +1915,18 @@ static const uint8_t *source_pixels(JSContext *ctx, WglCtx *c, JSValueConst src,
             *w = get_int_prop(ctx, src, "width");
             *h = get_int_prop(ctx, src, "height");
         }
-        JS_FreeValue(ctx, rgba);
+        mjs_free(ctx, rgba);
     }
     if (*w <= 0 || *h <= 0) {
         *w = *h = 0;
-        JS_FreeValue(ctx, keep);
+        mjs_free(ctx, keep);
         return NULL;
     }
     size_t n = (size_t)*w * (size_t)*h * 4;
     uint8_t *out = scratch(n);
     if (!out) {
         *w = *h = 0;
-        JS_FreeValue(ctx, keep);
+        mjs_free(ctx, keep);
         return NULL;
     }
     if (!px || len < n) {
@@ -1938,7 +1955,7 @@ static const uint8_t *source_pixels(JSContext *ctx, WglCtx *c, JSValueConst src,
     } else {
         memcpy(out, px, n);
     }
-    JS_FreeValue(ctx, keep);
+    mjs_free(ctx, keep);
     if (c->flip_y) {
         size_t row = (size_t)*w * 4;
         uint8_t tmp[4096 * 4];
@@ -1953,11 +1970,11 @@ static const uint8_t *source_pixels(JSContext *ctx, WglCtx *c, JSValueConst src,
 }
 
 // Raw ArrayBufferView data: premultiplied/flipped as the pixel store asks (RGBA/UNSIGNED_BYTE).
-static const uint8_t *view_pixels(JSContext *ctx, WglCtx *c, JSValueConst view, int w, int h, uint32_t fmt,
+static const uint8_t *view_pixels(mjs_ctx *ctx, WglCtx *c, mjs_val view, int w, int h, uint32_t fmt,
                                   uint32_t type, int *bad)
 {
     *bad = 0;
-    if (JS_IsNull(view) || JS_IsUndefined(view))
+    if (mjs_is_null(view) || mjs_is_undefined(view))
         return NULL;
     uint8_t *p;
     size_t len;
@@ -2015,18 +2032,18 @@ static uint64_t upload_bytes(int32_t w, int32_t h, uint32_t fmt, uint32_t type)
 }
 
 // MVMZ_UPLOAD_LOG: which element an upload came from (an image's file, or a canvas and its size)
-static void log_upload(JSContext *ctx, const char *how, JSValueConst src, int w, int h)
+static void log_upload(mjs_ctx *ctx, const char *how, mjs_val src, int w, int h)
 {
     double kb = (double)w * h * 4 / 1024;
     if (g_upload_log_kb <= 0 || kb < g_upload_log_kb)
         return;
-    JSValue v = JS_GetPropertyStr(ctx, src, "src");
-    const char *s = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+    mjs_val v = mjs_get_property_str(ctx, src, "src");
+    const char *s = mjs_is_string(v) ? mjs_to_cstring(ctx, v) : NULL;
     const char *name = s ? strrchr(s, '/') : NULL;
     mvmz_log("webgl: %s %dx%d (%.0f KB) from %s", how, w, h, kb, s ? (name ? name + 1 : s) : "a canvas");
     if (s)
-        JS_FreeCString(ctx, s);
-    JS_FreeValue(ctx, v);
+        mjs_free_cstring(ctx, s);
+    mjs_free(ctx, v);
 }
 
 void mvmz_webgl_set_upload_log(double kb)
@@ -2036,7 +2053,7 @@ void mvmz_webgl_set_upload_log(double kb)
 
 // After a glTexImage2D: records the bound 2D texture's new level-0 size; on GL_OUT_OF_MEMORY asks
 // the runtime to collect JS garbage (dead textures go) and says whether to retry once.
-static int tex_uploaded(JSContext *ctx, WglCtx *c, uint32_t target, int32_t level, size_t bytes, int retried)
+static int tex_uploaded(mjs_ctx *ctx, WglCtx *c, uint32_t target, int32_t level, size_t bytes, int retried)
 {
     GLenum e = glGetError();
     if (e == GL_OUT_OF_MEMORY) {
@@ -2046,6 +2063,7 @@ static int tex_uploaded(JSContext *ctx, WglCtx *c, uint32_t target, int32_t leve
                  mvmz_webgl_stats.tex_live / 1048576.0, mvmz_webgl_stats.tex_live_n);
         if (!retried && g_oom_handler) {
             g_oom_handler();
+            dead_flush();
             mvmz_log("webgl: after the collection textures live %.1f MB in %u", mvmz_webgl_stats.tex_live / 1048576.0,
                      mvmz_webgl_stats.tex_live_n);
             return 1;
@@ -2056,7 +2074,7 @@ static int tex_uploaded(JSContext *ctx, WglCtx *c, uint32_t target, int32_t leve
         g_pending_error = e;   // reported by the frame's check, as before
     if (target != GL_TEXTURE_2D || level != 0)
         return 0;
-    GlObj *o = JS_IsObject(c->tex2d[c->unit]) ? JS_GetOpaque(c->tex2d[c->unit], k_class_id[K_TEXTURE]) : NULL;
+    GlObj *o = mjs_is_object(c->tex2d[c->unit]) ? mjs_get_opaque(c->tex2d[c->unit], k_class_id[K_TEXTURE]) : NULL;
     if (!o || o->deleted)
         return 0;
     if (!o->tex_bytes && bytes)
@@ -2102,7 +2120,7 @@ FN(texImage2D)
             mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
             mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, fmt, type);
         }
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     }
     uint32_t fmt = U(ctx, argv[3]), type = U(ctx, argv[4]);
     if ((fmt != GL_RGBA || type != GL_UNSIGNED_BYTE) && !g_warned_format) {
@@ -2120,7 +2138,7 @@ FN(texImage2D)
     }
     mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
     mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(texSubImage2D)
@@ -2138,7 +2156,7 @@ FN(texSubImage2D)
         TIMED(glTexSubImage2D(target, level, x, y, w, h, fmt, type, px));
         mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
         mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, fmt, type);
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     }
     int w, h;
     const uint8_t *px = source_pixels(ctx, c, argv[6], &w, &h);
@@ -2148,13 +2166,13 @@ FN(texSubImage2D)
         mvmz_webgl_stats.tex_bytes += upload_bytes(w, h, GL_RGBA, GL_UNSIGNED_BYTE);
     }
     mvmz_webgl_stats.upload_px += (uint64_t)w * (uint64_t)h;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 FN(compressedTexImage2D)
 {
     CTX;
-    return JS_UNDEFINED;   // no compressed formats are advertised
+    return MJS_UNDEFINED;   // no compressed formats are advertised
 }
 
 FN(readPixels)
@@ -2166,20 +2184,15 @@ FN(readPixels)
         return TYPE_ERR();
     int32_t w = I(ctx, argv[2]), h = I(ctx, argv[3]);
     if (w <= 0 || h <= 0 || len < (size_t)w * (size_t)h * 4)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     glReadPixels(I(ctx, argv[0]), I(ctx, argv[1]), w, h, U(ctx, argv[4]), U(ctx, argv[5]), p);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // ------------------------------------------------------------------ queries
-static JSValue typed_from(JSContext *ctx, JSTypedArrayEnum t, const void *data, size_t bytes)
+static mjs_val typed_from(mjs_ctx *ctx, int t, const void *data, size_t bytes)
 {
-    JSValue ab = JS_NewArrayBufferCopy(ctx, data, bytes);
-    if (JS_IsException(ab))
-        return ab;
-    JSValue r = JS_NewTypedArray(ctx, 1, &ab, t);
-    JS_FreeValue(ctx, ab);
-    return r;
+    return mjs_new_typed_array_copy(ctx, t, data, bytes);
 }
 
 FN(getParameter)
@@ -2192,71 +2205,71 @@ FN(getParameter)
     case GL_SAMPLE_COVERAGE_INVERT: case GL_SCISSOR_TEST: case GL_STENCIL_TEST: {
         GLboolean b = 0;
         glGetBooleanv(p, &b);
-        return JS_NewBool(ctx, b);
+        return mjs_new_bool(ctx, b);
     }
     case GL_COLOR_WRITEMASK: {
         GLboolean b[4] = {0};
         glGetBooleanv(p, b);
-        JSValue a = JS_NewArray(ctx);
+        mjs_val a = mjs_new_array(ctx);
         for (int i = 0; i < 4; i++)
-            JS_SetPropertyUint32(ctx, a, (uint32_t)i, JS_NewBool(ctx, b[i]));
+            mjs_set_property_uint32(ctx, a, (uint32_t)i, mjs_new_bool(ctx, b[i]));
         return a;
     }
     case GL_DEPTH_CLEAR_VALUE: case GL_LINE_WIDTH: case GL_POLYGON_OFFSET_FACTOR: case GL_POLYGON_OFFSET_UNITS:
     case GL_SAMPLE_COVERAGE_VALUE: {
         GLfloat f = 0;
         glGetFloatv(p, &f);
-        return JS_NewFloat64(ctx, f);
+        return mjs_new_float64(ctx, f);
     }
     case GL_ALIASED_LINE_WIDTH_RANGE: case GL_ALIASED_POINT_SIZE_RANGE: case GL_DEPTH_RANGE: {
         GLfloat f[2] = {0, 0};
         glGetFloatv(p, f);
-        return typed_from(ctx, JS_TYPED_ARRAY_FLOAT32, f, sizeof f);
+        return typed_from(ctx, MJS_TA_FLOAT32, f, sizeof f);
     }
     case GL_BLEND_COLOR: case GL_COLOR_CLEAR_VALUE: {
         GLfloat f[4] = {0};
         glGetFloatv(p, f);
-        return typed_from(ctx, JS_TYPED_ARRAY_FLOAT32, f, sizeof f);
+        return typed_from(ctx, MJS_TA_FLOAT32, f, sizeof f);
     }
     case GL_MAX_VIEWPORT_DIMS: {
         GLint v[2] = {0, 0};
         glGetIntegerv(p, v);
-        return typed_from(ctx, JS_TYPED_ARRAY_INT32, v, sizeof v);
+        return typed_from(ctx, MJS_TA_INT32, v, sizeof v);
     }
     case GL_SCISSOR_BOX: case GL_VIEWPORT: {
         GLint v[4] = {0};
         glGetIntegerv(p, v);
-        return typed_from(ctx, JS_TYPED_ARRAY_INT32, v, sizeof v);
+        return typed_from(ctx, MJS_TA_INT32, v, sizeof v);
     }
     case GL_COMPRESSED_TEXTURE_FORMATS:
-        return typed_from(ctx, JS_TYPED_ARRAY_UINT32, "", 0);
-    case GL_VENDOR: return JS_NewString(ctx, "mvmz-ps4");
-    case GL_RENDERER: return JS_NewString(ctx, "mvmz-ps4 WebGL");
+        return typed_from(ctx, MJS_TA_UINT32, "", 0);
+    case GL_VENDOR: return mjs_new_string(ctx, "mvmz-ps4");
+    case GL_RENDERER: return mjs_new_string(ctx, "mvmz-ps4 WebGL");
     case GL_VERSION: {
         char s[256];
         snprintf(s, sizeof s, "WebGL 1.0 (%s)", (const char *)glGetString(GL_VERSION));
-        return JS_NewString(ctx, s);
+        return mjs_new_string(ctx, s);
     }
     case GL_SHADING_LANGUAGE_VERSION: {
         char s[256];
         snprintf(s, sizeof s, "WebGL GLSL ES 1.0 (%s)", (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
-        return JS_NewString(ctx, s);
+        return mjs_new_string(ctx, s);
     }
-    case GL_ARRAY_BUFFER_BINDING: return JS_DupValue(ctx, c->array_buf);
-    case GL_ELEMENT_ARRAY_BUFFER_BINDING: return JS_DupValue(ctx, c->elem_buf);
-    case GL_CURRENT_PROGRAM: return JS_DupValue(ctx, c->program);
-    case GL_FRAMEBUFFER_BINDING: return JS_DupValue(ctx, c->fb);
-    case GL_RENDERBUFFER_BINDING: return JS_DupValue(ctx, c->rb);
-    case GL_TEXTURE_BINDING_2D: return JS_DupValue(ctx, c->tex2d[c->unit]);
-    case GL_TEXTURE_BINDING_CUBE_MAP: return JS_DupValue(ctx, c->cube[c->unit]);
-    case GL_VERTEX_ARRAY_BINDING_OES: return JS_DupValue(ctx, c->vao);
-    case WEBGL_UNPACK_FLIP_Y: return JS_NewBool(ctx, c->flip_y);
-    case WEBGL_UNPACK_PREMULTIPLY_ALPHA: return JS_NewBool(ctx, c->premul);
-    case WEBGL_UNPACK_COLORSPACE_CONVERSION: return JS_NewInt32(ctx, c->colorspace);
+    case GL_ARRAY_BUFFER_BINDING: return mjs_dup(ctx, c->array_buf);
+    case GL_ELEMENT_ARRAY_BUFFER_BINDING: return mjs_dup(ctx, c->elem_buf);
+    case GL_CURRENT_PROGRAM: return mjs_dup(ctx, c->program);
+    case GL_FRAMEBUFFER_BINDING: return mjs_dup(ctx, c->fb);
+    case GL_RENDERBUFFER_BINDING: return mjs_dup(ctx, c->rb);
+    case GL_TEXTURE_BINDING_2D: return mjs_dup(ctx, c->tex2d[c->unit]);
+    case GL_TEXTURE_BINDING_CUBE_MAP: return mjs_dup(ctx, c->cube[c->unit]);
+    case GL_VERTEX_ARRAY_BINDING_OES: return mjs_dup(ctx, c->vao);
+    case WEBGL_UNPACK_FLIP_Y: return mjs_new_bool(ctx, c->flip_y);
+    case WEBGL_UNPACK_PREMULTIPLY_ALPHA: return mjs_new_bool(ctx, c->premul);
+    case WEBGL_UNPACK_COLORSPACE_CONVERSION: return mjs_new_int32(ctx, c->colorspace);
     default: {
         GLint v = 0;
         glGetIntegerv(p, &v);
-        return JS_NewInt32(ctx, v);
+        return mjs_new_int32(ctx, v);
     }
     }
 }
@@ -2264,16 +2277,16 @@ FN(getParameter)
 FN(getContextAttributes)
 {
     CTX;
-    JSValue o = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, o, "alpha", JS_NewBool(ctx, c->attr_alpha));
-    JS_SetPropertyStr(ctx, o, "antialias", JS_FALSE);
-    JS_SetPropertyStr(ctx, o, "depth", JS_NewBool(ctx, g_has_packed_ds));
-    JS_SetPropertyStr(ctx, o, "stencil", JS_TRUE);
-    JS_SetPropertyStr(ctx, o, "premultipliedAlpha", JS_NewBool(ctx, c->attr_premul));
-    JS_SetPropertyStr(ctx, o, "preserveDrawingBuffer", JS_NewBool(ctx, c->attr_preserve));
-    JS_SetPropertyStr(ctx, o, "failIfMajorPerformanceCaveat", JS_NewBool(ctx, c->attr_fail_caveat));
-    JS_SetPropertyStr(ctx, o, "powerPreference", JS_NewString(ctx, "default"));
-    JS_SetPropertyStr(ctx, o, "desynchronized", JS_FALSE);
+    mjs_val o = mjs_new_object(ctx);
+    mjs_set_property_str(ctx, o, "alpha", mjs_new_bool(ctx, c->attr_alpha));
+    mjs_set_property_str(ctx, o, "antialias", MJS_FALSE);
+    mjs_set_property_str(ctx, o, "depth", mjs_new_bool(ctx, g_has_packed_ds));
+    mjs_set_property_str(ctx, o, "stencil", MJS_TRUE);
+    mjs_set_property_str(ctx, o, "premultipliedAlpha", mjs_new_bool(ctx, c->attr_premul));
+    mjs_set_property_str(ctx, o, "preserveDrawingBuffer", mjs_new_bool(ctx, c->attr_preserve));
+    mjs_set_property_str(ctx, o, "failIfMajorPerformanceCaveat", mjs_new_bool(ctx, c->attr_fail_caveat));
+    mjs_set_property_str(ctx, o, "powerPreference", mjs_new_string(ctx, "default"));
+    mjs_set_property_str(ctx, o, "desynchronized", MJS_FALSE);
     return o;
 }
 
@@ -2294,14 +2307,14 @@ static int ext_available(int i)
     return 0;
 }
 
-static JSValue ext_fn(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *data)
+static mjs_val ext_fn(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv, int magic, mjs_val *data)
 {
     WglCtx *c = get_ctx(ctx, data[0]);
     if (!c)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     switch (magic) {
-    case 0: c->lost = 1; return JS_UNDEFINED;     // loseContext
-    case 1: c->lost = 0; return JS_UNDEFINED;     // restoreContext
+    case 0: c->lost = 1; return MJS_UNDEFINED;     // loseContext
+    case 1: c->lost = 0; return MJS_UNDEFINED;     // restoreContext
     case 2: {                                     // createVertexArrayOES
         GLuint n = 0;
         p_glGenVertexArraysOES(1, &n);
@@ -2318,144 +2331,152 @@ static JSValue ext_fn(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
         p_glBindVertexArrayOES(n);
         set_shadow(ctx, &c->vao, argv[0]);
         // the element array binding belongs to the VAO
-        set_shadow(ctx, &c->elem_buf, JS_NULL);
-        return JS_UNDEFINED;
+        set_shadow(ctx, &c->elem_buf, MJS_NULL);
+        return MJS_UNDEFINED;
     }
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static void ext_add_fn(JSContext *ctx, JSValue obj, JSValueConst glctx, const char *name, int len, int magic)
+static void ext_add_fn(mjs_ctx *ctx, mjs_val obj, mjs_val glctx, const char *name, int len, int magic)
 {
-    JSValue d = JS_DupValue(ctx, glctx);
-    JS_SetPropertyStr(ctx, obj, name, JS_NewCFunctionData(ctx, ext_fn, len, magic, 1, &d));
-    JS_FreeValue(ctx, d);
+    mjs_val d = mjs_dup(ctx, glctx);
+    mjs_set_property_str(ctx, obj, name, mjs_new_function_data(ctx, ext_fn, name, len, magic, 1, &d));
+    mjs_free(ctx, d);
 }
 
 FN(getExtension)
 {
     CTX;
-    const char *name = JS_ToCString(ctx, argv[0]);
+    const char *name = mjs_to_cstring(ctx, argv[0]);
     if (!name)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int i = 0;
     for (; i < E_COUNT; i++)
         if (!strcmp(name, k_ext[i]))
             break;
-    JS_FreeCString(ctx, name);
+    mjs_free_cstring(ctx, name);
     if (i == E_COUNT || !ext_available(i))
-        return JS_NULL;
-    if (JS_IsObject(c->ext[i]))
-        return JS_DupValue(ctx, c->ext[i]);
-    JSValue o = JS_NewObject(ctx);
+        return MJS_NULL;
+    if (mjs_is_object(c->ext[i]))
+        return mjs_dup(ctx, c->ext[i]);
+    mjs_val o = mjs_new_object(ctx);
     switch (i) {
     case E_LOSE:
         ext_add_fn(ctx, o, this_val, "loseContext", 0, 0);
         ext_add_fn(ctx, o, this_val, "restoreContext", 0, 1);
         break;
     case E_VAO:
-        JS_SetPropertyStr(ctx, o, "VERTEX_ARRAY_BINDING_OES", JS_NewInt32(ctx, GL_VERTEX_ARRAY_BINDING_OES));
+        mjs_set_property_str(ctx, o, "VERTEX_ARRAY_BINDING_OES", mjs_new_int32(ctx, GL_VERTEX_ARRAY_BINDING_OES));
         ext_add_fn(ctx, o, this_val, "createVertexArrayOES", 0, 2);
         ext_add_fn(ctx, o, this_val, "deleteVertexArrayOES", 1, 3);
         ext_add_fn(ctx, o, this_val, "isVertexArrayOES", 1, 4);
         ext_add_fn(ctx, o, this_val, "bindVertexArrayOES", 1, 5);
         break;
     case E_DERIV:
-        JS_SetPropertyStr(ctx, o, "FRAGMENT_SHADER_DERIVATIVE_HINT_OES", JS_NewInt32(ctx, 0x8B8B));
+        mjs_set_property_str(ctx, o, "FRAGMENT_SHADER_DERIVATIVE_HINT_OES", mjs_new_int32(ctx, 0x8B8B));
         break;
     case E_MINMAX:
-        JS_SetPropertyStr(ctx, o, "MIN_EXT", JS_NewInt32(ctx, 0x8007));
-        JS_SetPropertyStr(ctx, o, "MAX_EXT", JS_NewInt32(ctx, 0x8008));
+        mjs_set_property_str(ctx, o, "MIN_EXT", mjs_new_int32(ctx, 0x8007));
+        mjs_set_property_str(ctx, o, "MAX_EXT", mjs_new_int32(ctx, 0x8008));
         break;
     }
-    c->ext[i] = JS_DupValue(ctx, o);
+    mjs_ref_set(ctx, this_val, &c->ext[i], o);
     return o;
 }
 
 FN(getSupportedExtensions)
 {
     CTX;
-    JSValue a = JS_NewArray(ctx);
+    mjs_val a = mjs_new_array(ctx);
     uint32_t n = 0;
     for (int i = 0; i < E_COUNT; i++)
         if (ext_available(i))
-            JS_SetPropertyUint32(ctx, a, n++, JS_NewString(ctx, k_ext[i]));
+            mjs_set_property_uint32(ctx, a, n++, mjs_new_string(ctx, k_ext[i]));
     return a;
 }
 
 // ------------------------------------------------------------------ properties, constructor
-static JSValue get_canvas(JSContext *ctx, JSValueConst this_val)
+static mjs_val get_canvas(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv)
 {
-    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
-    return c ? JS_DupValue(ctx, c->canvas) : JS_EXCEPTION;
+    WglCtx *c = mjs_get_opaque2(ctx, this_val, g_ctx_class);
+    return c ? mjs_dup(ctx, c->canvas) : MJS_EXCEPTION;
 }
 
-static JSValue get_dbw(JSContext *ctx, JSValueConst this_val)
+static mjs_val get_dbw(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv)
 {
-    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    WglCtx *c = mjs_get_opaque2(ctx, this_val, g_ctx_class);
     if (!c)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int w, h;
     canvas_size(ctx, c, &w, &h);
-    return JS_NewInt32(ctx, w);
+    return mjs_new_int32(ctx, w);
 }
 
-static JSValue get_dbh(JSContext *ctx, JSValueConst this_val)
+static mjs_val get_dbh(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv)
 {
-    WglCtx *c = JS_GetOpaque2(ctx, this_val, g_ctx_class);
+    WglCtx *c = mjs_get_opaque2(ctx, this_val, g_ctx_class);
     if (!c)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int w, h;
     canvas_size(ctx, c, &w, &h);
-    return JS_NewInt32(ctx, h);
+    return mjs_new_int32(ctx, h);
 }
 
-static int attr_bool(JSContext *ctx, JSValueConst attrs, const char *name, int def)
+static int attr_bool(mjs_ctx *ctx, mjs_val attrs, const char *name, int def)
 {
-    if (!JS_IsObject(attrs))
+    if (!mjs_is_object(attrs))
         return def;
-    JSValue v = JS_GetPropertyStr(ctx, attrs, name);
-    int r = JS_IsUndefined(v) ? def : JS_ToBool(ctx, v) > 0;
-    JS_FreeValue(ctx, v);
+    mjs_val v = mjs_get_property_str(ctx, attrs, name);
+    int r = mjs_is_undefined(v) ? def : mjs_to_bool(ctx, v) > 0;
+    mjs_free(ctx, v);
     return r;
 }
 
 // new WebGLRenderingContext(canvas, attrs): called by the DOM layer's canvas.getContext('webgl')
-static JSValue ctx_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
+static mjs_val ctx_constructor(mjs_ctx *ctx, mjs_val new_target, int argc, mjs_val *argv)
 {
-    JSValue proto = JS_GetPropertyStr(ctx, new_target, "prototype");
-    if (JS_IsException(proto))
+    mjs_val proto = mjs_get_property_str(ctx, new_target, "prototype");
+    if (mjs_is_exception(proto))
         return proto;
-    JSValue obj = JS_NewObjectProtoClass(ctx, proto, g_ctx_class);
-    JS_FreeValue(ctx, proto);
-    if (JS_IsException(obj))
-        return obj;
     WglCtx *c = calloc(1, sizeof *c);
     if (!c) {
-        JS_FreeValue(ctx, obj);
-        return JS_ThrowOutOfMemory(ctx);
+        mjs_free(ctx, proto);
+        return mjs_throw_out_of_memory(ctx);
     }
-    c->canvas = argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_NULL;
-    c->fb = c->array_buf = c->elem_buf = c->rb = c->program = c->vao = JS_NULL;
+    mjs_val obj = mjs_new_object_proto_class(ctx, proto, g_ctx_class, c);
+    mjs_free(ctx, proto);
+    if (mjs_is_exception(obj)) {
+        free(c);
+        return obj;
+    }
+#define INITV(f) mjs_ref_init(&c->f);
+    CTX_VALUES(INITV)
+#undef INITV
     for (int i = 0; i < 8; i++)
-        c->ext[i] = JS_NULL;
-    for (int i = 0; i < MAX_UNITS; i++)
-        c->tex2d[i] = c->cube[i] = JS_NULL;
+        mjs_ref_init(&c->ext[i]);
+    for (int i = 0; i < MAX_UNITS; i++) {
+        mjs_ref_init(&c->tex2d[i]);
+        mjs_ref_init(&c->cube[i]);
+    }
+    if (argc > 0)
+        mjs_ref_set(ctx, obj, &c->canvas, argv[0]);
     c->colorspace = WEBGL_BROWSER_DEFAULT;
-    JSValueConst attrs = argc > 1 ? argv[1] : JS_UNDEFINED;
+    mjs_val attrs = argc > 1 ? argv[1] : MJS_UNDEFINED;
     c->attr_alpha = attr_bool(ctx, attrs, "alpha", 1);
     c->attr_premul = attr_bool(ctx, attrs, "premultipliedAlpha", 1);
     c->attr_preserve = attr_bool(ctx, attrs, "preserveDrawingBuffer", 0);
     c->attr_fail_caveat = attr_bool(ctx, attrs, "failIfMajorPerformanceCaveat", 0);
-    JS_SetOpaque(obj, c);
     return obj;
 }
 
-#define M(name, len) JS_CFUNC_DEF(#name, len, wgl_##name)
-static const JSCFunctionListEntry k_ctx_proto[] = {
-    JS_CGETSET_DEF("canvas", get_canvas, NULL),
-    JS_CGETSET_DEF("drawingBufferWidth", get_dbw, NULL),
-    JS_CGETSET_DEF("drawingBufferHeight", get_dbh, NULL),
+static const mjs_fn_entry k_ctx_getters[] = {
+    {"canvas", get_canvas, 0},
+    {"drawingBufferWidth", get_dbw, 0},
+    {"drawingBufferHeight", get_dbh, 0},
+};
+#define M(name, len) {#name, wgl_##name, len}
+static const mjs_fn_entry k_ctx_proto[] = {
     M(activeTexture, 1), M(attachShader, 2), M(bindAttribLocation, 3), M(bindBuffer, 2),
     M(bindFramebuffer, 2), M(bindRenderbuffer, 2), M(bindTexture, 2), M(blendColor, 4),
     M(blendEquation, 1), M(blendEquationSeparate, 2), M(blendFunc, 2), M(blendFuncSeparate, 4),
@@ -2489,19 +2510,19 @@ static const JSCFunctionListEntry k_ctx_proto[] = {
 };
 #undef M
 
-static JSValue illegal_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
+static mjs_val illegal_constructor(mjs_ctx *ctx, mjs_val new_target, int argc, mjs_val *argv)
 {
-    return JS_ThrowTypeError(ctx, "Illegal constructor");
+    return mjs_throw_type_error(ctx, "Illegal constructor");
 }
 
 // MVMZ_GL_TRACE: data[0] = the method, data[1] = its name
-static JSValue trace_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
-                          JSValue *data)
+static mjs_val trace_call(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv, int magic,
+                          mjs_val *data)
 {
     double t0 = mvmz_mono_ms();
-    JSValue r = JS_Call(ctx, data[0], this_val, argc, argv);
+    mjs_val r = mjs_call(ctx, data[0], this_val, argc, argv);
     double dt = mvmz_mono_ms() - t0;
-    const char *name = JS_ToCString(ctx, data[1]);
+    const char *name = mjs_to_cstring(ctx, data[1]);
     if (name && strcmp(name, "getError")) {
         GLenum e = glGetError();
         if (e != GL_NO_ERROR && g_trace_err_logged < 60) {
@@ -2514,16 +2535,16 @@ static JSValue trace_call(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         mvmz_log("webgl trace: %s took %.2f ms (draw %llu)", name ? name : "?", dt,
                  (unsigned long long)g_draw_serial);
     }
-    JS_FreeCString(ctx, name);
+    mjs_free_cstring(ctx, name);
     return r;
 }
 
 // MVMZ_GL_TIME: data[0] = the method (benchmarks: render time minus GL time = JS time)
-static JSValue time_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
-                         JSValue *data)
+static mjs_val time_call(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv, int magic,
+                         mjs_val *data)
 {
     double t0 = mvmz_mono_ms();
-    JSValue r = JS_Call(ctx, data[0], this_val, argc, argv);
+    mjs_val r = mjs_call(ctx, data[0], this_val, argc, argv);
     g_gl_time_ms += mvmz_mono_ms() - t0;
     g_gl_time_calls++;
     return r;
@@ -2542,77 +2563,52 @@ double mvmz_webgl_time(unsigned long *calls)
     return g_gl_time_ms;
 }
 
-static void time_wrap(JSContext *ctx, JSValue proto, const JSCFunctionListEntry *list, int nlist)
+static void time_wrap(mjs_ctx *ctx, mjs_val proto, const mjs_fn_entry *list, int nlist)
 {
     for (int i = 0; i < nlist; i++) {
-        if (list[i].def_type != JS_DEF_CFUNC)
-            continue;
-        JSValue m = JS_GetPropertyStr(ctx, proto, list[i].name);
-        JSValue w = JS_NewCFunctionData(ctx, time_call, list[i].u.func.length, 0, 1, &m);
-        JS_FreeValue(ctx, m);
-        JS_SetPropertyStr(ctx, proto, list[i].name, w);
+        mjs_val m = mjs_get_property_str(ctx, proto, list[i].name);
+        mjs_val w = mjs_new_function_data(ctx, time_call, list[i].name, list[i].length, 0, 1, &m);
+        mjs_free(ctx, m);
+        mjs_set_property_str(ctx, proto, list[i].name, w);
     }
     mvmz_log("webgl: timing every method (MVMZ_GL_TIME)");
 }
 
-static void trace_wrap(JSContext *ctx, JSValue proto, const JSCFunctionListEntry *list, int nlist)
+static void trace_wrap(mjs_ctx *ctx, mjs_val proto, const mjs_fn_entry *list, int nlist)
 {
     int n = 0;
     for (int i = 0; i < nlist; i++) {
-        if (list[i].def_type != JS_DEF_CFUNC)
-            continue;
-        JSValue data[2] = {JS_GetPropertyStr(ctx, proto, list[i].name), JS_NewString(ctx, list[i].name)};
-        JSValue w = JS_NewCFunctionData(ctx, trace_call, list[i].u.func.length, 0, 2, data);
-        JS_FreeValue(ctx, data[0]);
-        JS_FreeValue(ctx, data[1]);
-        JS_SetPropertyStr(ctx, proto, list[i].name, w);
+        mjs_val data[2] = {mjs_get_property_str(ctx, proto, list[i].name), mjs_new_string(ctx, list[i].name)};
+        mjs_val w = mjs_new_function_data(ctx, trace_call, list[i].name, list[i].length, 0, 2, data);
+        mjs_free(ctx, data[0]);
+        mjs_free(ctx, data[1]);
+        mjs_set_property_str(ctx, proto, list[i].name, w);
         n++;
     }
     mvmz_log("webgl: trace on (%d methods, slow > %.1f ms)", n, g_gl_trace_ms);
 }
 
-// A global constructor function for class_id with an empty prototype (instanceof works).
-static void define_class(JSContext *ctx, JSValue global, const char *name, JSClassID id, JSCFunction *ctor,
-                         const JSCFunctionListEntry *list, int nlist)
+// A global constructor function for class id with its prototype (instanceof works).
+static void define_class(mjs_ctx *ctx, const char *name, mjs_class_id id, mjs_fn *ctor, const mjs_fn_entry *list,
+                         int nlist, const mjs_fn_entry *getters, int ngetters)
 {
-    JSValue proto = JS_NewObject(ctx);
-    if (list)
-        JS_SetPropertyFunctionList(ctx, proto, list, nlist);
+    mjs_val proto = mjs_define_class(ctx, name, id, ctor, ctor == ctx_constructor ? 2 : 0, list, nlist, getters, ngetters);
     if (list && id == g_ctx_class && g_gl_trace_ms > 0)
         trace_wrap(ctx, proto, list, nlist);
     else if (list && id == g_ctx_class && g_gl_time)
         time_wrap(ctx, proto, list, nlist);
-    JSValue fn = JS_NewCFunction2(ctx, ctor, name, ctor == ctx_constructor ? 2 : 0, JS_CFUNC_constructor, 0);
-    JS_SetConstructor(ctx, fn, proto);
-    JS_SetClassProto(ctx, id, proto);
-    JS_SetPropertyStr(ctx, global, name, fn);
+    mjs_free(ctx, proto);
 }
 
-int mvmz_webgl_init(JSContext *ctx)
+int mvmz_webgl_init(mjs_ctx *ctx)
 {
-    JSRuntime *rt = JS_GetRuntime(ctx);
-    for (int k = 0; k < K_COUNT; k++) {
-        JS_NewClassID(rt, &k_class_id[k]);
-        JSClassDef def = {k_class_names[k], .finalizer = obj_finalizer};
-        if (!JS_IsRegisteredClass(rt, k_class_id[k]))
-            JS_NewClass(rt, k_class_id[k], &def);
-    }
-    JS_NewClassID(rt, &g_ctx_class);
-    JS_NewClassID(rt, &g_loc_class);
-    JS_NewClassID(rt, &g_info_class);
-    JS_NewClassID(rt, &g_prec_class);
-    JSClassDef ctx_def = {"WebGLRenderingContext", .finalizer = ctx_finalizer, .gc_mark = ctx_mark};
-    JSClassDef loc_def = {"WebGLUniformLocation", .finalizer = plain_finalizer};
-    JSClassDef info_def = {"WebGLActiveInfo", .finalizer = NULL};
-    JSClassDef prec_def = {"WebGLShaderPrecisionFormat", .finalizer = NULL};
-    if (!JS_IsRegisteredClass(rt, g_ctx_class))
-        JS_NewClass(rt, g_ctx_class, &ctx_def);
-    if (!JS_IsRegisteredClass(rt, g_loc_class))
-        JS_NewClass(rt, g_loc_class, &loc_def);
-    if (!JS_IsRegisteredClass(rt, g_info_class))
-        JS_NewClass(rt, g_info_class, &info_def);
-    if (!JS_IsRegisteredClass(rt, g_prec_class))
-        JS_NewClass(rt, g_prec_class, &prec_def);
+    dead_flush();   // left by an earlier runtime
+    for (int k = 0; k < K_COUNT; k++)
+        mjs_class_register(ctx, &k_class_id[k], k_class_names[k], obj_finalizer, NULL);
+    mjs_class_register(ctx, &g_ctx_class, "WebGLRenderingContext", ctx_finalizer, ctx_mark);
+    mjs_class_register(ctx, &g_loc_class, "WebGLUniformLocation", plain_finalizer, NULL);
+    mjs_class_register(ctx, &g_info_class, "WebGLActiveInfo", NULL, NULL);
+    mjs_class_register(ctx, &g_prec_class, "WebGLShaderPrecisionFormat", NULL, NULL);
 
     g_cur = g_main = NULL;
     memset(&mvmz_webgl_stats, 0, sizeof mvmz_webgl_stats);
@@ -2650,15 +2646,14 @@ int mvmz_webgl_init(JSContext *ctx)
     mvmz_log("webgl: extensions: vao %d, uint index %d, derivatives %d, blend minmax %d, packed depth/stencil %d",
              g_has_vao, g_has_uint, g_has_deriv, g_has_minmax, g_has_packed_ds);
 
-    JSValue global = JS_GetGlobalObject(ctx);
-    define_class(ctx, global, "WebGLRenderingContext", g_ctx_class, ctx_constructor, k_ctx_proto,
-                 (int)(sizeof k_ctx_proto / sizeof k_ctx_proto[0]));
-    define_class(ctx, global, "WebGLUniformLocation", g_loc_class, illegal_constructor, NULL, 0);
-    define_class(ctx, global, "WebGLActiveInfo", g_info_class, illegal_constructor, NULL, 0);
-    define_class(ctx, global, "WebGLShaderPrecisionFormat", g_prec_class, illegal_constructor, NULL, 0);
+    define_class(ctx, "WebGLRenderingContext", g_ctx_class, ctx_constructor, k_ctx_proto,
+                 (int)(sizeof k_ctx_proto / sizeof k_ctx_proto[0]), k_ctx_getters,
+                 (int)(sizeof k_ctx_getters / sizeof k_ctx_getters[0]));
+    define_class(ctx, "WebGLUniformLocation", g_loc_class, illegal_constructor, NULL, 0, NULL, 0);
+    define_class(ctx, "WebGLActiveInfo", g_info_class, illegal_constructor, NULL, 0, NULL, 0);
+    define_class(ctx, "WebGLShaderPrecisionFormat", g_prec_class, illegal_constructor, NULL, 0, NULL, 0);
     for (int k = 0; k < K_COUNT; k++)
-        define_class(ctx, global, k_class_names[k], k_class_id[k], illegal_constructor, NULL, 0);
-    JS_FreeValue(ctx, global);
+        define_class(ctx, k_class_names[k], k_class_id[k], illegal_constructor, NULL, 0, NULL, 0);
     return 0;
 }
 
@@ -2734,6 +2729,7 @@ unsigned mvmz_webgl_shown_frame(int *w, int *h)
 
 void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud), void *ud)
 {
+    dead_flush();
     WglCtx *c = g_main;
     if (!c || !c->fbo || sw <= 0 || sh <= 0)
         return;

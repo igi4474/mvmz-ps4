@@ -19,6 +19,23 @@
 #include "host/fileio.h"
 #include "host/log.h"
 #include "js/strres.h"
+#include "spike/fullframe.h"
+
+// Render mode (milestone 2): the WebGL binding compiled for JSC (src/webgl/webgl.c on the engine
+// layer's JSC side) and spike/render.c's decoding and present; same layout as HeadlessRenderer.
+typedef struct {
+    int (*init)(JSContextRef ctx, JSValueRef host);
+    double (*present)(void);
+    void (*shot)(const char *path);
+    const char *shot_dir;
+} JscRenderer;
+static const JscRenderer *g_renderer;
+static int g_shot_seq;
+void mvmz_webgl_jsc_release_dead(void);   // src/webgl/webgl.c, JSC copy
+void jsc_headless_set_renderer(const JscRenderer *r)
+{
+    g_renderer = r;
+}
 
 #define FRAME_MS (1000.0 / 60.0)
 
@@ -314,8 +331,39 @@ HOST_FN(h_eval_file)
     return JSValueMakeBoolean(ctx, e == NULL);
 }
 
+static void take_shot(const char *tag)
+{
+    if (!g_renderer || !g_renderer->shot_dir)
+        return;
+    const char *base = strrchr(g_game_dir, '/');
+    base = base ? base + 1 : g_game_dir;
+    char path[1400];
+    snprintf(path, sizeof path, "%s/%s-jsc-%02d-%s.png", g_renderer->shot_dir, base, ++g_shot_seq, tag);
+    g_renderer->shot(path);
+}
+
+HOST_FN(h_shot)
+{
+    char *s = argc ? to_utf8(ctx, argv[0]) : NULL;
+    take_shot(s ? s : "shot");
+    free(s);
+    return JSValueMakeUndefined(ctx);
+}
+
+// benchFrame(phase, update ms, render ms): mz-bench's measured frames (spike/fullframe.c)
+HOST_FN(h_bench_frame)
+{
+    char *phase = argc ? to_utf8(ctx, argv[0]) : NULL;
+    if (fullframe_bench(phase ? phase : "?", argc > 1 ? JSValueToNumber(ctx, argv[1], NULL) : 0,
+                        argc > 2 ? JSValueToNumber(ctx, argv[2], NULL) : 0))
+        take_shot(phase ? phase : "bench");   // the first measured frame (same frame on every engine)
+    free(phase);
+    return JSValueMakeUndefined(ctx);
+}
+
 HOST_FN(h_phase)
 {
+    take_shot(g_phase.name);   // the last frame of the phase that ends here
     phase_flush();
     char *s = argc ? to_utf8(ctx, argv[0]) : NULL;
     snprintf(g_phase.name, sizeof g_phase.name, "%s", s ? s : "?");
@@ -326,11 +374,6 @@ HOST_FN(h_phase)
 HOST_FN(h_exit)
 {
     g_exit_requested = argc ? (int)JSValueToNumber(ctx, argv[0], NULL) : 0;
-    return JSValueMakeUndefined(ctx);
-}
-
-HOST_FN(h_noop)
-{
     return JSValueMakeUndefined(ctx);
 }
 
@@ -361,7 +404,8 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     g_total_script_ms = 0;
     g_exit_requested = -1;
     g_phase.n = 0;
-
+    g_shot_seq = 0;
+    fullframe_reset();
     mvmz_log("jsc_headless: creating the context (JSC initialises here)");
     double tc = mvmz_mono_ms();
     JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
@@ -375,7 +419,8 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     set_fn(ctx, host, "evalFile", h_eval_file);
     set_fn(ctx, host, "phase", h_phase);
     set_fn(ctx, host, "exit", h_exit);
-    set_fn(ctx, host, "shot", h_noop);
+    set_fn(ctx, host, "shot", h_shot);
+    set_fn(ctx, host, "benchFrame", h_bench_frame);
     JSStringRef plat = JSStringCreateWithUTF8CString(
 #ifdef MVMZ_PS4
         "ps4"
@@ -385,13 +430,23 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     );
     set_value(ctx, host, "platform", JSValueMakeString(ctx, plat));
     JSStringRelease(plat);
+    if (g_renderer && g_renderer->init(ctx, host) != 0) {
+        mvmz_log("jsc_headless: renderer init failed");
+        JSGlobalContextRelease(ctx);
+        return 1;
+    }
     set_value(ctx, global, "__host", host);
-    mvmz_log("jsc_headless: JavaScriptCore, game %s, null WebGL", game_dir);
+    mvmz_log("jsc_headless: JavaScriptCore, game %s, %s", game_dir,
+             g_renderer ? "rendering with the WebGL binding" : "null WebGL");
 
     static const char *const null_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "scenario.js", NULL};
+    static const char *const render_files[] = {"webgl1-consts.js", "browser.js", "webgl-native.js", "scenario.js", NULL};
     static const char *const bench_files[] = {"webgl1-consts.js", "browser.js", "nullgl.js", "bench-adapter.js", "", NULL};
+    static const char *const render_bench_files[] = {"webgl1-consts.js", "browser.js", "webgl-native.js",
+                                                     "bench-adapter.js", "", NULL};
     const char *bench = getenv("MVMZ_HEADLESS_BENCH");
-    const char *const *files = bench ? bench_files : null_files;
+    const char *const *files = bench ? (g_renderer ? render_bench_files : bench_files)
+                                     : g_renderer ? render_files : null_files;
     for (int i = 0; files[i]; i++) {
         char path[1100];
         if (!files[i][0])
@@ -447,6 +502,7 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
         call_loop(ctx, loop, "runFrame", g_vnow);
         double ms = mvmz_mono_ms() - t0;
         phase_add(ms);
+        fullframe_host(ms, g_renderer ? g_renderer->present() : 0);
         if (ms >= SLOW_FRAME_MS) {
             mvmz_log("jsc_headless: slow frame %d: %.1f ms", frame, ms);
             if (jsc_headless_frame_marks) {
@@ -458,12 +514,15 @@ int jsc_headless_run(const char *game_dir, const char *harness_dir, int max_fram
     }
     log_heap(ctx);
     phase_flush();
+    fullframe_flush();
     if (frame >= max_frames)
         mvmz_log("jsc_headless: frame limit %d reached", max_frames);
     mvmz_log("jsc_headless: %d frames, wall %.1f s, all game scripts %.1f ms", frame,
              (mvmz_mono_ms() - t_start) / 1000.0, g_total_script_ms);
     JSValueUnprotect(ctx, loop);
     JSGlobalContextRelease(ctx);
+    if (g_renderer)   // the GL objects of the objects JSC finalized as it went: delete them now
+        mvmz_webgl_jsc_release_dead();
     return g_exit_requested < 0 ? 2 : g_exit_requested;
 }
 
