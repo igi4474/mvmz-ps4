@@ -73,6 +73,16 @@ static int clampi(int v, int lo, int hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+const char *const ui_engine_keys[UI_ENGINE_N] = {"auto", "quickjs", "jsc"};
+
+int ui_engine_from_key(const char *v)
+{
+    for (int i = 0; i < UI_ENGINE_N; i++)
+        if (!strcmp(v, ui_engine_keys[i]))
+            return i;
+    return UI_ENGINE_AUTO;
+}
+
 static void global_kv(void *ud, const char *k, const char *v)
 {
     UiGlobal *g = ud;
@@ -84,6 +94,8 @@ static void global_kv(void *ud, const char *k, const char *v)
         g->fps_corner = clampi(atoi(v), 0, UI_FPS_N - 1);
     else if (!strcmp(k, "music"))
         g->music = atoi(v) != 0;
+    else if (!strcmp(k, "engine"))
+        g->engine = ui_engine_from_key(v);
 }
 
 void ui_global_load(UiGlobal *g)
@@ -92,6 +104,7 @@ void ui_global_load(UiGlobal *g)
     g->screen = UI_SCREEN_FIT_SMOOTH;
     g->fps_corner = UI_FPS_OFF;
     g->music = 1;
+    g->engine = UI_ENGINE_AUTO;
     char path[600];
     snprintf(path, sizeof path, "%s/settings.ini", g_root);
     read_kv(path, global_kv, g);
@@ -118,8 +131,8 @@ void ui_global_save(const UiGlobal *g)
 {
     char path[600], text[256];
     snprintf(path, sizeof path, "%s/settings.ini", g_root);
-    snprintf(text, sizeof text, "volume=%d\nscreen=%d\nfps_counter=%d\nmusic=%d\n", g->volume, g->screen, g->fps_corner,
-             g->music);
+    snprintf(text, sizeof text, "volume=%d\nscreen=%d\nfps_counter=%d\nmusic=%d\nengine=%s\n", g->volume, g->screen,
+             g->fps_corner, g->music, ui_engine_keys[g->engine]);
     write_file(path, text);
 }
 
@@ -132,6 +145,8 @@ static void game_kv(void *ud, const char *k, const char *v)
         s->confirm_circle = !strcmp(v, "circle");
     else if (!strcmp(k, "when_behind"))
         s->slow_down = !strcmp(v, "slow_down");
+    else if (!strcmp(k, "engine"))
+        s->engine = ui_engine_from_key(v);
 }
 
 void ui_game_load(const char *folder, UiGame *s)
@@ -139,6 +154,7 @@ void ui_game_load(const char *folder, UiGame *s)
     s->fps_limit = 60;
     s->confirm_circle = 0;
     s->slow_down = 0;
+    s->engine = UI_ENGINE_AUTO;
     char path[600];
     game_file(folder, path, sizeof path);
     read_kv(path, game_kv, s);
@@ -150,8 +166,8 @@ void ui_game_save(const char *folder, const UiGame *s)
     snprintf(dir, sizeof dir, "%s/settings", g_root);
     mvmz_mkdir_p(dir);
     game_file(folder, path, sizeof path);
-    snprintf(text, sizeof text, "fps_limit=%d\nconfirm=%s\nwhen_behind=%s\n", s->fps_limit,
-             s->confirm_circle ? "circle" : "cross", s->slow_down ? "slow_down" : "catch_up");
+    snprintf(text, sizeof text, "fps_limit=%d\nconfirm=%s\nwhen_behind=%s\nengine=%s\n", s->fps_limit,
+             s->confirm_circle ? "circle" : "cross", s->slow_down ? "slow_down" : "catch_up", ui_engine_keys[s->engine]);
     write_file(path, text);
 }
 

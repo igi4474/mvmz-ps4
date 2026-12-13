@@ -1,4 +1,15 @@
 #pragma once
+
+#ifdef MVMZ_JS_JSC   // the JSC copy links next to the QuickJS one (the app with both engines)
+#define mvmz_loop_init mvmz_jsc_loop_init
+#define mvmz_loop_free mvmz_jsc_loop_free
+#define mvmz_loop_run_tasks mvmz_jsc_loop_run_tasks
+#define mvmz_loop_run_frame mvmz_jsc_loop_run_frame
+#define mvmz_loop_microtasks mvmz_jsc_loop_microtasks
+#define mvmz_loop_has_frame_callbacks mvmz_jsc_loop_has_frame_callbacks
+#define mvmz_loop_next_due mvmz_jsc_loop_next_due
+#define mvmz_loop_report_exception mvmz_jsc_loop_report_exception
+#endif
 #include "js/mvmz_js.h"
 
 // The browser event loop, natively (docs/DESIGN.md 3.1). One JS thread. Per frame:

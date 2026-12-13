@@ -1,8 +1,9 @@
 #pragma once
 #include "js/mvmz_js.h"
 
-#ifdef MVMZ_JS_JSC   // the JSC copy links next to the QuickJS one (JSC trial)
+#ifdef MVMZ_JS_JSC   // the JSC copy links next to the QuickJS one (the app with both engines)
 #define mvmz_audio_install mvmz_audio_jsc_install
+#define mvmz_audio_set_device mvmz_audio_jsc_set_device
 #define mvmz_audio_js_pump mvmz_audio_jsc_pump
 #define mvmz_audio_js_free mvmz_audio_jsc_free
 #endif

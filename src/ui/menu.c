@@ -7,16 +7,17 @@
 #include "host/log.h"
 #include "ui/ui.h"
 
-enum { M_RESUME, M_FPS, M_BEHIND, M_VOLUME, M_SCREEN, M_COUNTER, M_CONFIRM, M_LIST, M_QUIT, M_N };
+enum { M_RESUME, M_FPS, M_BEHIND, M_VOLUME, M_SCREEN, M_COUNTER, M_CONFIRM, M_ENGINE, M_LIST, M_QUIT, M_N };
 
 static const char *k_screen[UI_SCREEN_N] = {"Fit (smooth)", "Fit (sharp)", "Integer scale", "Stretch"};
 static const char *k_corner[UI_FPS_N] = {"Off", "Top left", "Top right", "Bottom left", "Bottom right"};
+static const char *k_engine[UI_ENGINE_N] = {"Auto", "QuickJS", "JavaScriptCore"};
 static const char *k_labels[M_N] = {"Resume", "FPS limit", "When behind", "Volume", "Screen", "FPS counter", "Confirm button",
-                                    "Quit to game list", "Quit mvmz-ps4"};
+                                    "JS engine", "Quit to game list", "Quit mvmz-ps4"};
 
 #define PANEL_W 700.0f
-#define ROW_H 68.0f
-#define ROW_Y0 292.0f
+#define ROW_H 62.0f
+#define ROW_Y0 286.0f
 
 static void value_of(const UiMenu *m, int item, char *out, int sz)
 {
@@ -27,6 +28,9 @@ static void value_of(const UiMenu *m, int item, char *out, int sz)
     case M_COUNTER: snprintf(out, (size_t)sz, "%s", k_corner[m->global->fps_corner]); break;
     case M_CONFIRM: snprintf(out, (size_t)sz, "%s", m->game->confirm_circle ? "Circle" : "Cross"); break;
     case M_BEHIND: snprintf(out, (size_t)sz, "%s", m->game->slow_down ? "Slow down" : "Catch up"); break;
+    case M_ENGINE:
+        snprintf(out, (size_t)sz, "%s", m->engines ? k_engine[m->game->engine] : (m->engine_now ? m->engine_now : "QuickJS"));
+        break;
     default: out[0] = 0;
     }
 }
@@ -77,6 +81,13 @@ static int change(UiMenu *m, int item, int dir)
         m->game->slow_down = v;
         return 1;
     }
+    case M_ENGINE: {
+        int v = m->game->engine + dir;
+        if (!m->engines || v < 0 || v >= UI_ENGINE_N)
+            return 0;
+        m->game->engine = v;
+        return 1;
+    }
     }
     return 0;
 }
@@ -101,6 +112,7 @@ static int has_left(const UiMenu *m, int item)
     case M_COUNTER: return m->global->fps_corner > 0;
     case M_CONFIRM: return m->game->confirm_circle;
     case M_BEHIND: return m->game->slow_down;
+    case M_ENGINE: return m->engines && m->game->engine > 0;
     }
     return 0;
 }
@@ -114,6 +126,7 @@ static int has_right(const UiMenu *m, int item)
     case M_COUNTER: return m->global->fps_corner < UI_FPS_N - 1;
     case M_CONFIRM: return !m->game->confirm_circle;
     case M_BEHIND: return !m->game->slow_down;
+    case M_ENGINE: return m->engines && m->game->engine < UI_ENGINE_N - 1;
     }
     return 0;
 }
@@ -156,7 +169,9 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
         ui_text(m->engine == 'Z' ? "MZ" : "MV", 112, 246, 19, 700, c, UI_CENTER, 0);
     }
     // selection highlight (animated)
-    float hy = ROW_Y0 + sel_y * ROW_H + (sel_y >= M_LIST ? 28 : 0);
+    // the gap above the quit rows, eased like the position (sel_y approaches the row, never reaches it)
+    float gap = fminf(1, fmaxf(0, sel_y - (M_LIST - 1))) * 28;
+    float hy = ROW_Y0 + sel_y * ROW_H + gap;
     ui_rect(48, hy, PANEL_W - 96, ROW_H - 10, 22, ui_rgba(122, 162, 255, 0.20f), ui_rgba(150, 120, 255, 0.16f));
     ui_border(48, hy, PANEL_W - 96, ROW_H - 10, 22, 2, ui_rgba(150, 182, 255, 0.7f));
     for (int i = 0; i < M_N; i++) {
@@ -209,6 +224,15 @@ static void draw_menu(const UiMenu *m, int sel, float sel_y, float open, float b
         note = "Which button means OK in this game. Saved for this game.";
     else if (sel == M_SCREEN)
         note = "Sharp and integer scaling keep pixel art crisp.";
+    else if (sel == M_ENGINE) {
+        static char engine_note[160];
+        const char *now = m->engine_now ? m->engine_now : "QuickJS";
+        if (!strcmp(now, "JavaScriptCore"))
+            now = "JSC";
+        snprintf(engine_note, sizeof engine_note, m->engines ? "From the next start of this game. Now: %s." : "This build has one engine: %s.",
+                 now);
+        note = engine_note;
+    }
     else if (sel == M_LIST || sel == M_QUIT)
         note = "Progress since your last save is lost.";
     if (note)

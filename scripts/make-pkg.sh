@@ -3,9 +3,11 @@
 # scripts/make-pkg.sh: same PkgTool flow; sce_module/libc.prx, libSceFios2.prx and
 # sce_sys/about/right.sprx come from the OpenOrbis piglet sample at package time (never in git).
 # usage: scripts/make-pkg.sh app|app-jsc|spike|jsc [output dir]   (default: ~/ps4/out/pkg)
-#   app:   the runtime (src/platform/ps4/launcher.c): runs the game in /data/mvmz-ps4/games
-#          named by /data/mvmz-ps4/launch.txt, else the first one.
-#   app-jsc: the same on JavaScriptCore (its own title, MVMZ00002); needs scripts/build-ps4.sh --jsc.
+#   app:   the runtime (src/platform/ps4/launcher.c), the release package. Built with
+#          scripts/build-ps4.sh --jsc it has both engines (src/js/engine.h: JavaScriptCore when its
+#          JIT can run, QuickJS otherwise); without --jsc, or with MVMZ_PKG_ENGINES=quickjs, QuickJS
+#          only.
+#   app-jsc: the app with both engines under its own title (MVMZ00002), to install next to app.
 #   spike: the Phase 1 measurement app. Also packs the Octane benchmark (BSD-3-Clause, fetched
 #          outside the repo, MVMZ_OCTANE) and the headless harness (spike/headless).
 #   jsc:   the JSC trial (spike/jsc/jsc_trial.c, docs/JSC-STUDY.md §11): mz-bench headless on
@@ -23,9 +25,13 @@ export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 case "$FLAVOR" in
   app)
     TITLE="mvmz-ps4"; TITLE_ID="MVMZ00001"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZPS4000000000"
-    EBOOT="$B/eboot.bin"; ELF="$B/mvmz_app" ;;
+    if [ -f "$B/spike/mvmz_app_jsc" ] && [ "${MVMZ_PKG_ENGINES:-both}" != quickjs ]; then
+      EBOOT="$B/jsc-app/eboot.bin"; ELF="$B/spike/mvmz_app_jsc"; echo "make-pkg: app with both engines"
+    else
+      EBOOT="$B/eboot.bin"; ELF="$B/mvmz_app"; echo "make-pkg: app with QuickJS only"
+    fi ;;
   app-jsc)
-    # the app on JavaScriptCore (docs/JSC-STUDY.md §14), installed next to the QuickJS one
+    # the app with both engines under its own title, installed next to the release one
     TITLE="mvmz-ps4 JSC"; TITLE_ID="MVMZ00002"; CONTENT_ID="IV0001-${TITLE_ID}_00-MVMZPS4JSC000000"
     EBOOT="$B/jsc-app/eboot.bin"; ELF="$B/spike/mvmz_app_jsc" ;;
   spike)

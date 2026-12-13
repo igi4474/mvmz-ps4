@@ -27,6 +27,7 @@
 #include <JavaScriptCore/Error.h>
 #include <JavaScriptCore/ErrorInstance.h>
 #include <JavaScriptCore/GetterSetter.h>
+#include <JavaScriptCore/InitializeThreading.h>
 #include <JavaScriptCore/JSArrayBuffer.h>
 #include <JavaScriptCore/JSArrayBufferView.h>
 #include <JavaScriptCore/JSCInlines.h>
@@ -825,12 +826,31 @@ extern "C" double mjs_jsc_ram_mb(void)
 
 extern "C" unsigned long long mjs_jsc_system_ram(void) { return WTF::ramSize(); }
 
+// Our defaults for JSC's options (JSC_<name>; JSC reads them once, when it initializes), each only
+// if the environment does not set it:
+// - the executable pool is one reservation that counts against the PS4 process's mapping budget:
+//   1 GB by default on x86_64, 96 MB here (docs/JSC-STUDY.md §14.2: run G used 12 MB)
+// - the heap is sized for 512 MB of RAM (run M, §14.7: with the malloc budget and idle work in
+//   runtime.c, ~120 MB less mapped on mz-visu, frame times unchanged)
+static void jsc_default_options(void)
+{
+    setenv("JSC_jitMemoryReservationSize", "100663296", 0);
+    setenv("JSC_forceRAMSize", "536870912", 0);
+}
+
+// Initializes JSC (its options, the JIT's executable pool) and says whether its JIT is on. JSC
+// turns the JIT off when it cannot reserve executable memory; it then interprets, slower than
+// QuickJS, so the launcher runs QuickJS instead (src/js/engine.h).
+extern "C" int mjs_jsc_jit_available(void)
+{
+    jsc_default_options();
+    JSC::initialize();
+    return JSC::Options::useJIT() ? 1 : 0;
+}
+
 extern "C" mjs_ctx *mjs_new_engine(void)
 {
-    // JSC reads its options (JSC_<name>) when the first context is created. The executable pool
-    // is one reservation that counts against the PS4 process's mapping budget: 1 GB by default on
-    // x86_64, 96 MB here (docs/JSC-STUDY.md §14.2: run G used 12 MB).
-    setenv("JSC_jitMemoryReservationSize", "100663296", 0);
+    jsc_default_options();
     JSGlobalContextRef c = JSGlobalContextCreate(nullptr);
     // the heap grows 2x per collection while under 25 % of this, 1.5x under 50 %, then 1.24x, and
     // collects hard above 80 % (Heap.cpp); JSC_forceRAMSize replaces it

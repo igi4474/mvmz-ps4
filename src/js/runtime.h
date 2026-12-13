@@ -3,6 +3,16 @@
 // passes its GL presentation and pacing in MvmzPlatform.
 #include <stdint.h>
 
+// The app with both engines (src/js/engine.h) links runtime.c twice: the JSC copy is renamed.
+// mvmz_runtime_find_index is the same in both; callers outside the engines use the QuickJS one.
+#ifdef MVMZ_JS_JSC
+#define mvmz_runtime_run mvmz_jsc_runtime_run
+#define mvmz_runtime_find_index mvmz_jsc_runtime_find_index
+#define mvmz_runtime_pause_clock mvmz_jsc_runtime_pause_clock
+#define mvmz_runtime_set_max_updates mvmz_jsc_runtime_set_max_updates
+#define mvmz_runtime_set_gc_policy mvmz_jsc_runtime_set_gc_policy
+#endif
+
 // A gamepad as the platform reads it, in the standard Gamepad mapping (DESIGN 5.6).
 typedef struct {
     int connected;

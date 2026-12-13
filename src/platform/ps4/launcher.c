@@ -40,11 +40,25 @@
 #include "spike/jitbench.h"
 #include "webgl/webgl.h"
 
-#ifdef MVMZ_JS_JSC
+#include "js/engine.h"
+
+// The JS engines of this build (src/js/engine.h): QuickJS alone, or QuickJS and JavaScriptCore
+// (MVMZ_DUAL_ENGINE: scripts/build-ps4.sh --jsc). g_js is the one that runs the game, chosen at
+// game start (choose_engine).
+#ifdef MVMZ_DUAL_ENGINE
 // spike/jsc/jsc_cpus.c: with MVMZ_TRIAL_SPREAD=1 the calling (game) thread keeps its core to
 // itself and every thread started later (JSC's compilers and GC markers) goes to the other cores
 void jsc_cpus_setup(void);
+static const MvmzEngine *const k_engines[] = {&mvmz_engine_quickjs, &mvmz_engine_jsc};
+#else
+static const MvmzEngine *const k_engines[] = {&mvmz_engine_quickjs};
 #endif
+#define N_ENGINES ((int)(sizeof k_engines / sizeof k_engines[0]))
+static const MvmzEngine *g_js = &mvmz_engine_quickjs;
+#ifdef MVMZ_DUAL_ENGINE
+static int g_jit_ok = -1;           // the start-up probe (jitprobe.c); -1 not run
+#endif
+static int g_launch_engine = -1;    // launch.txt "engine auto|quickjs|jsc": UI_ENGINE_*, -1 none
 
 #define GAMES MVMZ_PS4_DATA "/games"
 #define MARKER MVMZ_PS4_DATA "/show-picker"
@@ -306,7 +320,7 @@ static void apply_settings(void *ud)
 {
     (void)ud;
     mvmz_audio_set_master(g_global.volume / 100.0);
-    mvmz_runtime_set_max_updates(max_updates());
+    g_js->set_max_updates(max_updates());
     static int fps_applied;
     if (fps_applied != g_game.fps_limit) {
         fps_applied = g_game.fps_limit;
@@ -325,7 +339,9 @@ static void overlay(void *ud)
         memset(&m, 0, sizeof m);
         m.title = g_title;
         m.engine = g_engine;
-        m.frame_tex = mvmz_webgl_shown_frame(&m.frame_w, &m.frame_h);
+        m.frame_tex = g_js->webgl_shown_frame(&m.frame_w, &m.frame_h);
+        m.engines = N_ENGINES > 1;
+        m.engine_now = g_js->name;
         m.frame_flip = 1;
         m.global = &g_global;
         m.game = &g_game;
@@ -336,7 +352,7 @@ static void overlay(void *ud)
         g_audio_paused = 0;
         g_menu_req = 0;   // the touchpad press that closed it
         g_pad_block = 1;
-        mvmz_runtime_pause_clock(mvmz_mono_ms() - t0);
+        g_js->pause_clock(mvmz_mono_ms() - t0);
         mvmz_log("launcher: menu closed after %.1f s: %s", (mvmz_mono_ms() - t0) / 1000,
                  r == UI_MENU_RESUME ? "resume" : r == UI_MENU_QUIT_TO_LIST ? "quit to the game list" : "quit");
         if (r != UI_MENU_RESUME) {
@@ -356,7 +372,7 @@ static void overlay(void *ud)
 static double ps4_present(void)
 {
     double t0 = mvmz_mono_ms();
-    mvmz_webgl_present_ex(1920, 1080, g_global.screen, overlay, NULL);
+    g_js->webgl_present_ex(1920, 1080, g_global.screen, overlay, NULL);
     if (g_game.fps_limit < 60) {
         // timed FPS limit: wait until shortly before the vblank we want, then swap on it
         double period = 1000.0 / 60 * (60 / g_game.fps_limit);
@@ -409,12 +425,57 @@ static void ps4_pads(MvmzPad pads[4])
         memset(pads[i].buttons, 0, sizeof pads[i].buttons);
 }
 
+// The engine for this game: launch.txt "engine", else the game's setting, else the global one;
+// "auto" is JSC when the JIT works. JSC never runs without its JIT (it would be slower than
+// QuickJS): the start-up probe and then JSC's own check (it turns its JIT off when it cannot
+// reserve executable memory) must both say yes, else QuickJS runs and the log says why.
+static void choose_engine(void)
+{
+    int want = g_launch_engine >= 0 ? g_launch_engine : g_game.engine != UI_ENGINE_AUTO ? g_game.engine : g_global.engine;
+    const char *why = g_launch_engine >= 0 ? "launch.txt" : g_game.engine != UI_ENGINE_AUTO ? "this game's setting"
+                      : g_global.engine != UI_ENGINE_AUTO                            ? "the global setting"
+                                                                                     : "auto";
+    g_js = &mvmz_engine_quickjs;
+#ifdef MVMZ_DUAL_ENGINE
+    if (want != UI_ENGINE_QUICKJS) {
+        if (g_jit_ok != 1) {
+            mvmz_log("launcher: engine QuickJS (%s asks for %s, but JIT code cannot run here)", why,
+                     want == UI_ENGINE_JSC ? "JavaScriptCore" : "auto");
+            if (want == UI_ENGINE_JSC)
+                mvmz_ps4_notify("mvmz: no JIT on this system: running QuickJS");
+            return;
+        }
+        g_js = &mvmz_engine_jsc;   // runtime_thread checks JSC's JIT before it runs (jsc_check)
+        mvmz_log("launcher: engine JavaScriptCore (%s; JIT code runs here)", why);
+        return;
+    }
+    mvmz_log("launcher: engine QuickJS (%s)", why);
+#else
+    mvmz_log("launcher: engine QuickJS (the only one in this build%s)", want == UI_ENGINE_JSC ? "; JavaScriptCore asked for" : "");
+    (void)why;
+#endif
+}
+
 static int runtime_thread(void *arg)
 {
     (void)arg;
-#ifdef MVMZ_JS_JSC
-    setenv("MVMZ_TRIAL_SPREAD", "1", 0);   // docs/JSC-STUDY.md §14.2: 2 DFG threads, game thread alone
-    jsc_cpus_setup();
+#ifdef MVMZ_DUAL_ENGINE
+    if (g_js == &mvmz_engine_jsc) {
+        // JSC initializes on the thread that will run it (it takes the thread it starts on as its
+        // main thread); it turns its JIT off if it cannot reserve its executable memory
+        double t0 = mvmz_mono_ms();
+        if (mvmz_engine_jsc.jit_available()) {
+            mvmz_log("launcher: JavaScriptCore's JIT is on (JSC initialized in %.0f ms)", mvmz_mono_ms() - t0);
+            setenv("MVMZ_TRIAL_SPREAD", "1", 0);   // docs/JSC-STUDY.md §14.2: 2 DFG threads, game thread alone
+            jsc_cpus_setup();
+        } else {
+            mvmz_log("launcher: engine QuickJS after all (JavaScriptCore turned its JIT off: no executable memory for it)");
+            g_js->audio_set_device(0);
+            g_js = &mvmz_engine_quickjs;
+            g_js->set_max_updates(max_updates());
+            g_js->audio_set_device(g_audio_mode == AUDIO_GAME);
+        }
+    }
 #endif
     if (mvmz_gl_make_current() != 0) {
         mvmz_log("launcher: no GL context on the runtime thread");
@@ -423,7 +484,7 @@ static int runtime_thread(void *arg)
     }
     apply_fps_limit();
     MvmzPlatform pf = {ps4_present, ps4_poll, 1, ps4_pads};
-    g_rc = mvmz_runtime_run(&g_cfg, &pf);
+    g_rc = g_js->run(&g_cfg, &pf);
     mvmz_gl_release_current();
     g_done = 1;
     return g_rc;
@@ -458,6 +519,10 @@ static int has_index(const char *folder)
 //                    app rewrites launch.txt (first line <game>, a "queued" line) and restarts, so
 //                    each game starts in a fresh process; after the last one launch.txt is renamed
 //                    to launch.txt.off and the app opens on the game list again
+//   then@<engine> <game>  the same with that engine for that run (auto, quickjs, jsc): one queue can
+//                    run a game on both engines ("run-engine" in the rewritten file carries it)
+//   engine <e>       the JS engine for the run (auto, quickjs, jsc): else the settings decide; JSC
+//                    needs the start-up JIT probe to pass, else QuickJS runs (and the log says so)
 //   swap-probe       before the game: frames with a fixed CPU load (10, 15, 17, 20 ms), the frame
 //                    rate each gets through the swap (does a frame just over 16.7 ms drop to 30?)
 // Read before the GL starts (pgl-buffers); the game line is checked once the games are known.
@@ -468,6 +533,7 @@ static int g_swap_probe, g_jit_bench, g_mem_probe, g_mem_limit;
 // launch.txt queue: the option lines to keep, the games still to run, and whether this run came
 // from a queue
 static char g_opts[16][256], g_then[8][256];
+static int g_then_engine[8];   // then@<engine>: UI_ENGINE_*, -1 none
 static int g_opts_n, g_then_n, g_queued;
 static void read_launch_file(void)
 {
@@ -475,6 +541,7 @@ static void read_launch_file(void)
     if (!f)
         return;
     char line[256] = "", opt[256];
+    int run_engine = -1;
     if (fgets(line, sizeof line, f)) {
         size_t n = strcspn(line, "\r\n");
         line[n] = 0;
@@ -485,8 +552,23 @@ static void read_launch_file(void)
     while (fgets(opt, sizeof opt, f)) {
         opt[strcspn(opt, "\r\n")] = 0;
         if (!strncmp(opt, "then ", 5) && opt[5]) {
-            if (g_then_n < 8)
+            if (g_then_n < 8) {
+                g_then_engine[g_then_n] = -1;
                 snprintf(g_then[g_then_n++], sizeof g_then[0], "%s", opt + 5);
+            }
+            continue;
+        }
+        if (!strncmp(opt, "then@", 5) && strchr(opt + 5, ' ') && strchr(opt + 5, ' ')[1]) {
+            if (g_then_n < 8) {
+                char key[16];
+                snprintf(key, sizeof key, "%.*s", (int)strcspn(opt + 5, " "), opt + 5);
+                g_then_engine[g_then_n] = ui_engine_from_key(key);
+                snprintf(g_then[g_then_n++], sizeof g_then[0], "%s", strchr(opt + 5, ' ') + 1);
+            }
+            continue;
+        }
+        if (!strncmp(opt, "run-engine ", 11)) {   // this run's then@<engine> (not kept for the next)
+            run_engine = ui_engine_from_key(opt + 11);
             continue;
         }
         if (!strcmp(opt, "queued")) {
@@ -502,7 +584,8 @@ static void read_launch_file(void)
             g_launch_virtual_clock = 1;
             mvmz_log("launcher: launch.txt: virtual clock");
         } else if (!strcmp(opt, "gl-time")) {
-            mvmz_webgl_set_time(1);
+            for (int e = 0; e < N_ENGINES; e++)
+                k_engines[e]->webgl_set_time(1);
             mvmz_log("launcher: launch.txt: timing WebGL methods");
         } else if (!strncmp(opt, "pgl-buffers ", 12) && atoi(opt + 12) > 0) {
             SDL_SetHint("SDL_PS4_PIGLET_UNK5C", opt + 12);
@@ -518,11 +601,16 @@ static void read_launch_file(void)
             g_late_swap = 0;
             mvmz_log("launcher: launch.txt: every frame waits for a vblank (late frames hold to the next one)");
         } else if (!strcmp(opt, "gc auto")) {
-            mvmz_runtime_set_gc_policy(MVMZ_GC_AUTO);
+            for (int e = 0; e < N_ENGINES; e++)
+                k_engines[e]->set_gc_policy(MVMZ_GC_AUTO);
             mvmz_log("launcher: launch.txt: QuickJS's own collection rule");
         } else if (!strncmp(opt, "upload-log ", 11) && atof(opt + 11) > 0) {
-            mvmz_webgl_set_upload_log(atof(opt + 11));
+            for (int e = 0; e < N_ENGINES; e++)
+                k_engines[e]->webgl_set_upload_log(atof(opt + 11));
             mvmz_log("launcher: launch.txt: logging uploads of %s KB and more", opt + 11);
+        } else if (!strncmp(opt, "engine ", 7)) {
+            g_launch_engine = ui_engine_from_key(opt + 7);
+            mvmz_log("launcher: launch.txt: engine %s", ui_engine_keys[g_launch_engine]);
         } else if (!strcmp(opt, "jit-bench")) {
             g_jit_bench = 1;
         } else if (!strcmp(opt, "mem-probe")) {
@@ -542,6 +630,10 @@ static void read_launch_file(void)
             mvmz_log("launcher: launch.txt: unknown line \"%s\"", opt);
     }
     fclose(f);
+    if (run_engine >= 0) {
+        g_launch_engine = run_engine;
+        mvmz_log("launcher: launch.txt: engine %s for this run of the queue", ui_engine_keys[run_engine]);
+    }
 }
 
 static int launch_file(char *name, size_t sz)
@@ -654,7 +746,8 @@ int mvmz_app_main(int argc, char **argv)
 
     // GC policy "scene" (runtime.h): run 9 removed the 49-108 ms collections from play; launch.txt
     // "gc auto" restores QuickJS's own rule
-    mvmz_runtime_set_gc_policy(MVMZ_GC_SCENE);
+    for (int e = 0; e < N_ENGINES; e++)
+        k_engines[e]->set_gc_policy(MVMZ_GC_SCENE);
     read_launch_file();   // before the GL starts: pgl-buffers sets an SDL hint for Piglet's config
     SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO);
     MvmzGlConfig gl = {1920, 1080, 1};
@@ -672,6 +765,9 @@ int mvmz_app_main(int argc, char **argv)
             mvmz_log("launcher: Piglet config 0x5C = %u", pc[0x5C / 4]);
     }
     mvmz_ps4_mem_budget("GL ready");
+#ifdef MVMZ_DUAL_ENGINE
+    g_jit_ok = mvmz_ps4_jit_probe();
+#endif
     if (g_jit_bench)
         jitbench_run();
     if (g_swap_probe)
@@ -727,10 +823,11 @@ int mvmz_app_main(int argc, char **argv)
     mvmz_log("launcher: game %s (%s), user folder %s, FPS limit %d, confirm %s, when behind %s", game_dir,
              g_engine == 'Z' ? "MZ" : "MV", user_dir, g_game.fps_limit, g_game.confirm_circle ? "circle" : "cross",
              g_game.slow_down ? "slow down" : "catch up");
+    choose_engine();
     mvmz_audio_set_master(g_global.volume / 100.0);
-    mvmz_runtime_set_max_updates(max_updates());
+    g_js->set_max_updates(max_updates());
     if (dev) {
-        mvmz_audio_set_device(1);
+        g_js->audio_set_device(1);
         g_audio_mode = AUDIO_GAME;
     }
     mvmz_gl_release_current();
@@ -756,10 +853,16 @@ int mvmz_app_main(int argc, char **argv)
             FILE *f = fopen(MVMZ_PS4_DATA "/launch.txt", "wb");
             if (f) {
                 fprintf(f, "%s\nqueued\n", g_then[0]);
+                if (g_then_engine[0] >= 0)
+                    fprintf(f, "run-engine %s\n", ui_engine_keys[g_then_engine[0]]);
                 for (int i = 0; i < g_opts_n; i++)
                     fprintf(f, "%s\n", g_opts[i]);
-                for (int i = 1; i < g_then_n; i++)
-                    fprintf(f, "then %s\n", g_then[i]);
+                for (int i = 1; i < g_then_n; i++) {
+                    if (g_then_engine[i] >= 0)
+                        fprintf(f, "then@%s %s\n", ui_engine_keys[g_then_engine[i]], g_then[i]);
+                    else
+                        fprintf(f, "then %s\n", g_then[i]);
+                }
                 fclose(f);
                 mvmz_log("launcher: queue: %s next", g_then[0]);
                 if (dev)
@@ -803,7 +906,7 @@ int mvmz_app_main(int argc, char **argv)
 quit:
     if (dev) {
         SDL_CloseAudioDevice(dev);
-        mvmz_audio_set_device(0);
+        g_js->audio_set_device(0);
     }
     for (int i = 0; i < 4; i++)
         if (g_ctl[i])

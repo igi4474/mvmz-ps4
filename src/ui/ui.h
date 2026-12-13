@@ -93,6 +93,8 @@ typedef struct {
     // called when a setting changes, to apply it at once (volume, scaling, FPS limit, ...)
     void (*apply)(void *ud);
     void *apply_ud;
+    int engines;               // 1: the app has both JS engines (the "JS engine" row can change)
+    const char *engine_now;    // the engine running this game ("QuickJS", "JavaScriptCore")
 } UiMenu;
 int ui_menu_run(const UiIO *io, UiMenu *m);
 

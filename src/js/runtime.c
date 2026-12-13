@@ -745,11 +745,12 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     mvmz_log("runtime: %s, game %s%s", mjs_engine_name(), g_index_dir, cfg->virtual_clock ? ", virtual clock" : "");
     g_mem_log = getenv("MVMZ_MEM_LOG") ? atoi(getenv("MVMZ_MEM_LOG")) : 0;
 #ifdef MVMZ_JS_JSC
-    g_malloc_gc_mb = getenv("MVMZ_JSC_MALLOC_GC") ? atof(getenv("MVMZ_JSC_MALLOC_GC")) : 0;
+    // on by default (run M, docs/JSC-STUDY.md §14.7); 0 turns either off
+    g_malloc_gc_mb = getenv("MVMZ_JSC_MALLOC_GC") ? atof(getenv("MVMZ_JSC_MALLOC_GC")) : 32;
     g_malloc_base = -1;
     g_malloc_gc_frame = -1000000;
     g_malloc_gcs = 0;
-    g_idle_cap = getenv("MVMZ_JSC_IDLE") ? atof(getenv("MVMZ_JSC_IDLE")) : 0;
+    g_idle_cap = getenv("MVMZ_JSC_IDLE") ? atof(getenv("MVMZ_JSC_IDLE")) : 4;
     g_idle_reserve = getenv("MVMZ_JSC_IDLE_RESERVE") ? atof(getenv("MVMZ_JSC_IDLE_RESERVE")) : 4;
     g_idle_sum = g_idle_max = 0;
     g_idle_n = g_idle_skipped = 0;

@@ -77,7 +77,8 @@ if(MVMZ_JSC_DIR)
   add_library(jsc_runtime OBJECT ${CMAKE_SOURCE_DIR}/src/canvas/c2d.c ${CMAKE_SOURCE_DIR}/src/audio/audio_js.c
     ${CMAKE_SOURCE_DIR}/src/nwjs/fs.c ${CMAKE_SOURCE_DIR}/src/nwjs/zlib.c ${CMAKE_SOURCE_DIR}/src/nwjs/hash.c
     ${CMAKE_SOURCE_DIR}/src/nwjs/lzstring.c ${CMAKE_SOURCE_DIR}/src/media/image.c ${CMAKE_SOURCE_DIR}/src/net/text.c
-    ${CMAKE_SOURCE_DIR}/src/js/loop.c ${CMAKE_SOURCE_DIR}/src/js/runtime.c ${CMAKE_SOURCE_DIR}/src/host/jshost.c)
+    ${CMAKE_SOURCE_DIR}/src/js/loop.c ${CMAKE_SOURCE_DIR}/src/js/runtime.c ${CMAKE_SOURCE_DIR}/src/js/engine.c
+    ${CMAKE_SOURCE_DIR}/src/host/jshost.c)
   target_compile_definitions(jsc_runtime PRIVATE MVMZ_JS_JSC=1)
   target_include_directories(jsc_runtime PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
   target_link_libraries(jsc_runtime PRIVATE mvmz_host pixman freetype vorbis)
@@ -122,10 +123,18 @@ if(MVMZ_JSC_DIR)
   # come from mvmz_runtime, and strres keeps its QuickJS sandbox (mvmz_host). PC: mvmz_jsc, the
   # PC program (src/platform/pc/main.c) on JSC.
   if(PS4)
-    # the PS4 app on JSC: eboot in build-ps4/jsc-app (scripts/build-ps4.sh), pkg: make-pkg.sh app-jsc
+    # The PS4 app with both engines (src/js/engine.h): the launcher, QuickJS's runtime from
+    # mvmz_runtime and JSC's from jsc_runtime (renamed: runtime.h, loop.h, audio_js.h, webgl.h);
+    # JSC runs when its JIT can, QuickJS otherwise. Eboot in build-ps4/jsc-app
+    # (scripts/build-ps4.sh); the release pkg (make-pkg.sh app) is made from it when it exists.
     add_executable(mvmz_app_jsc ${CMAKE_SOURCE_DIR}/src/platform/ps4/launcher.c ${CMAKE_SOURCE_DIR}/spike/jitbench.c
                    jsc/jsc_cpus.c ${JSC_SHIM_OBJ} $<TARGET_OBJECTS:jsc_runtime> $<TARGET_OBJECTS:jsc_webgl>)
-    target_compile_definitions(mvmz_app_jsc PRIVATE MVMZ_JS_JSC=1)
+    target_compile_definitions(mvmz_app_jsc PRIVATE MVMZ_DUAL_ENGINE=1)
+    # mvmz_runtime is an archive: a symbol both engine copies defined would resolve to one of them
+    # without a link error. This check fails the build if any does.
+    add_custom_command(TARGET mvmz_app_jsc POST_BUILD VERBATIM
+      COMMAND ${CMAKE_SOURCE_DIR}/cmake/check-engines.sh $<TARGET_FILE:mvmz_runtime>
+              $<TARGET_OBJECTS:jsc_runtime> $<TARGET_OBJECTS:jsc_webgl>)
     target_include_directories(mvmz_app_jsc PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
     target_compile_options(mvmz_app_jsc PRIVATE -Wall -Wextra -Wno-unused-parameter)
     mvmz_ps4_check_allocator(mvmz_app_jsc)

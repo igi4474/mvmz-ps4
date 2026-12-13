@@ -136,7 +136,8 @@ if(PS4)
   if(NOT EXISTS ${MVMZ_PS4_DEPS}/lib/libSDL2.a)
     message(FATAL_ERROR "Run scripts/build-deps-ps4.sh first (no ${MVMZ_PS4_DEPS}/lib/libSDL2.a)")
   endif()
-  add_library(mvmz_ps4 STATIC src/platform/ps4/ps4main.c src/platform/ps4/memstat.c src/platform/ps4/alloc_check.c ${PS4_COMPAT_SRC})
+  add_library(mvmz_ps4 STATIC src/platform/ps4/ps4main.c src/platform/ps4/memstat.c src/platform/ps4/alloc_check.c
+    src/platform/ps4/jitprobe.c ${PS4_COMPAT_SRC})
   target_include_directories(mvmz_ps4 PUBLIC src ${MVMZ_PS4_DEPS}/include/SDL2)
   target_compile_definitions(mvmz_ps4 PUBLIC _REENTRANT)
   target_compile_options(mvmz_ps4 PRIVATE -Wall)
@@ -203,7 +204,7 @@ add_custom_command(
   COMMENT "Embedding the JS prelude"
   VERBATIM)
 add_library(mvmz_runtime STATIC
-  src/js/runtime.c src/js/loop.c src/js/stats.c src/js/sampler.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c src/nwjs/zlib.c src/nwjs/hash.c src/nwjs/lzstring.c
+  src/js/runtime.c src/js/engine.c src/js/loop.c src/js/stats.c src/js/sampler.c src/net/files.c src/net/text.c src/media/image.c src/media/stb_impl.c src/nwjs/fs.c src/nwjs/zlib.c src/nwjs/hash.c src/nwjs/lzstring.c
   src/canvas/c2d.c src/canvas/font.c src/audio/mixer.c src/audio/audio_js.c
   ${CMAKE_BINARY_DIR}/prelude_gen.c)
 target_include_directories(mvmz_runtime PUBLIC src ${CMAKE_SOURCE_DIR}/third_party)
