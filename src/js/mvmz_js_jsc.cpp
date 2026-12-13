@@ -894,6 +894,25 @@ extern "C" void mjs_run_gc(mjs_ctx *ctx)
     vm.heap.collectNow(Sync, CollectionScope::Full);
 }
 
+// JSC's idle-time work (what WebKit runs between frames): an eden or full collection if JSC
+// estimates it fits before the deadline, then sweeping until it. Sweeping is what destroys dead
+// cells and frees their malloc'd memory; nothing else runs JSC's incremental sweeper here (its
+// timer needs a run loop that our runtime does not turn).
+extern "C" void mjs_jsc_idle(mjs_ctx *ctx, double ms)
+{
+    VM &vm = G(ctx)->vm();
+    vm.performOpportunisticallyScheduledTasks(ApproximateTime::now() + Seconds::fromMilliseconds(ms), {});
+}
+
+// A full collection that runs concurrently with the game thread (JSC's collector thread); returns
+// at once. For memory JSC does not count (the runtime's malloc budget, runtime.c).
+extern "C" void mjs_jsc_collect_async(mjs_ctx *ctx)
+{
+    VM &vm = G(ctx)->vm();
+    JSLockHolder lock(vm);
+    vm.heap.collectAsync(CollectionScope::Full);
+}
+
 extern "C" size_t mjs_heap_bytes(mjs_ctx *ctx)
 {
     VM &vm = G(ctx)->vm();

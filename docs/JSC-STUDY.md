@@ -793,3 +793,34 @@ Canvas 2D in JavaScript (spike/headless/browser.js), so it never had the leak. T
 the engine; the app's memory is measured in the app (run L: mz-bench with 2700-frame phases on both
 apps, `env MVMZ_MEM_LOG 300`; on the PS4 the line reads mimalloc's allocated bytes). The GL error is
 gone: attribute 0 reads back all zeros on the PS4 when never set.
+
+### 14.7 Run L: the two apps on the console, and where JSC's extra memory is (2026-12-13)
+
+mz-visu, mz-bench with 2700-frame phases, virtual clock, `env MVMZ_MEM_LOG 300`, each app once:
+
+| | QuickJS app | JSC app |
+|---|---|---|
+| map: fps, update mean | 19.5, 27.7 ms | 57.4, 4.4 ms |
+| battle: fps, update mean | 21.8, 15.9 ms | 54.1, 5.6 ms |
+| frames > 33.3 ms after the first 10 s | nearly all | map 25/min, battle 68/min |
+| mapped peak / mimalloc allocated peak | 405 / 230 MB | 1061 / 571 MB |
+| malloc in use on the map / 2D surfaces | 133 MB / 159 | 394 MB / 360 |
+
+Where the gap is (PC, JSC on system malloc as on the PS4, `Malloc=1`): with `JSC_useJIT=0` JSC's
+malloc follows QuickJS's (298 vs 283, 397 vs 393 MB); with the Baseline JIT alone (DFG off) it is as
+high as with all tiers. It is garbage a full collection frees (436 MB after one, 640 before), but
+JSC does not count it, and on a map JSC allocates little in its own heap, so it seldom collects;
+nor does anything here run JSC's incremental sweeper (its timer needs a run loop we do not turn).
+
+What was tried (PC, peak malloc in use, mz-bench mz-visu; update times unchanged in all):
+
+| | peak |
+|---|---|
+| default | 657 MB |
+| `JSC_forceRAMSize` 512 MB | 560 MB |
+| `MVMZ_JSC_MALLOC_GC=64` (a concurrent full collection per 64 MB of malloc growth) | 610 MB |
+| `MVMZ_JSC_IDLE=4` (JSC's idle work: `performOpportunisticallyScheduledTasks` before present) | 632 MB |
+| both, 32 MB budget | 545 MB |
+| a blocking full collection every 300 frames (the floor; ~250 ms each on the PS4) | 439 MB |
+
+Run M: the JSC app with the cap, the 32 MB budget and idle work together on the console.

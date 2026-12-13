@@ -291,6 +291,87 @@ double mvmz_ps4_mi_allocated_mb(void);   // alloc_check.c: mimalloc's allocated 
 #endif
 static int g_mem_log_gc;   // MVMZ_MEM_LOG_GC=1: a full collection first, to see what is live
 
+static double malloc_in_use_mb(void)
+{
+#ifdef __GLIBC__
+    struct mallinfo2 mi = mallinfo2();
+    return (mi.uordblks + mi.hblkhd) / 1048576.0;
+#elif defined(MVMZ_PS4)
+    return mvmz_ps4_mi_allocated_mb();
+#else
+    return -1;
+#endif
+}
+
+// ---- JSC: a malloc budget (MVMZ_JSC_MALLOC_GC=<MB>). The Baseline JIT leaves garbage in malloc
+// that JSC does not count (run L: with the JIT off JSC's malloc matches QuickJS's; with it, +100 to
+// +300 MB until a full collection), and on a map JSC allocates so little in its own heap that it
+// seldom collects. When malloc has grown by the budget since the last such collection, a full
+// collection is started on JSC's collector thread (concurrent: the game thread goes on).
+#ifdef MVMZ_JS_JSC
+void mjs_jsc_collect_async(mjs_ctx *ctx);
+void mjs_jsc_idle(mjs_ctx *ctx, double ms);
+
+// MVMZ_JSC_IDLE=<ms>: JSC's idle-time work (collections it estimates will fit, then sweeping)
+// before present, for at most <ms> and only in what is left of the frame's 16.7 ms after the JS
+// and a reserve for present's own work (MVMZ_JSC_IDLE_RESERVE, 4 ms)
+static double g_idle_cap, g_idle_reserve = 4, g_idle_sum, g_idle_max;
+static int g_idle_n, g_idle_skipped;
+
+static void jsc_idle(mjs_ctx *ctx, double js_ms, int frame)
+{
+    if (g_idle_cap <= 0)
+        return;
+    double budget = 16.67 - js_ms - g_idle_reserve;
+    if (budget > g_idle_cap)
+        budget = g_idle_cap;
+    if (budget < 0.5) {
+        g_idle_skipped++;
+    } else {
+        double t0 = mvmz_mono_ms();
+        mjs_jsc_idle(ctx, budget);
+        double dt = mvmz_mono_ms() - t0;
+        g_idle_sum += dt;
+        g_idle_n++;
+        if (dt > g_idle_max)
+            g_idle_max = dt;
+    }
+    if (frame % 600 == 599) {
+        mvmz_log("jsc idle: %d frames, mean %.2f ms, max %.2f ms, %d frames without room", g_idle_n,
+                 g_idle_n ? g_idle_sum / g_idle_n : 0, g_idle_max, g_idle_skipped);
+        g_idle_sum = g_idle_max = 0;
+        g_idle_n = g_idle_skipped = 0;
+    }
+}
+static double g_malloc_gc_mb, g_malloc_base = -1;
+static int g_malloc_gc_frame = -1000000, g_malloc_gcs;
+
+static void malloc_budget(mjs_ctx *ctx, int frame)
+{
+    if (g_malloc_gc_mb <= 0 || frame % 30)
+        return;
+    double m = malloc_in_use_mb();
+    if (m < 0)
+        return;
+    if (frame - g_malloc_gc_frame < 120) {   // a collection is under way: the base is the lowest since
+        if (m < g_malloc_base)
+            g_malloc_base = m;
+        return;
+    }
+    if (g_malloc_base < 0 || m < g_malloc_base)
+        g_malloc_base = m;
+    if (m > g_malloc_base + g_malloc_gc_mb) {
+        g_malloc_gcs++;
+        if (g_malloc_gcs <= 20 || g_malloc_gcs % 20 == 0)
+            mvmz_log("gc: malloc %.0f MB, %.0f over the base: concurrent full collection %d (frame %d)", m,
+                     m - g_malloc_base, g_malloc_gcs, frame);
+        mjs_jsc_collect_async(ctx);
+        g_malloc_gc_frame = frame;
+        g_malloc_base = m;
+    }
+}
+#endif
+
 static void mem_log(mjs_ctx *ctx, int frame)
 {
     double gc_ms = -1;
@@ -300,13 +381,7 @@ static void mem_log(mjs_ctx *ctx, int frame)
         gc_ms = mvmz_mono_ms() - t0;
     }
     double heap = mjs_heap_bytes(ctx) / 1048576.0, extra = mjs_heap_extra_bytes(ctx) / 1048576.0;
-    double tex = mvmz_webgl_stats.tex_live / 1048576.0, mall = -1;
-#ifdef __GLIBC__
-    struct mallinfo2 mi = mallinfo2();
-    mall = (mi.uordblks + mi.hblkhd) / 1048576.0;
-#elif defined(MVMZ_PS4)
-    mall = mvmz_ps4_mi_allocated_mb();
-#endif
+    double tex = mvmz_webgl_stats.tex_live / 1048576.0, mall = malloc_in_use_mb();
     long prot = -1;
 #ifdef MVMZ_JS_JSC
     prot = (long)mjs_jsc_protected_count(ctx);
@@ -669,6 +744,16 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     mjs_set_rejection_tracker(ctx, promise_rejection_tracker);
     mvmz_log("runtime: %s, game %s%s", mjs_engine_name(), g_index_dir, cfg->virtual_clock ? ", virtual clock" : "");
     g_mem_log = getenv("MVMZ_MEM_LOG") ? atoi(getenv("MVMZ_MEM_LOG")) : 0;
+#ifdef MVMZ_JS_JSC
+    g_malloc_gc_mb = getenv("MVMZ_JSC_MALLOC_GC") ? atof(getenv("MVMZ_JSC_MALLOC_GC")) : 0;
+    g_malloc_base = -1;
+    g_malloc_gc_frame = -1000000;
+    g_malloc_gcs = 0;
+    g_idle_cap = getenv("MVMZ_JSC_IDLE") ? atof(getenv("MVMZ_JSC_IDLE")) : 0;
+    g_idle_reserve = getenv("MVMZ_JSC_IDLE_RESERVE") ? atof(getenv("MVMZ_JSC_IDLE_RESERVE")) : 4;
+    g_idle_sum = g_idle_max = 0;
+    g_idle_n = g_idle_skipped = 0;
+#endif
     g_mem_log_gc = getenv("MVMZ_MEM_LOG_GC") && atoi(getenv("MVMZ_MEM_LOG_GC")) > 0;
     if (sampler_install(ctx) && getenv("MVMZ_SAMPLE_SLOW"))   // MVMZ_SAMPLE set
         g_sample_slow = atof(getenv("MVMZ_SAMPLE_SLOW"));
@@ -774,6 +859,9 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
             g_sample_frames = 0;
         }
         mjs_leave(ctx);   // JSC: pending microtasks run here; its collector may go on while we wait
+#ifdef MVMZ_JS_JSC
+        jsc_idle(ctx, mvmz_mono_ms() - frame_start, frame);
+#endif
         if (pf->present)
             present_ms = pf->present();
         mjs_enter(ctx);
@@ -787,6 +875,9 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
         }
         if (g_mem_log > 0 && frame % g_mem_log == 0)
             mem_log(ctx, frame);
+#ifdef MVMZ_JS_JSC
+        malloc_budget(ctx, frame);
+#endif
         mvmz_stats_frame(frame_start, js_ms, present_ms);
         gc_scene_change(ctx);
         gc_tex_budget(ctx);
