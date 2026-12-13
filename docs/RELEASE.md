@@ -2,9 +2,10 @@
 
 Checklist for each GitHub release of the PS4 package:
 
-1. Build from the release commit: `scripts/build-ps4.sh` (with `--jsc` once the app runs on
-   JavaScriptCore: it also builds libc++, libunwind and ICU from the pinned sources), then
-   `scripts/make-pkg.sh app` (or `app-jsc`).
+1. Build from the release commit: `scripts/build-ps4.sh --jsc` (it also builds libc++, libunwind
+   and ICU from the pinned sources), then `scripts/make-pkg.sh app`: the app with both engines
+   (JavaScriptCore where the JIT works, QuickJS otherwise; docs/JSC-STUDY.md §14.8). It must say
+   "make-pkg: app with both engines".
 2. **Release scan, must pass (exit 0):**
    `scripts/release-scan.sh ~/ps4/out/pkg/<the release pkg(s)> build-ps4/eboot.bin out/mvmz-ps4-<version>-sources.tar.xz`
    It extracts each pkg with PkgTool (its content is encrypted, so `strings` on the .pkg sees only

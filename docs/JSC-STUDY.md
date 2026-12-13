@@ -841,3 +841,57 @@ Seven concurrent full collections (five while the map loaded and warmed up); idl
 a frame on average, up to 8 ms (an eden collection JSC estimated would fit). Memory down by
 ~120 MB; slow frames mixed (map +8 per minute, battle -9), within what single runs vary by (runs
 J and K: +-3 per minute on the trial) or near it. The settings stay off by default until decided.
+**Decided (user, 2026-12-14): on by default.** `JSC_forceRAMSize` 512 MB and the JIT pool size
+(96 MB) are set by `jsc_default_options` (mvmz_js_jsc.cpp) unless the environment already names
+them; the 32 MB malloc budget and idle work (cap 4 ms) are the runtime's defaults (runtime.c);
+`MVMZ_JSC_MALLOC_GC=0` / `MVMZ_JSC_IDLE=0` turn them off. During play in run M the map ran 56.7-59.7
+fps and the battle 51.7-56.3 fps; the frames under 10 fps are map loads. The isolated 40-65 ms
+frames during play (no load) are noted in STATUS as low priority; not hunted for now.
+
+### 14.8 One app, both engines; the compatibility pass (2026-12-14)
+
+**One package.** `scripts/build-ps4.sh --jsc` builds the app with both engines (`mvmz_app_jsc`,
+`MVMZ_DUAL_ENGINE`); `scripts/make-pkg.sh app` packs it when it is built (`MVMZ_PKG_ENGINES=quickjs`
+packs the QuickJS-only app). The bindings, loop and runtime are compiled twice: QuickJS in the
+`mvmz_runtime` archive, JSC in the `jsc_runtime`/`jsc_webgl` objects with `MVMZ_JS_JSC`, whose
+exported names differ (`mjs_jsc_*`, `mvmz_jsc_runtime_*`, `mvmz_jsc_loop_*`,
+`mvmz_audio_jsc_set_device`). `cmake/check-engines.sh` fails the link if the two define a global
+name in common (else the linker would quietly take the archive's copy). The launcher reaches the
+engine through `src/js/engine.h` (`mvmz_engine_quickjs`, `mvmz_engine_jsc`).
+
+**Choosing the engine.** At start-up (after the GL) `mvmz_ps4_jit_probe` (platform/ps4/jitprobe.c,
+run 3's execmem probe) maps 16 KB read-write-execute, writes `mov eax, 42; ret` and calls it, with
+SIGSEGV/SIGBUS/SIGILL caught. A marker file (`jit-probe.running`) is written first: if the system
+kills the process instead of signalling, the next start finds it, renames it `jit-probe.failed`,
+says so on screen once and never probes again (delete the file to probe again). At game start the
+engine is launch.txt's `engine`, else the game's setting, else the global one (in-game menu, "JS
+engine": Auto / QuickJS / JavaScriptCore; settings.ini and settings/<game>.ini `engine=`). Auto and
+JavaScriptCore run JSC only if the probe passed; then, on the game's thread, JSC itself is asked
+whether its JIT is on (`mjs_jsc_jit_available`: JSC turns the JIT off if it cannot reserve its
+pool). Either check failing runs QuickJS and logs why (a notice too when JSC was chosen by hand):
+JSC without its JIT is slower than QuickJS and never runs on purpose. The log names the engine
+("launcher: engine ...", "JavaScriptCore's JIT is on").
+
+**Compatibility pass (PC).** `tests/scenarios/compat.js` drives a game through title, New Game, the
+map (a walk), the menu and the item list, a save to the highest empty slot, a battle (troop 1, or the
+first with members; nobody falls; OK every 10 frames for 600 frames), audio (the mixer's buffers and
+frames, a sound effect), back to the title, Continue and load, then removes its save. Each step logs
+`COMPAT <step> <json>`; Math.random is seeded and the clock virtual, so two engines must log the
+same lines. Results:
+
+| game | QuickJS | JSC | mz-bench checksums (map; battle), both engines |
+|---|---|---|---|
+| mv-coffin | all steps (no troop: battle skipped) | the same lines | 12,11,5384,1891; none |
+| mv-yep | all steps | the same lines | 17,25,8906,926; 2699498,41787,input,1 |
+| plain MZ | all steps | the same lines | 17,25,8906,930; 2698524,3610946,action,2 |
+| mz-visu | all steps | the same lines | 16,24,8906,930; 2605061,41877,action,2 |
+
+One difference was found, and it was QuickJS's: YEP_ItemCore sorts independent items with a
+comparator that answers 1 for equal keys both ways. V8 (NW.js) and JSC keep such items in their
+order (3041...3050); QuickJS's quicksort scrambled them in the item list. Fixed for QuickJS by
+patches/quickjs-bellard/0006 (a stable merge sort that moves an element ahead only when it compares
+below, as V8's TimSort does); `tests/js/array-sort.js` checks it against V8's results.
+Scenario notes: YEP_SaveCore's load screen has a Load/Delete menu and a confirmation that loads
+after a timer (the scenario answers each once); runs must not share a game folder at the same time
+(MV/MZ save inside it).
+

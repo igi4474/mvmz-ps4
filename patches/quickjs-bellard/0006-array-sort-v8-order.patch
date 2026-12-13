@@ -1,0 +1,67 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -43314,6 +43314,47 @@
+     return 0;
+ }
+ 
++/* mvmz-ps4: a stable merge sort that moves an element ahead of an earlier one only when the
++   comparison of the later with the earlier is negative, as V8's TimSort (NW.js) does. Games carry
++   comparators that answer 1 for equal keys both ways (YEP_ItemCore's independent items): V8 keeps
++   such items in their order, rqsort scrambled them. */
++static void js_array_merge_sort(ValueSlot *a, size_t n, ValueSlot *tmp, struct array_sort_context *psc)
++{
++    size_t i, j, lo, mid, hi, w;
++    ValueSlot x;
++
++    /* runs of 8 by insertion */
++    for (lo = 0; lo < n; lo += 8) {
++        hi = lo + 8 < n ? lo + 8 : n;
++        for (i = lo + 1; i < hi; i++) {
++            x = a[i];
++            for (j = i; j > lo && js_array_cmp_generic(&x, &a[j - 1], psc) < 0; j--)
++                a[j] = a[j - 1];
++            a[j] = x;
++        }
++    }
++    for (w = 8; w < n; w *= 2) {
++        for (lo = 0; lo + w < n; lo += 2 * w) {
++            mid = lo + w;
++            hi = mid + w < n ? mid + w : n;
++            /* already in order: nothing to merge */
++            if (js_array_cmp_generic(&a[mid], &a[mid - 1], psc) >= 0)
++                continue;
++            memcpy(tmp, a + lo, w * sizeof(*a));
++            i = 0, j = mid;
++            size_t k = lo;
++            while (i < w && j < hi) {
++                if (js_array_cmp_generic(&a[j], &tmp[i], psc) < 0)
++                    a[k++] = a[j++];
++                else
++                    a[k++] = tmp[i++];
++            }
++            while (i < w)
++                a[k++] = tmp[i++];
++        }
++    }
++}
++
+ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+                              int argc, JSValueConst *argv)
+ {
+@@ -43359,7 +43400,15 @@
+         array[pos].pos = i;
+         pos++;
+     }
+-    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
++    if (pos > 8) {
++        ValueSlot *tmp = js_malloc(ctx, pos * sizeof(*tmp));   /* a left run: less than pos */
++        if (!tmp)
++            goto exception;
++        js_array_merge_sort(array, pos, tmp, &asc);
++        js_free(ctx, tmp);
++    } else {
++        js_array_merge_sort(array, pos, NULL, &asc);
++    }
+     if (asc.exception)
+         goto exception;
+ 

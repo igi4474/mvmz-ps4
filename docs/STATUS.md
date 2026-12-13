@@ -394,3 +394,22 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
 - libunwind 18 from the pinned LLVM (the prebuilt one held local paths); `scripts/release-scan.sh`
   (docs/RELEASE.md step 2) fails a release on any local path, user name or private address in the
   pkgs, eboots or source archive; its private patterns live in ~/.config/mvmz-ps4 (not in git).
+
+### HANDOFF 2026-12-14 — one app with both engines; compatibility pass on PC; start here
+- docs/JSC-STUDY.md §14.7 (end) and §14.8. JSC's memory settings are on by default (heap sized
+  for 512 MB, 32 MB malloc budget, idle work up to 4 ms before present).
+- One package, both engines: `build-ps4.sh --jsc` + `make-pkg.sh app` (MVMZ00001). Start-up JIT
+  probe (`jit-probe.running` / `.failed` markers in /data/mvmz-ps4); engine per game or global in
+  the in-game menu ("JS engine"), launch.txt `engine` and `then@<engine> <game>`. JSC runs only
+  with its JIT; otherwise QuickJS, logged.
+- Compatibility pass on PC (`tests/scenarios/compat.js`): mv-coffin, mv-yep, plain MZ and mz-visu
+  log the same steps on both engines (start, New Game, map, menu, items, save, battle, audio,
+  load); mz-bench checksums equal. One difference, QuickJS's: Array.prototype.sort with an
+  inconsistent comparator (YEP_ItemCore), fixed by quickjs patch 0006.
+- Release scan clean on the new pkg and both eboots (libunwind from the pinned LLVM since
+  2026-12-13).
+- **Low priority (user, 2026-12-14):** isolated 40-65 ms frames during play on JSC (no load; run M:
+  map ~30 a minute, battle ~60 a minute counting loads). The periodic-spike hunt is dropped for
+  now; the frames under 10 fps are map loads, which do not matter (black-screen hitches).
+- Next: the console compatibility run (launch.txt queue, 4 games x 2 engines), then the
+  first public alpha list.
