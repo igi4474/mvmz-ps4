@@ -572,3 +572,58 @@ that plus numbers and `undefined` read and written inline (a `JSValueRef` is the
 `(ctx, function, this, argc, argv, exception)` shape, which the trampoline calls), with the value
 helpers (`to number`, `undefined`, private pointer) inline; the JSC build registers them through
 the trampoline, never through `JSObjectMakeFunctionWithCallback`.
+
+### 14.3 Engine layer, WebGL on JSC, and the checkpoint (run H, console, 2026-12-13)
+
+**Engine layer** (`src/js/mvmz_js.h`, commit ef149e3). The bindings use one header. On QuickJS it
+maps inline onto the calls they made before (`src/js/mvmz_js_qjs.c` for classes): screenshots of
+mz-visu byte-identical to the old binding, ctest green. On JSC (`src/js/mvmz_js_jsc.cpp`):
+- natives are `JSNativeStdFunction`s that keep JSC's lock and read the call frame (§14.2);
+  numbers, booleans, null and undefined are encoded and read inline;
+- our objects are plain JSC objects (`MvmzObject`, a `JSDestructibleObject` holding the opaque
+  pointer and class id), not the C API's class objects: those set `ProhibitsPropertyCaching`, so
+  every `gl.method` lookup on them would miss the JIT's inline caches;
+- stored references (`mjs_ref`: WebGL's binding shadows, the canvas) are protected values; a
+  rebind of the same object costs nothing. A context and its canvas reference each other through
+  a protected value, so contexts live as long as their VM (as on a page);
+- finalizers may run outside a WebGL call, so the GL objects of collected WebGL objects are deleted
+  at the next WebGL call, and at the end of a JSC runtime;
+- the JSC side has its own symbol names (`mjs_jsc_*`, `mvmz_webgl_jsc_*`), so one program links
+  both engines (the fallback of §6 can be a run-time choice).
+
+`src/webgl/webgl.c` and `spike/render.c` compile once per engine. The JSC trial's render mode
+(`MVMZ_TRIAL_RENDER=1`) runs mz-bench with the real binding and real image decoding on both
+engines (Canvas 2D, audio: no-op on both). PC: same checksums, and the map and battle frames are
+byte-identical between QuickJS and JSC.
+
+**Full frame** (`spike/fullframe.c`): per measured frame, the frame loop (tasks + one update +
+render) + one more update + present, i.e. a 30 fps frame with two updates. On the PS4 the
+present is a swap with interval 0, which waits only when the GPU is behind.
+
+Run H, mz-visu, two runs per engine (both runs agree within 1 ms; ms):
+
+| full frame | QuickJS map | JSC map | QuickJS battle | JSC battle |
+|---|---|---|---|---|
+| mean | 76.7 | **22.2 / 21.9** | 57.5 | **23.2 / 22.5** |
+| p50 | 67.6 | **21.3** | 50.1 | **20.5** |
+| p90 | 107.2 | **21.9** | 78.7 | **26.6-26.9** |
+| p99 | 116 | 36-41 | 200 | 70-72 |
+| frames > 28 ms | 600 of 600 | 16-23 of 600 | 900 of 900 | 58-79 of 900 |
+| frames > 33.3 ms | 600 | 13-15 (2-2.5 %) | 900 | 27-38 (3-4 %) |
+| update (×2) | 27.0 | 5.0-5.1 | 14.7 | 5.3-5.7 |
+| render (JS + GL calls) | 22.4 | 3.7 | 28.0 | 6.1 |
+| present | 0.07 | 8.1 | 0.07 | 5.7 |
+
+- JSC: update 5.4× and render 6× faster than QuickJS on the console; whole run 47 s against 113 s.
+- With JSC the CPU side outruns the GPU: present now waits 6-8 ms for the GPU (QuickJS never
+  waits). Two updates + render on the CPU are ~14-17 ms; the full-frame figure, which adds the
+  wait, is the conservative one.
+- **Checkpoint: met for the steady state** (mean, p50 and p90 under 28 ms on map and battle). The
+  tail is not: 2-4 % of frames over 33 ms. JSC's log puts JIT compiles (and some GCs) in those
+  frames; most fall in the first frames of a phase (warm-up) and around the scene change to the
+  battle (a black-screen transition). To follow up with the real app.
+- Memory, JSC run with rendering: 930 MB of flexible mappings (budget ~1.68 GB, §13.5), JIT pool
+  96 MB (12 MB used), mimalloc 496 MB allocated at peak (decoded images live in ArrayBuffers that
+  JSC frees later than QuickJS: JS heap 100 MB plus 78 MB "extra"). QuickJS run: 546 MB mapped.
+- GL errors: one `GL_INVALID_VALUE` per run on both engines (also on QuickJS), one
+  `GL_INVALID_OPERATION` in the first JSC run; logged once each, not yet traced.
