@@ -1,5 +1,27 @@
 # STATUS
 
+## Later (agreed with the user; not before the first alpha unless asked)
+
+- **Video playback** (2026-12-14). Today a `<video>` reports loaded, then ended, so "Play Movie"
+  cutscenes are skipped silently (DESIGN 5.11). Seen in mv-chasm: 8 movies, VP8 816x624 24 fps +
+  Opus 48 kHz stereo, 19-62 s. Plan, about 3-5 days:
+  - WebM demuxing with nestegg (ISC), VP8/VP9 with libvpx (BSD, x86 SIMD built), Opus with
+    libopus (BSD), Vorbis with our libvorbis. Pinned in fetch-deps; prefix map; source archive and
+    release scan.
+  - Decoding on a background thread a few frames ahead. Audio as a mixer stream with the video's
+    volume; the audio clock picks the frame.
+  - In present, the three colour planes as GL textures, converted by a shader, drawn over the game
+    at the screen's scaling; rotating texture sets (Piglet upload hazard).
+  - Real `<video>` element: src (files and `blob:`), load/play/pause, currentTime, volume, size,
+    loadeddata/ended/error. Paused with the in-game menu. canPlayType('video/webm') once it works.
+  - Tests: a generated clip (libvpx's encoder) on PC, a compat-scenario step, mv-chasm on the console.
+  - Risk: VP9 at 1080p on the Jaguar cores, so measure before promising it.
+  - Later still: video as a WebGL texture (plugins); `.mp4`/H.264-only games (system decoder or a
+    software one).
+- **Isolated 40-65 ms frames during play on JSC** (2026-12-14): the periodic-spike hunt (STATUS
+  HANDOFF 2026-12-14).
+- **Scene and map change hitches** (black screen while loading): not a priority.
+
 ## HANDOFF (read first)
 
 - **Latest:** Ultrareview checkpoint 1 fixed, PS4 app on the runtime built (2026-12-11); next the
