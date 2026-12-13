@@ -500,7 +500,7 @@ under the 33 ms of 30 fps), map and battle. Only then do Canvas 2D, NW.js and au
 the engine layer with QuickJS behind it; WebGL on it; JSC behind it; the console checkpoint. The
 build and source-archive work runs alongside. Pushed after each session.
 
-### 14.1 Source archive for releases (plan)
+### 14.1 Source archive for releases (plan; done, §14.4)
 
 - `scripts/make-source-archive.sh <version>` writes `mvmz-ps4-<version>-sources.tar.xz`: this repo
   at the release tag (`git archive`), plus each third-party source exactly as the build fetched it
@@ -627,3 +627,59 @@ Run H, mz-visu, two runs per engine (both runs agree within 1 ms; ms):
   JSC frees later than QuickJS: JS heap 100 MB plus 78 MB "extra"). QuickJS run: 546 MB mapped.
 - GL errors: one `GL_INVALID_VALUE` per run on both engines (also on QuickJS), one
   `GL_INVALID_OPERATION` in the first JSC run; logged once each, not yet traced.
+
+### 14.4 Reproducible build, source archive, image memory, ports (2026-12-13)
+
+**Build from a clean checkout.** JSC is part of the repository's normal build:
+
+- `scripts/fetch-deps.sh --jsc` fetches WebKit (tag webkitgtk-2.54.4, commit 9b6e0c31), LLVM
+  (llvmorg-18.1.3, c13b7485) as sparse partial clones of only the folders the build reads, and
+  ICU 78.3's release archives (SHA-512 as published); pins are checked, our patches
+  (`patches/webkit`, `patches/libcxx`) applied to a clean tree, and left alone when already
+  applied (so builds do not start over).
+- `scripts/build-jsc.sh ps4|pc` builds libc++ 18, ICU (trimmed data) and JSC into
+  `build-jsc-<target>/`; each part has a stamp (its pin, patches, toolchain files and the
+  function that builds it) and is rebuilt only when one changes. `scripts/build-ps4.sh --jsc`
+  runs it (and SDL2 on the first build) and passes the three folders to CMake.
+- Checked from a fresh clone with an empty source folder: fetch 47 s, build ~25 min (16 threads),
+  both eboots built. The spike scripts (`spike/jsc/build-*.sh`) are gone; their toolchain files
+  are in `cmake/jsc/`.
+- Change: JSC now compiles against our ICU's headers. Before, it compiled against PacBrew's
+  (`UCONFIG_NO_FORMATTING`) and linked ours.
+
+**Source archive.** `scripts/make-source-archive.sh <version>` writes
+`out/mvmz-ps4-<version>-sources.tar.xz` (72.6 MB): the repository at the release commit, every
+third-party tree the PS4 build compiles, unpatched, at its pin (`.mvmz-pin` files; WebKit and
+LLVM only the folders the build reads), the ICU archives, and `SOURCES.md` (component, upstream,
+pin, licence, our patches, how to build). The build scripts accept these trees without git.
+`--check <archive>` unpacks it in a new folder and builds the app and the JSC trial from it; it is
+run without network (`unshare -rn`).
+
+**Image memory and the collector.** Images and canvases already hold their pixels in ArrayBuffers
+(decoded images, canvas surfaces, getImageData), which JSC counts by itself: run H's "extra 78
+MB". Not counted were GL storage (textures, buffers, renderbuffers) and decoded audio. The layer
+now has `mjs_set_extra_memory(obj, bytes)`: on JSC the growth is reported as allocated and the
+total as visited when the object is marked (`MvmzObject` got a visitChildren), as WebCore does
+for its own objects; on QuickJS it does nothing (refcounting frees them). The WebGL binding
+reports texture level-0 storage, buffers (GL storage and our copy) and renderbuffers; audio
+reports each decoded buffer's PCM. `MVMZ_JSC_EXTRA_MEMORY=0` turns it off for comparisons.
+mz-visu before/after: run I (below). mv-coffin cannot run in the headless JSC harness (it needs
+NW.js's `Buffer`): its comparison comes with the app on JSC.
+
+**Slow frames.** mz-bench now also reports its warm-up frames, and `SLOWFRAMES` splits each
+phase's frames over 33.3 ms into the first 10 s of game time (a 30 fps game: a frame lasts
+max(full frame, 33.3 ms)) and the rest, with the rest's rate per minute and the first late ones
+listed. Run I uses phases of 2700 frames (90 s).
+
+**Ports to the engine layer.** Canvas 2D (`c2d.c`), audio (`audio_js.c`), NW.js (`fs`, `zlib`,
+`hash`, `lzstring`), image decoding and text now compile for both engines (the JSC side as
+`spike/jsc_runtime`, not linked yet); QuickJS stays the default build and ctest passes. Layer
+notes: values kept across calls by worker jobs are refs; `mjs_get_bytes_kept` for pointers kept
+beyond the call (a small JSC typed array's bytes move when a script first reads its `.buffer`);
+`mjs_to_utf16` for lz-string. Left for the app on JSC: the loop (`loop.c`), the runtime host
+(`runtime.c`: context set-up, eval, the virtual clock, the watchdog, promise rejections, memory
+statistics), `jshost.c`, `sampler.c`, `strres.c`.
+
+**Before JSC ships in the app:** the JSC trial binary holds two local paths, from the toolchain's
+prebuilt libunwind (assert strings); the app's eboot has none.
+
