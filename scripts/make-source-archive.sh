@@ -117,7 +117,7 @@ export MVMZ_DEPS_SRC=\$PWD/deps
 cd mvmz-ps4
 scripts/fetch-deps.sh --jsc      # checks the pins and applies our patches
 scripts/build-deps-ps4.sh        # SDL2
-scripts/build-ps4.sh --jsc       # libc++, ICU, JavaScriptCore, then the app
+scripts/build-ps4.sh --jsc       # libc++, libunwind, ICU, JavaScriptCore, then the app
 scripts/make-pkg.sh app          # needs PkgTool and the OpenOrbis piglet sample's modules
 \`\`\`
 EOF
@@ -126,3 +126,5 @@ tar -C "$W" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "
   -cf - "$NAME" | xz -T0 -6 > "$OUT/$NAME.tar.xz"
 ls -la "$OUT/$NAME.tar.xz"
 sha256sum "$OUT/$NAME.tar.xz"
+# nothing from this machine in it (docs/RELEASE.md)
+"$HERE/scripts/release-scan.sh" "$OUT/$NAME.tar.xz"

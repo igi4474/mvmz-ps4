@@ -704,9 +704,10 @@ heap ~350-420 MB: decoded images in ArrayBuffers wait for JSC's collector, which
 plenty of RAM sets a large budget). Reporting GL storage changed little there (peak 784 vs 795 MB,
 24 vs 25 collections); the console (run I, and the app on JSC) decides, since JSC sizes its heap
 from the machine's RAM.
-Before a release with JSC: the app on JSC links the toolchain's prebuilt libunwind, which holds two
-local paths (assert strings); build libunwind from the pinned LLVM (already fetched) instead.
+libunwind: the toolchain's prebuilt libunwind (12) held two local paths in assert strings; the JSC
+binaries now link libunwind 18 built by `build-jsc.sh` from the pinned LLVM (bare-metal mode, the
+same `__eh_frame_*` symbols, prefix map), and `scripts/release-scan.sh` checks every release
+(docs/RELEASE.md).
 
-**Before JSC ships in the app:** the JSC binaries (trial, app on JSC) hold two local paths, from
-the toolchain's prebuilt libunwind (assert strings); the QuickJS app's eboot has none.
+Local paths in the JSC binaries (from the toolchain's prebuilt libunwind): fixed, see below.
 

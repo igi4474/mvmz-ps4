@@ -17,7 +17,7 @@ if [ "${1:-}" = --jsc ]; then
   shift
   "$HERE/scripts/build-jsc.sh" ps4
   JB="${MVMZ_JSC_BUILD:-$HERE/build-jsc-ps4}"
-  set -- -DMVMZ_JSC_DIR="$JB/jsc" -DMVMZ_LIBCXX="$JB/libcxx" -DMVMZ_ICU="$JB/icu" "$@"
+  set -- -DMVMZ_JSC_DIR="$JB/jsc" -DMVMZ_LIBCXX="$JB/libcxx" -DMVMZ_LIBUNWIND="$JB/libunwind" -DMVMZ_ICU="$JB/icu" "$@"
 fi
 cmake -S "$HERE" -B "$B" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$OO/cmake/ps4.cmake" -DCMAKE_BUILD_TYPE=Release "$@" > /dev/null
 ninja -C "$B"

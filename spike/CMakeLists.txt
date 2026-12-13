@@ -39,6 +39,7 @@ endif()
 # JSC trial (docs/JSC-STUDY.md §11): mz-bench headless on QuickJS and JavaScriptCore in one program.
 # Built only with -DMVMZ_JSC_DIR=<JavaScriptCore build dir> (scripts/build-jsc.sh ps4|pc;
 # scripts/build-ps4.sh --jsc passes all three); JSC, WTF, ICU and (PS4) libc++ 18 are not yet part of the app.
+set(MVMZ_LIBUNWIND "" CACHE PATH "libunwind 18 install dir (scripts/build-jsc.sh ps4)")
 set(MVMZ_JSC_DIR "" CACHE PATH "JavaScriptCore build dir for the JSC trial (empty: not built)")
 set(MVMZ_LIBCXX "" CACHE PATH "PS4: libc++ 18 install dir (scripts/build-jsc.sh ps4)")
 set(MVMZ_ICU "" CACHE PATH "PS4: ICU install dir with formatting (scripts/build-jsc.sh ps4)")
@@ -97,13 +98,20 @@ if(MVMZ_JSC_DIR)
     if(NOT MVMZ_LIBCXX OR NOT MVMZ_ICU)
       message(FATAL_ERROR "MVMZ_JSC_DIR on the PS4 needs MVMZ_LIBCXX (libc++ 18) and MVMZ_ICU")
     endif()
+    # libunwind 18 from scripts/build-jsc.sh (the toolchain's prebuilt one holds local paths)
+    if(MVMZ_LIBUNWIND)
+      set(JSC_UNWIND ${MVMZ_LIBUNWIND}/lib/libunwind.a)
+    else()
+      message(WARNING "MVMZ_LIBUNWIND not set: linking the toolchain's libunwind (not for releases)")
+      set(JSC_UNWIND unwind)
+    endif()
     # PacBrew's PS4 ICU lacks formatting (UCONFIG_NO_FORMATTING): our own build, same version
     # jsc_cpus.c: CPU masks of the game thread and of every thread JSC starts (pthread_create wrapped)
     target_sources(jsc_trial PRIVATE jsc/jsc_cpus.c)
     target_link_options(jsc_trial PRIVATE "LINKER:--wrap=pthread_create")
     target_link_libraries(jsc_trial PRIVATE spike_lib mvmz_ps4 ${JSC_LIBS} ${MVMZ_ICU}/lib/libicui18n.a
                           ${MVMZ_ICU}/lib/libicuuc.a ${MVMZ_ICU}/lib/libicudata.a ${MVMZ_LIBCXX}/lib/libc++.a
-                          ${MVMZ_LIBCXX}/lib/libc++abi.a unwind)
+                          ${MVMZ_LIBCXX}/lib/libc++abi.a ${JSC_UNWIND})
   else()
     # the JSC archives refer to each other both ways (the PS4 link rule groups everything already)
     target_link_libraries(jsc_trial PRIVATE spike_lib "$<LINK_GROUP:RESCAN,${JSC_LIBS}>" icui18n icuuc icudata stdc++ atomic dl pthread m)
@@ -124,7 +132,7 @@ if(MVMZ_JSC_DIR)
     target_link_options(mvmz_app_jsc PRIVATE "LINKER:--wrap=pthread_create")
     target_link_libraries(mvmz_app_jsc PRIVATE mvmz_ui mvmz_runtime mvmz_ps4 ${JSC_LIBS} ${MVMZ_ICU}/lib/libicui18n.a
                           ${MVMZ_ICU}/lib/libicuuc.a ${MVMZ_ICU}/lib/libicudata.a ${MVMZ_LIBCXX}/lib/libc++.a
-                          ${MVMZ_LIBCXX}/lib/libc++abi.a unwind m)
+                          ${MVMZ_LIBCXX}/lib/libc++abi.a ${JSC_UNWIND} m)
   endif()
   if(NOT PS4)
     add_executable(mvmz_jsc ${CMAKE_SOURCE_DIR}/src/platform/pc/main.c ${JSC_SHIM_OBJ}

@@ -391,4 +391,6 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   on the console (FTP was off).
 - Run I (JSC trial: slow frames split, GL storage reported vs not, GL error trace) is queued on the
   console (jsc-trial.txt, next, next2); logs jsc-trial-log-I1/I2/I3.txt.
-- Before a JSC release: libunwind from the pinned LLVM (the prebuilt one holds local paths).
+- libunwind 18 from the pinned LLVM (the prebuilt one held local paths); `scripts/release-scan.sh`
+  (docs/RELEASE.md step 2) fails a release on any local path, user name or private address in the
+  pkgs, eboots or source archive; its private patterns live in ~/.config/mvmz-ps4 (not in git).

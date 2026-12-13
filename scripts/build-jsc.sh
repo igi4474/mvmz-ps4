@@ -66,6 +66,24 @@ PY
 }
 
 # ---------------------------------------------------------------- ICU 78.3 (PS4)
+# libunwind 18 from the same LLVM checkout, static, bare-metal mode (frames found through the
+# __eh_frame_* symbols OpenOrbis' link.x defines), as the toolchain's own libunwind 12 is built; ours
+# is compiled with the prefix map (the toolchain's holds local paths in its assert strings)
+build_libunwind() {
+  local P="$B/libunwind" W="$B/libunwind-build"
+  local inputs=("$J/ps4-toolchain.cmake")
+  if up_to_date libunwind "${inputs[@]}"; then echo "libunwind: up to date"; return; fi
+  rm -rf "$P" "$W"
+  cmake -S "$SRC/llvm-project/runtimes" -B "$W" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$J/ps4-toolchain.cmake" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$P" \
+    -DLLVM_ENABLE_RUNTIMES=libunwind -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_STATIC=ON \
+    -DLIBUNWIND_IS_BAREMETAL=ON -DLIBUNWIND_ENABLE_THREADS=ON -DLIBUNWIND_INCLUDE_TESTS=OFF \
+    -DLIBUNWIND_INCLUDE_DOCS=OFF > "$B/libunwind-configure.log"
+  ninja -C "$W" install-unwind > "$B/libunwind-build.log"
+  mark_done libunwind "${inputs[@]}"
+  echo "libunwind: $P"
+}
+
 build_icu() {
   local W="$B/icu-build" P="$B/icu" X="$B/libcxx"
   local inputs=("$J/icu-filter.json" "$J/ps4-cc.sh" "$J/ps4-c++.sh" "$B/libcxx.stamp")
@@ -125,8 +143,8 @@ build_jsc() {
 }
 
 case "$TARGET" in
-  ps4) build_libcxx; build_icu; build_jsc
-       echo "cmake: -DMVMZ_JSC_DIR=$B/jsc -DMVMZ_LIBCXX=$B/libcxx -DMVMZ_ICU=$B/icu" ;;
+  ps4) build_libcxx; build_libunwind; build_icu; build_jsc
+       echo "cmake: -DMVMZ_JSC_DIR=$B/jsc -DMVMZ_LIBCXX=$B/libcxx -DMVMZ_LIBUNWIND=$B/libunwind -DMVMZ_ICU=$B/icu" ;;
   pc)  build_jsc
        echo "cmake: -DMVMZ_JSC_DIR=$B/jsc" ;;
   *) echo "build-jsc: target is ps4 or pc" >&2; exit 1 ;;
