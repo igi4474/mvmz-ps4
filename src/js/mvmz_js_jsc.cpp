@@ -38,6 +38,10 @@
 #include <string.h>
 #include <time.h>
 #include <wtf/DateMath.h>
+#include <wtf/RAMSize.h>
+extern "C" {
+#include "host/log.h"
+}
 
 #include "js/mvmz_js.h"
 
@@ -775,7 +779,15 @@ extern "C" mjs_ctx *mjs_new_engine(void)
     // is one reservation that counts against the PS4 process's mapping budget: 1 GB by default on
     // x86_64, 96 MB here (docs/JSC-STUDY.md §14.2: run G used 12 MB).
     setenv("JSC_jitMemoryReservationSize", "100663296", 0);
-    return reinterpret_cast<mjs_ctx *>(JSGlobalContextCreate(nullptr));
+    JSGlobalContextRef c = JSGlobalContextCreate(nullptr);
+    // the heap grows 2x per collection while under 25 % of this, 1.5x under 50 %, then 1.24x, and
+    // collects hard above 80 % (Heap.cpp); JSC_forceRAMSize replaces it
+    const char *force = getenv("JSC_forceRAMSize");
+    mvmz_log("jsc: JIT pool %.0f MB, heap sized for %.0f MB of RAM%s%s", atof(getenv("JSC_jitMemoryReservationSize")) / 1048576.0,
+             (force && atof(force) > 0 ? atof(force) : static_cast<double>(WTF::ramSize())) / 1048576.0,
+             force && atof(force) > 0 ? " (JSC_forceRAMSize; the system reports " : "",
+             force && atof(force) > 0 ? (std::to_string(WTF::ramSize() >> 20) + " MB)").c_str() : "");
+    return reinterpret_cast<mjs_ctx *>(c);
 }
 
 extern "C" void mjs_free_engine(mjs_ctx *ctx)

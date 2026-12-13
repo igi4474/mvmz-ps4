@@ -452,6 +452,8 @@ static int has_index(const char *folder)
 //   mem-limit        after the last game (and the probe): map and touch memory until the kernel
 //                    refuses, to find what the process really gets (memstat.c); may end the app
 //   mi <name> <n>    a mimalloc option, e.g. "mi purge_delay 0" (alloc_check.c lists the names)
+//   env <NAME> <v>   an environment variable for the run, e.g. "env JSC_forceRAMSize 1073741824"
+//                    (JSC reads its JSC_<option> variables when the engine starts)
 //   then <game>      when this game's test script ends, run <game> next with the same options: the
 //                    app rewrites launch.txt (first line <game>, a "queued" line) and restarts, so
 //                    each game starts in a fresh process; after the last one launch.txt is renamed
@@ -527,6 +529,11 @@ static void read_launch_file(void)
             g_mem_probe = 1;
         } else if (!strcmp(opt, "mem-limit")) {
             g_mem_limit = 1;
+        } else if (!strncmp(opt, "env ", 4) && strchr(opt + 4, ' ')) {
+            char name[64];
+            snprintf(name, sizeof name, "%.*s", (int)strcspn(opt + 4, " "), opt + 4);
+            setenv(name, strchr(opt + 4, ' ') + 1, 1);
+            mvmz_log("launcher: launch.txt: %s=%s", name, getenv(name));
         } else if (!strncmp(opt, "mi ", 3) && strchr(opt + 3, ' ')) {
             char name[64];
             snprintf(name, sizeof name, "%.*s", (int)strcspn(opt + 3, " "), opt + 3);
