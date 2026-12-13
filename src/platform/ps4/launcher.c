@@ -32,6 +32,7 @@
 #include "host/fileio.h"
 #include "host/log.h"
 #include "js/runtime.h"
+#include "js/stats.h"
 #include "platform/ps4/ps4.h"
 #include "ui/music.h"
 #include "ui/ui.h"
@@ -436,13 +437,22 @@ static int has_index(const char *folder)
 //   gc auto          QuickJS's own collection rule (default: policy "scene", runtime.h)
 //   upload-log KB    log each texture upload from an image or canvas of at least KB (and its file)
 //   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c)
+//   mem-probe        after the game: how the kernel hands out memory (memstat.c); not queued
+//   then <game>      when this game's test script ends, run <game> next with the same options: the
+//                    app rewrites launch.txt (first line <game>, a "queued" line) and restarts, so
+//                    each game starts in a fresh process; after the last one launch.txt is renamed
+//                    to launch.txt.off and the app opens on the game list again
 //   swap-probe       before the game: frames with a fixed CPU load (10, 15, 17, 20 ms), the frame
 //                    rate each gets through the swap (does a frame just over 16.7 ms drop to 30?)
 // Read before the GL starts (pgl-buffers); the game line is checked once the games are known.
 static char g_launch_game[256];
 static char g_test_script[256];
 static int g_launch_virtual_clock;
-static int g_swap_probe, g_jit_bench;
+static int g_swap_probe, g_jit_bench, g_mem_probe;
+// launch.txt queue: the option lines to keep, the games still to run, and whether this run came
+// from a queue
+static char g_opts[16][256], g_then[8][256];
+static int g_opts_n, g_then_n, g_queued;
 static void read_launch_file(void)
 {
     FILE *f = fopen(MVMZ_PS4_DATA "/launch.txt", "rb");
@@ -458,6 +468,17 @@ static void read_launch_file(void)
     snprintf(g_launch_game, sizeof g_launch_game, "%s", line);
     while (fgets(opt, sizeof opt, f)) {
         opt[strcspn(opt, "\r\n")] = 0;
+        if (!strncmp(opt, "then ", 5) && opt[5]) {
+            if (g_then_n < 8)
+                snprintf(g_then[g_then_n++], sizeof g_then[0], "%s", opt + 5);
+            continue;
+        }
+        if (!strcmp(opt, "queued")) {
+            g_queued = 1;
+            continue;
+        }
+        if (opt[0] && g_opts_n < 16 && strcmp(opt, "mem-probe"))   // the probe runs once, not per queued game
+            snprintf(g_opts[g_opts_n++], sizeof g_opts[0], "%s", opt);
         if (!strncmp(opt, "test ", 5) && opt[5]) {
             snprintf(g_test_script, sizeof g_test_script, "%s", opt + 5);
             mvmz_log("launcher: launch.txt: test script %s", g_test_script);
@@ -488,6 +509,8 @@ static void read_launch_file(void)
             mvmz_log("launcher: launch.txt: logging uploads of %s KB and more", opt + 11);
         } else if (!strcmp(opt, "jit-bench")) {
             g_jit_bench = 1;
+        } else if (!strcmp(opt, "mem-probe")) {
+            g_mem_probe = 1;
         } else if (opt[0])
             mvmz_log("launcher: launch.txt: unknown line \"%s\"", opt);
     }
@@ -582,12 +605,19 @@ static void show_error(void)
     ui_error_screen(&io, head, tail);
 }
 
+static void stats_mem(void)
+{
+    mvmz_ps4_mem_line("STATS mem: ");
+}
+
 int mvmz_app_main(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
     mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
     mvmz_log("launcher: ---- start ----");
+    mvmz_ps4_mem_budget("app start");
+    mvmz_stats_mem_hook = stats_mem;
     mkdir(GAMES, 0777);
     mkdir(MVMZ_PS4_DATA "/user", 0777);
     ui_settings_root(MVMZ_PS4_DATA);
@@ -612,6 +642,7 @@ int mvmz_app_main(int argc, char **argv)
         if (scePigletGetConfigurationVSH(pc))
             mvmz_log("launcher: Piglet config 0x5C = %u", pc[0x5C / 4]);
     }
+    mvmz_ps4_mem_budget("GL ready");
     if (g_jit_bench)
         jitbench_run();
     if (g_swap_probe)
@@ -688,7 +719,36 @@ int mvmz_app_main(int argc, char **argv)
     g_audio_mode = AUDIO_SILENT;
     mvmz_gl_make_current();
     mvmz_log("launcher: runtime ended with %d", g_rc);
+    mvmz_ps4_mem_report_peak("game end");
+    if (g_mem_probe)   // after the peaks are logged: the probe maps and touches up to 80 MB
+        mvmz_ps4_mem_probe();
     int failed = g_rc != 0 && g_after == UI_MENU_RESUME && !g_quit;
+    if (g_test_script[0] && !picker && g_after == UI_MENU_RESUME && (g_then_n || g_queued)) {
+        if (g_then_n) {   // the next game of the queue, in a fresh process
+            FILE *f = fopen(MVMZ_PS4_DATA "/launch.txt", "wb");
+            if (f) {
+                fprintf(f, "%s\nqueued\n", g_then[0]);
+                for (int i = 0; i < g_opts_n; i++)
+                    fprintf(f, "%s\n", g_opts[i]);
+                for (int i = 1; i < g_then_n; i++)
+                    fprintf(f, "then %s\n", g_then[i]);
+                fclose(f);
+                mvmz_log("launcher: queue: %s next", g_then[0]);
+                if (dev)
+                    SDL_CloseAudioDevice(dev);
+                mvmz_gl_destroy();
+                mvmz_log_open(NULL);
+                mvmz_ps4_relaunch();   // returns only if it failed
+                mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
+                mvmz_log("launcher: queue: could not restart");
+                mvmz_log_open(NULL);
+                return g_rc;
+            }
+        } else {   // the last one: back to the game list next time
+            rename(MVMZ_PS4_DATA "/launch.txt", MVMZ_PS4_DATA "/launch.txt.off");
+            mvmz_log("launcher: queue done, launch.txt renamed to launch.txt.off");
+        }
+    }
     if (failed)
         show_error();   // a game that stopped by itself with an error: show why, then the list
     if (g_after == UI_MENU_QUIT_TO_LIST || failed) {

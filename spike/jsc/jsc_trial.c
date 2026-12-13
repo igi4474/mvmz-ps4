@@ -59,6 +59,9 @@ static int run_all(const char *game, const char *harness, const char *bench)
             int q = headless_run(game, harness, 20000);
             mvmz_log("jsc-trial: QuickJS run %d exit %d in %.1f s, peak RSS %ld KB", round, q,
                      (mvmz_mono_ms() - t0) / 1000, peak_rss_kb());
+#ifdef MVMZ_PS4
+            mvmz_ps4_mem_line("jsc-trial: mem after the QuickJS run: ");
+#endif
             rc |= q;
         }
         t0 = mvmz_mono_ms();
@@ -75,6 +78,7 @@ static int run_all(const char *game, const char *harness, const char *bench)
                  peak_rss_kb());
 #ifdef MVMZ_PS4
         jsc_cpus_log("game thread after the JSC run");
+        mvmz_ps4_mem_line("jsc-trial: mem after the JSC run: ");
 #endif
         rc |= j;
     }
@@ -99,6 +103,7 @@ int mvmz_app_main(int argc, char **argv)
 {
     mvmz_log_open(MVMZ_PS4_DATA "/jsc-trial-log.txt");
     mvmz_log("jsc-trial: ---- start ----");
+    mvmz_ps4_mem_budget("jsc-trial start");
     char name[128] = "mz-visu";
     // the JIT reserves 1 GB for code on x86_64 by default; 64 MB is plenty for one game
     setenv("JSC_jitMemoryReservationSize", "67108864", 1);

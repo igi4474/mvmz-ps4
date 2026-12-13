@@ -18,6 +18,8 @@ typedef struct {
     double sum, max;
 } Acc;
 
+void (*mvmz_stats_mem_hook)(void);
+
 static void acc(Acc *a, double v)
 {
     a->sum += v;
@@ -107,6 +109,8 @@ static void report(double now)
                  mvmz_image_stats.decode_ms - g_img_ms0, mvmz_webgl_stats.tex_live / 1048576.0,
                  mvmz_webgl_stats.tex_live_n, mvmz_webgl_stats.tex_oom ? " (GL out of memory seen)" : "");
     }
+    if (mvmz_stats_mem_hook)
+        mvmz_stats_mem_hook();
     if (n > 0)
         mvmz_log("STATS js gc: %d automatic (%.1f ms, longest %.1f ms), heap now %.1f MB", g_gc_n, g_gc_ms, g_gc_max,
                  g_gc_heap_mb);

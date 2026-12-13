@@ -1,20 +1,22 @@
-// Engine comparison benchmark for RPG Maker MZ games (DESIGN 7, risk 1): the same scenario and the
-// same frames in any host, timing each game update (SceneManager.updateMain) and each render
-// (Graphics._app.render) with a real clock.
+// Engine comparison benchmark for RPG Maker MZ and MV games (DESIGN 7, risk 1): the same scenario
+// and the same frames in any host, timing each game update (SceneManager.updateMain) and each render
+// (MZ: Graphics._app.render; MV: Graphics.render, called inside updateMain) with a real clock.
 //
 //   our runtime:  build-pc/mvmz --virtual-clock --test tools/bench/mz-bench.js <game>
 //   Chromium:     node tools/bench/bench-chromium.mjs --game <game> [--js-flags "..."]
 //
 // Runs before the game's scripts. Determinism: Math.random is a seeded generator, reseeded at the
-// start of each phase; SceneManager.determineRepeatNumber returns 1, so every rendered frame has
-// exactly one update whatever the engine's speed (the frame sequence does not depend on timing);
+// start of each phase; every rendered frame has exactly one update whatever the engine's speed (MZ:
+// SceneManager.determineRepeatNumber returns 1; MV: the accumulator holds one step and the clock
+// does not advance inside updateMain), so the frame sequence does not depend on timing;
 // inputs go through Input._currentState on fixed frames. Asset loading is asynchronous and may end
 // on different frames per engine, so each phase waits for a condition, then warms up (JIT engines
 // compile hot code), then measures a fixed number of frames. A checksum of the game state at the
 // end of each phase shows whether two hosts really ran the same thing.
 //
-// Phases: map (start map, walking a square, messages answered), battle (troop 1, HP raised so it
-// does not end, OK pressed every 10 frames). Result: one line "BENCH {json}" on the console.
+// Phases: map (start map, walking a square, messages answered), battle (troop 1, else the first
+// troop with members; none: skipped; HP raised so it does not end, OK pressed every 10 frames).
+// Result: one line "BENCH {json}" on the console.
 (() => {
   'use strict';
   const T = globalThis.__mvmzTest;
@@ -49,9 +51,11 @@
   const held = {};          // input name -> frame it is released
   const press = (name, frames) => { held[name] = frame + (frames || 3); };
 
+  const isMV = () => globalThis.Utils && Utils.RPGMAKER_NAME === 'MV';
   const scene = () => (SceneManager._scene ? SceneManager._scene.constructor.name : '');
-  const sceneReady = (name) => scene() === name && !SceneManager.isSceneChanging() && SceneManager._scene.isStarted &&
-    SceneManager._scene.isStarted() && ImageManager.isReady();
+  // MV has no Scene_Base.isStarted; SceneManager._sceneStarted says the same
+  const started = () => (isMV() ? SceneManager._sceneStarted : SceneManager._scene.isStarted && SceneManager._scene.isStarted());
+  const sceneReady = (name) => scene() === name && !SceneManager.isSceneChanging() && started() && ImageManager.isReady();
 
   // ---- phases: each step is [condition, action]; a step may also be a function run every frame
   const results = { host: T ? 'mvmz' : 'browser', phases: {} };
@@ -81,7 +85,20 @@
     if (i % 8 === 0 && $gameMessage.isBusy()) press('ok', 2);
   }, () => [$gamePlayer.x, $gamePlayer.y, $gameMap.events().reduce((a, e) => a + e.x * 7 + e.y * 13, 0), Graphics.frameCount]);
   act(() => {
-    BattleManager.setup(P.troop, true, false);
+    // troop P.troop, else the first one with members (MV games may have none at 1)
+    let troop = P.troop;
+    const ok = (t) => $dataTroops[t] && $dataTroops[t].members && $dataTroops[t].members.length > 0;
+    if (!ok(troop)) troop = $dataTroops.findIndex((t, i) => i > 0 && ok(i));
+    results.troop = troop;
+    if (troop < 1) {   // a game without battles (mv-coffin): the map phase is the result
+      console.log('BENCHLOG no troop with members: battle skipped');
+      results.ok = true;
+      out(results);
+      steps.length = 0;
+      return;
+    }
+    console.log('BENCHLOG troop ' + troop);
+    BattleManager.setup(troop, true, false);
     SceneManager.push(Scene_Battle);
   });
   wait(() => sceneReady('Scene_Battle'), 3000, 'battle');
@@ -149,7 +166,7 @@
   };
 
   const hook = () => {
-    if (!(globalThis.SceneManager && globalThis.Graphics && Graphics._app && SceneManager._scene)) {
+    if (!(globalThis.SceneManager && globalThis.Graphics && (isMV() ? Graphics._renderer : Graphics._app) && SceneManager._scene)) {
       setTimeout(hook, 10);
       return;
     }
@@ -161,11 +178,27 @@
       upd = ren = ugl = rgl = 0;
       frame++;
       tick();
-      const t0 = realNow(), g0 = glTime();
+      if (isMV()) {
+        // exactly one step: the accumulator holds one, and no time passes since the last frame
+        this._accumulator = this._deltaTime;
+        this._currentTime = this._getTimeInMsWithoutMobileSafari();
+      }
+      const t0 = realNow(), g0 = glTime(), r0 = ren, rg0 = rgl;
       updateMain.call(this);
-      upd += realNow() - t0;
-      ugl += glTime() - g0;
+      // MV renders inside updateMain (timed below as render): not part of the update
+      upd += realNow() - t0 - (ren - r0);
+      ugl += glTime() - g0 - (rgl - rg0);
     };
+    if (isMV()) {
+      const gRender = Graphics.render;
+      Graphics.render = function () {
+        const t0 = realNow(), g0 = glTime();
+        gRender.apply(this, arguments);
+        ren += realNow() - t0;
+        rgl += glTime() - g0;
+      };
+      return;
+    }
     const app = Graphics._app, render = app.render;
     app.render = function () {
       const t0 = realNow(), g0 = glTime();

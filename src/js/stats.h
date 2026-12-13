@@ -20,3 +20,5 @@ int mvmz_stats_due(void);
 void mvmz_stats_set_where(const char *where);
 // One automatic JS collection of ms (ms < 0: none, only the heap size), heap = MB allocated now.
 void mvmz_stats_gc(double ms, double heap_mb);
+// Set by the platform: logs its memory line with the other STATS lines (PS4: memstat.c).
+extern void (*mvmz_stats_mem_hook)(void);
