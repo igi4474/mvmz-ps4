@@ -11,7 +11,7 @@
     exit: (code) => H.exit(code | 0),
     log: (s) => H.log(String(s)),
     // each phase frame's update and render ms, for the full-frame figure (spike/fullframe.c)
-    frame: H.benchFrame ? (phase, u, r, measured) => H.benchFrame(String(phase), +u, +r, measured ? 1 : 0) : undefined,
+    benchFrame: H.benchFrame ? (phase, u, r, measured) => H.benchFrame(String(phase), +u, +r, measured ? 1 : 0) : undefined,
   };
   // MVMZ_BENCH_CFG (JSON, e.g. {"mapFrames":2700}): mz-bench's phase lengths
   if (H.benchCfg) globalThis.__BENCH_CFG = JSON.parse(H.benchCfg);

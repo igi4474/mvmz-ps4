@@ -179,7 +179,7 @@
       // the previous frame is complete here: record it
       if (rec && frame > 0) { rec.u.push(upd); rec.r.push(ren); rec.ugl.push(ugl); rec.rgl.push(rgl); }
       // headless hosts: each frame of a phase, warm-up included, to add the present (spike/fullframe.c)
-      if (tag && T && T.frame) T.frame(tag.name, upd, ren, tag.measured);
+      if (tag && T && typeof T.benchFrame === 'function') T.benchFrame(tag.name, upd, ren, tag.measured);
       upd = ren = ugl = rgl = 0;
       frame++;
       tick();
