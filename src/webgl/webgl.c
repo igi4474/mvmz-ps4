@@ -2905,7 +2905,23 @@ void mvmz_webgl_present_ex(int sw, int sh, int scaling, void (*overlay)(void *ud
     glActiveTexture((GLenum)active);
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)a_buf);
     PCHK("restoring the active texture unit and array buffer");
-    glVertexAttribPointer(0, a_size, (GLenum)a_type, (GLboolean)a_norm, a_stride, a_ptr);
+    {
+        // The PS4 driver answers the attribute queries with values glVertexAttribPointer refuses
+        // (run J: 0x0501 INVALID_ENUM here, when the script never set attribute 0): put back only
+        // what is valid, the GL defaults otherwise.
+        static int bad_logged;
+        int ok_type = a_type == GL_BYTE || a_type == GL_UNSIGNED_BYTE || a_type == GL_SHORT ||
+                      a_type == GL_UNSIGNED_SHORT || a_type == GL_FIXED || a_type == GL_FLOAT;
+        int ok_size = a_size >= 1 && a_size <= 4;
+        if ((!ok_type || !ok_size || a_stride < 0) && !bad_logged) {
+            bad_logged = 1;
+            mvmz_log("webgl: present: attribute 0 read back as size %d, type 0x%x, stride %d, buffer %d, "
+                     "pointer %p, enabled %d: restored with the GL defaults for the invalid ones",
+                     a_size, a_type, a_stride, a_buf, a_ptr, a_en);
+        }
+        glVertexAttribPointer(0, ok_size ? a_size : 4, ok_type ? (GLenum)a_type : GL_FLOAT,
+                              (GLboolean)a_norm, a_stride >= 0 ? a_stride : 0, a_ptr);
+    }
     PCHK("restoring attribute 0's pointer");
     if (a_en)
         glEnableVertexAttribArray(0);

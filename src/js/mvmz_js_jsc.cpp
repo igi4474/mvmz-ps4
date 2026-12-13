@@ -8,9 +8,13 @@
 // opaque pointer and the class id: the C API's class objects (JSCallbackObject) prohibit property
 // caching, which would make every `gl.method` lookup slow.
 //
-// Stored references (mjs_ref) are protected values (Heap::protect). A WebGL context protects its
-// canvas, which references the context: such a cycle is never collected (the contexts of a page
-// live as long as it does). Finalizers only forget their references (mjs_ref_free_rt).
+// Stored references (mjs_ref) with an owner (one of our objects whose class has a mark callback)
+// are traced as in QuickJS: the object's visitChildren calls the class's mark callback, and
+// mjs_ref_set gives the write barrier. Those without one (jobs, globals) are protected values
+// (Heap::protect) until mjs_ref_clear. A slot keeps one kind: it is set with its owner, or always
+// without. Finalizers only forget their references (mjs_ref_free_rt). Until run J the owned ones
+// were protected too, and a finalizer cannot unprotect (it runs during sweeping): every Canvas 2D
+// surface kept its pixels after its canvas died (mz-visu: +500 MB over 2000 frames).
 //
 // Rare operations (properties by name, strings, typed array creation, calls) go through the public
 // C API, which takes the lock again (recursively).
@@ -183,6 +187,19 @@ private:
 }   // namespace
 const ClassInfo MvmzObject::s_info = {"Object"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(MvmzObject)};
 
+// what a class's mark callback gets: appends a value to the visitor that marks the object
+struct mjs_mark_func {
+    void (*append)(void *visitor, JSValue v);
+    void *visitor;
+};
+template<typename Visitor>
+static void append_value(void *visitor, JSValue v)
+{
+    static_cast<Visitor *>(visitor)->appendUnbarriered(v);
+}
+
+static mjs_marker *class_marker(uint32_t cls);
+
 template<typename Visitor>
 void MvmzObject::visitChildrenImpl(JSCell *cell, Visitor &visitor)
 {
@@ -190,6 +207,12 @@ void MvmzObject::visitChildrenImpl(JSCell *cell, Visitor &visitor)
     Base::visitChildren(o, visitor);
     if (size_t x = o->m_extra.load(std::memory_order_relaxed))
         visitor.reportExtraMemoryVisited(x);
+    // may run on a marking thread while the game thread runs: the marker only reads the slots
+    if (o->m_priv)
+        if (mjs_marker *mark = class_marker(o->m_class)) {
+            mjs_mark_func mf {append_value<Visitor>, &visitor};
+            mark(nullptr, o->m_priv, &mf);
+        }
 }
 DEFINE_VISIT_CHILDREN(MvmzObject);
 
@@ -197,6 +220,7 @@ DEFINE_VISIT_CHILDREN(MvmzObject);
 static struct {
     const char *name;
     mjs_finalizer *fin;
+    mjs_marker *mark;   // reports the object's owned references (mjs_ref_mark)
     // per JS context (set again when the class is registered for a new one); protected
     JSObject *proto;
     Structure *structure;
@@ -214,7 +238,7 @@ MvmzObject::~MvmzObject()
 
 extern "C" int mjs_class_register(mjs_ctx *ctx, mjs_class_id *id, const char *name, mjs_finalizer *fin, mjs_marker *mark)
 {
-    (void)ctx, (void)mark;   // no mark: stored references are protected
+    (void)ctx;
     if (!*id) {
         if (g_nclasses >= MAX_CLASSES)
             return -1;
@@ -223,6 +247,7 @@ extern "C" int mjs_class_register(mjs_ctx *ctx, mjs_class_id *id, const char *na
     auto &c = g_classes[*id];
     c.name = name;
     c.fin = fin;
+    c.mark = mark;
     c.proto = nullptr;   // the previous context's are forgotten, not released (its VM may be gone)
     c.structure = nullptr;
     c.ctor = nullptr;
@@ -366,10 +391,17 @@ extern "C" int mjs_jsc_to_bool_slow(mjs_ctx *ctx, mjs_val v)
     return JSValueToBoolean(R(ctx), reinterpret_cast<JSValueRef>(v));
 }
 
-extern "C" void mjs_jsc_ref_set(mjs_ctx *ctx, mjs_ref *slot, mjs_val v)
+extern "C" void mjs_jsc_ref_set(mjs_ctx *ctx, mjs_val owner, mjs_ref *slot, mjs_val v)
 {
     VM &vm = G(ctx)->vm();
     JSValue old = J(*slot), nv = J(v);
+    MvmzObject *own = as_ours(owner);
+    if (own && class_marker(own->m_class)) {   // traced: the owner's class marks the slot
+        __atomic_store_n(slot, nv.isObject() ? v : MJS_NULL, __ATOMIC_RELEASE);
+        if (nv.isObject())
+            vm.writeBarrier(own, nv);
+        return;
+    }
     if (nv.isObject()) {
         vm.heap.protect(nv);
         *slot = v;
@@ -387,7 +419,15 @@ extern "C" void mjs_jsc_ref_clear(mjs_ctx *ctx, mjs_ref *slot)
         G(ctx)->vm().heap.unprotect(old);
 }
 
-extern "C" void mjs_ref_mark(mjs_rt *rt, mjs_ref *slot, mjs_mark_func *mf) { (void)rt, (void)slot, (void)mf; }
+extern "C" void mjs_ref_mark(mjs_rt *rt, mjs_ref *slot, mjs_mark_func *mf)
+{
+    (void)rt;
+    JSValue v = J(__atomic_load_n(slot, __ATOMIC_ACQUIRE));
+    if (v.isCell())
+        mf->append(mf->visitor, v);
+}
+
+static mjs_marker *class_marker(uint32_t cls) { return cls < MAX_CLASSES ? g_classes[cls].mark : nullptr; }
 
 extern "C" mjs_val mjs_keep(mjs_ctx *ctx, mjs_val v)
 {
@@ -859,6 +899,20 @@ extern "C" size_t mjs_heap_bytes(mjs_ctx *ctx)
     VM &vm = G(ctx)->vm();
     JSLockHolder lock(vm);
     return vm.heap.size();
+}
+
+extern "C" size_t mjs_jsc_protected_count(mjs_ctx *ctx)
+{
+    VM &vm = G(ctx)->vm();
+    JSLockHolder lock(vm);
+    return vm.heap.protectedObjectCount();
+}
+
+extern "C" size_t mjs_heap_extra_bytes(mjs_ctx *ctx)
+{
+    VM &vm = G(ctx)->vm();
+    JSLockHolder lock(vm);
+    return vm.heap.extraMemorySize();
 }
 
 static mjs_rejection_fn *g_rejection_fn;

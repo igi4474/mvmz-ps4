@@ -7,6 +7,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "host/clock.h"
 #include "host/fileio.h"
@@ -276,12 +279,44 @@ static void stats_where(mjs_ctx *ctx)
     mjs_free(ctx, v);
 }
 
+// ---- MVMZ_MEM_LOG=N: every N frames, where the memory is (malloc in use, the JS heap and what
+// its collector counts outside it, live textures); to compare the engines' memory over a run
+static int g_mem_log;
+
+#ifdef MVMZ_JS_JSC
+size_t mjs_jsc_protected_count(mjs_ctx *ctx);
+#endif
+static int g_mem_log_gc;   // MVMZ_MEM_LOG_GC=1: a full collection first, to see what is live
+
+static void mem_log(mjs_ctx *ctx, int frame)
+{
+    double gc_ms = -1;
+    if (g_mem_log_gc) {
+        double t0 = mvmz_mono_ms();
+        mjs_run_gc(ctx);
+        gc_ms = mvmz_mono_ms() - t0;
+    }
+    double heap = mjs_heap_bytes(ctx) / 1048576.0, extra = mjs_heap_extra_bytes(ctx) / 1048576.0;
+    double tex = mvmz_webgl_stats.tex_live / 1048576.0, mall = -1;
+#ifdef __GLIBC__
+    struct mallinfo2 mi = mallinfo2();
+    mall = (mi.uordblks + mi.hblkhd) / 1048576.0;
+#endif
+    long prot = -1;
+#ifdef MVMZ_JS_JSC
+    prot = (long)mjs_jsc_protected_count(ctx);
+#endif
+    mvmz_log("MEM frame %d: malloc in use %.1f MB | JS heap %.1f MB, extra %.1f MB | textures %.1f MB (%u) | "
+             "2D surfaces %ld | protected %ld%s",
+             frame, mall, heap, extra, tex, mvmz_webgl_stats.tex_live_n, (long)mvmz_c2d_stats.surfaces, prot,
+             gc_ms >= 0 ? " | after a full GC" : "");
+}
+
 // ---- JS collections: STATS see every automatic one; policy "scene" (mvmz_runtime_set_gc_policy)
 // lets the heap grow further between automatic collections and collects at a scene change after
 // a fade-out (the screen is black while the new scene loads) instead of in the middle of play.
 static int g_gc_policy;          // MVMZ_GC_*
 static int g_gc_at_frame_end;    // a scene changed behind a fade-out this frame
-static double g_gc_t0;
 
 void mvmz_runtime_set_gc_policy(int policy)
 {
@@ -289,6 +324,7 @@ void mvmz_runtime_set_gc_policy(int policy)
 }
 
 #ifdef QJS_GC_HOOKS
+static double g_gc_t0;
 static void gc_threshold(JSRuntime *rt)
 {
     if (g_gc_policy != MVMZ_GC_SCENE)
@@ -627,6 +663,8 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
     mjs_set_date_now(rt_date_now);
     mjs_set_rejection_tracker(ctx, promise_rejection_tracker);
     mvmz_log("runtime: %s, game %s%s", mjs_engine_name(), g_index_dir, cfg->virtual_clock ? ", virtual clock" : "");
+    g_mem_log = getenv("MVMZ_MEM_LOG") ? atoi(getenv("MVMZ_MEM_LOG")) : 0;
+    g_mem_log_gc = getenv("MVMZ_MEM_LOG_GC") && atoi(getenv("MVMZ_MEM_LOG_GC")) > 0;
     if (sampler_install(ctx) && getenv("MVMZ_SAMPLE_SLOW"))   // MVMZ_SAMPLE set
         g_sample_slow = atof(getenv("MVMZ_SAMPLE_SLOW"));
     if (mvmz_webgl_init(ctx) != 0) {
@@ -742,6 +780,8 @@ int mvmz_runtime_run(const MvmzRuntimeConfig *cfg, const MvmzPlatform *pf)
             mvmz_stats_gc(-1, mjs_heap_bytes(ctx) / 1048576.0);
 #endif
         }
+        if (g_mem_log > 0 && frame % g_mem_log == 0)
+            mem_log(ctx, frame);
         mvmz_stats_frame(frame_start, js_ms, present_ms);
         gc_scene_change(ctx);
         gc_tex_budget(ctx);

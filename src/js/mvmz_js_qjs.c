@@ -302,6 +302,12 @@ size_t mjs_heap_bytes(mjs_ctx *ctx)
     return (size_t)mu.malloc_size;
 }
 
+size_t mjs_heap_extra_bytes(mjs_ctx *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
 #ifndef MVMZ_QJS_BELLARD
 typedef bool mvmz_js_bool;   // quickjs-ng: callbacks take bool (Bellard: JS_BOOL, cmake/quickjs-bellard-api.h.in)
 #endif

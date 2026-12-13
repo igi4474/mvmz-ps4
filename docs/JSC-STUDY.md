@@ -752,3 +752,37 @@ warm-up. I1: GL storage and audio PCM reported to JSC (`mjs_set_extra_memory`); 
   it now checks each step (the set-up always, present in its first 8 frames) and names the step,
   and present's saved vertex-attribute state starts from the GL defaults. The PC (Mesa, packed
   depth/stencil) has neither error; the PS4 has no packed depth/stencil (stencil-only renderbuffer).
+
+### 14.6 Run J: the heap cap, and the leak it uncovered (2026-12-13)
+
+Run J (console, the I2 scenario): JSC sizes its heap for 2466 MB on the PS4 (sysconf works; only
+sysctl fails). `JSC_forceRAMSize` 1 GB and 512 MB changed nothing: 6 full and 93 eden collections
+in all three runs, mapped 930.2 MB, mimalloc allocated peak 498 MB, the same frame times. The JS
+heap after a collection was ~100 MB, under 25 % of either figure, so the growth factor stayed 2x.
+
+The PC with system malloc for JSC too (`Malloc=1`, as the PS4 build) and `MVMZ_MEM_LOG=N`
+(malloc in use, JS heap and extra, textures, 2D surfaces, protected values every N frames;
+`MVMZ_MEM_LOG_GC=1` collects first) showed why: JSC's malloc grew 438 → 812 MB over the mz-bench
+run (QuickJS 283 → 393), and after a forced full collection the ArrayBuffer storage still held
+249 MB. **A leak in the engine layer:** references stored by our objects (`mjs_ref`) were
+protected values on JSC, and a finalizer cannot unprotect (it runs while the heap sweeps), so
+every Canvas 2D surface kept its pixel buffer and state after its canvas died. Owned references
+are now traced as on QuickJS (the object's visitChildren calls the class's mark callback;
+`mjs_ref_set` with an owner gives the write barrier); references without an owner (jobs, the
+WebGL context's bindings) stay protected until cleared.
+
+| PC, mz-bench mz-visu, 20000 frames | QuickJS | JSC before | JSC after |
+|---|---|---|---|
+| peak RSS (JSC with its own allocator) | 487 MB | 925 MB | 791 MB |
+| malloc in use, peak (JSC with system malloc) | 393 MB | 812 MB | 654 MB (560 with a 512 MB cap) |
+| after a full collection, battle: malloc / 2D surfaces | 370 MB / 195 | - / - | 436 MB / 195 |
+| mv-coffin peak RSS | 458 MB | 784-795 MB | 694 MB |
+
+Checksums are unchanged on both games; update times are the same with and without the cap. Live
+memory now matches QuickJS's within the JIT's data (+50-70 MB); what remains between collections
+is garbage waiting for one, which the cap trims. Run K repeats run J with the fix (default, 1 GB,
+512 MB).
+
+GL error: run J named it, "0x0501 in present: restoring attribute 0's pointer". The PS4 driver
+reads back values for attribute 0 that glVertexAttribPointer refuses when the script never set it;
+present now restores only valid values (the GL defaults otherwise) and logs what it read once.

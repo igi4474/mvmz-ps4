@@ -8,7 +8,8 @@
 // own, mjs_dup to keep); on JSC those two do nothing, the GC finds temporaries on the stack.
 // A value kept in C memory beyond the call is an mjs_ref: written only with mjs_ref_set /
 // mjs_ref_init / mjs_ref_clear, released in finalizers with mjs_ref_free_rt, and reported by the
-// class's mark callback with mjs_ref_mark (QuickJS's GC needs it; JSC protects the value).
+// class's mark callback with mjs_ref_mark (both engines trace it; on JSC a slot set without an
+// owner object is protected instead, until mjs_ref_clear).
 //
 // Natives. MJS_FN(name) defines one; it reads its arguments from argv (padded with undefined up to
 // the length it was registered with) and returns a new value, or MJS_EXCEPTION after mjs_throw_*.
@@ -300,6 +301,7 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 #define mjs_enter mjs_jsc_enter
 #define mjs_leave mjs_jsc_leave
 #define mjs_heap_bytes mjs_jsc_heap_bytes
+#define mjs_heap_extra_bytes mjs_jsc_heap_extra_bytes
 #define mjs_set_rejection_tracker mjs_jsc_set_rejection_tracker
 #define mjs_new_function_data mjs_jsc_new_function_data
 
@@ -310,7 +312,7 @@ extern "C" {
 int mjs_jsc_is_object(mjs_val v);
 double mjs_jsc_to_number_slow(mjs_ctx *ctx, mjs_val v, int *failed);
 int mjs_jsc_to_bool_slow(mjs_ctx *ctx, mjs_val v);
-void mjs_jsc_ref_set(mjs_ctx *ctx, mjs_ref *slot, mjs_val v);
+void mjs_jsc_ref_set(mjs_ctx *ctx, mjs_val owner, mjs_ref *slot, mjs_val v);
 void mjs_jsc_ref_clear(mjs_ctx *ctx, mjs_ref *slot);
 void *mjs_get_opaque(mjs_val v, mjs_class_id id);
 void *mjs_get_opaque2(mjs_ctx *ctx, mjs_val v, mjs_class_id id);
@@ -487,8 +489,9 @@ static inline void mjs_ref_set(mjs_ctx *ctx, mjs_val owner, mjs_ref *slot, mjs_v
 {
     (void)owner;
     if (*slot != v)   // rebinding the same object is the common case: nothing to do
-        mjs_jsc_ref_set(ctx, slot, v);
+        mjs_jsc_ref_set(ctx, owner, slot, v);
 }
+// only for slots set without an owner (protected values); an owned slot is set to null instead
 static inline void mjs_ref_clear(mjs_ctx *ctx, mjs_ref *slot)
 {
     if (*slot != MJS_NULL)
@@ -549,6 +552,9 @@ void mjs_enter(mjs_ctx *ctx);
 void mjs_leave(mjs_ctx *ctx);
 // Bytes the JS heap holds (QuickJS: its malloc total; JSC: heap size, with reported extra memory).
 size_t mjs_heap_bytes(mjs_ctx *ctx);
+// Memory outside the heap the collector counts (JSC: ArrayBuffer storage and reported memory;
+// QuickJS: 0, its malloc size includes everything)
+size_t mjs_heap_extra_bytes(mjs_ctx *ctx);
 // Promise rejections: QuickJS calls fn when a promise is rejected without a handler (handled 0)
 // and when a handler is added later (handled 1); JSC calls it (handled 0) only for promises still
 // unhandled once the microtask queue is empty. Report at the end of the frame for the same result.
