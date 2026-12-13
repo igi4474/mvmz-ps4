@@ -2547,7 +2547,23 @@ static mjs_val trace_call(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *arg
         GLenum e = glGetError();
         if (e != GL_NO_ERROR && g_trace_err_logged < 60) {
             g_trace_err_logged++;
-            mvmz_log("webgl trace: GL error 0x%04x after %s(%d args)", e, name, argc);
+            char args[160];   // numbers (GL enums in hex), else the kind of value
+            size_t o = 0;
+            args[0] = 0;
+            for (int i = 0; i < argc && i < 6 && o < sizeof args - 24; i++) {
+                double d = 0;
+                const char *sep = i ? ", " : "";
+                if (mjs_is_number(argv[i]) && !mjs_to_float64(ctx, &d, argv[i])) {
+                    if (d >= 0x100 && d < 0x10000 && d == (int)d)
+                        o += (size_t)snprintf(args + o, sizeof args - o, "%s0x%x", sep, (unsigned)d);
+                    else
+                        o += (size_t)snprintf(args + o, sizeof args - o, "%s%g", sep, d);
+                } else
+                    o += (size_t)snprintf(args + o, sizeof args - o, "%s%s", sep,
+                                          mjs_is_null(argv[i]) ? "null" : mjs_is_object(argv[i]) ? "object" : "other");
+            }
+            mvmz_log("webgl trace: GL error 0x%04x after %s(%s) (draw %llu)", e, name, args,
+                     (unsigned long long)g_draw_serial);
         }
     }
     if (dt > g_gl_trace_ms && g_trace_slow_logged < 300) {

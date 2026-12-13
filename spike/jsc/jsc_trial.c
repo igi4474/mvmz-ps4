@@ -69,7 +69,9 @@ static int run_all(const char *game, const char *harness, const char *bench)
     // keeps the process high-water mark); MVMZ_TRIAL_QJS=0 skips QuickJS
     const char *qe = getenv("MVMZ_TRIAL_QJS");
     int with_qjs = !(qe && !strcmp(qe, "0"));
-    for (int round = 1; round <= 2; round++) {
+    // MVMZ_TRIAL_ROUNDS: runs per engine (default 2)
+    int rounds = getenv("MVMZ_TRIAL_ROUNDS") ? atoi(getenv("MVMZ_TRIAL_ROUNDS")) : 2;
+    for (int round = 1; round <= rounds; round++) {
         double t0;
         if (with_qjs) {
             t0 = mvmz_mono_ms();
@@ -192,13 +194,25 @@ int mvmz_app_main(int argc, char **argv)
     else
         mvmz_log("jsc-trial: cannot create the worker thread: %s", SDL_GetError());
     // a queue of settings: if jsc-trial-next.txt exists, it becomes jsc-trial.txt for the next
-    // launch (this run's settings and JSC log are kept as jsc-trial-prev.txt, jsc-datalog-prev.txt)
+    // launch (this run's settings and JSC log are kept as jsc-trial-prev.txt, jsc-datalog-prev.txt),
+    // and jsc-trial-next2.txt ... next9.txt move up one place
     FILE *nx = fopen(MVMZ_PS4_DATA "/jsc-trial-next.txt", "rb");
+    const char *tag = getenv("MVMZ_TRIAL_TAG");
     if (nx) {
         fclose(nx);
         rename(MVMZ_PS4_DATA "/jsc-trial.txt", MVMZ_PS4_DATA "/jsc-trial-prev.txt");
-        rename(MVMZ_PS4_DATA "/jsc-datalog.txt", MVMZ_PS4_DATA "/jsc-datalog-prev.txt");
+        if (!tag)
+            rename(MVMZ_PS4_DATA "/jsc-datalog.txt", MVMZ_PS4_DATA "/jsc-datalog-prev.txt");
         rename(MVMZ_PS4_DATA "/jsc-trial-next.txt", MVMZ_PS4_DATA "/jsc-trial.txt");
+        for (int i = 2; i <= 9; i++) {
+            char from[128], to[128];
+            snprintf(from, sizeof from, MVMZ_PS4_DATA "/jsc-trial-next%d.txt", i);
+            if (i == 2)
+                snprintf(to, sizeof to, MVMZ_PS4_DATA "/jsc-trial-next.txt");
+            else
+                snprintf(to, sizeof to, MVMZ_PS4_DATA "/jsc-trial-next%d.txt", i - 1);
+            rename(from, to);
+        }
         mvmz_log("jsc-trial: jsc-trial-next.txt is the next launch's jsc-trial.txt");
     }
     if (g_have_gl) {
@@ -207,6 +221,14 @@ int mvmz_app_main(int argc, char **argv)
     }
     mvmz_ps4_notify(rc ? "mvmz JSC trial: finished with failures (see log)" : "mvmz JSC trial: done");
     mvmz_log_open(NULL);
+    // MVMZ_TRIAL_TAG=<tag>: this launch's logs are kept as jsc-trial-log-<tag>.txt, jsc-datalog-<tag>.txt
+    if (tag && tag[0]) {
+        char to[160];
+        snprintf(to, sizeof to, MVMZ_PS4_DATA "/jsc-trial-log-%s.txt", tag);
+        rename(MVMZ_PS4_DATA "/jsc-trial-log.txt", to);
+        snprintf(to, sizeof to, MVMZ_PS4_DATA "/jsc-datalog-%s.txt", tag);
+        rename(MVMZ_PS4_DATA "/jsc-datalog.txt", to);
+    }
     return rc;
 }
 #else
