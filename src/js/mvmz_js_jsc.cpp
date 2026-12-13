@@ -68,6 +68,11 @@ extern "C" mjs_val mjs_throw_type_error(mjs_ctx *ctx, const char *msg)
     g_pending = JSValue::encode(createTypeError(G(ctx), String::fromUTF8(msg)));
     return MJS_EXCEPTION;
 }
+extern "C" mjs_val mjs_throw_range_error(mjs_ctx *ctx, const char *msg)
+{
+    g_pending = JSValue::encode(createRangeError(G(ctx), String::fromUTF8(msg)));
+    return MJS_EXCEPTION;
+}
 extern "C" mjs_val mjs_throw_out_of_memory(mjs_ctx *ctx)
 {
     g_pending = JSValue::encode(createOutOfMemoryError(G(ctx)));
@@ -305,8 +310,14 @@ extern "C" void *mjs_get_opaque(mjs_val v, mjs_class_id id)
 
 extern "C" void mjs_set_extra_memory(mjs_ctx *ctx, mjs_val v, size_t bytes)
 {
+    // MVMZ_JSC_EXTRA_MEMORY=0: not reported (to measure what it changes, docs/JSC-STUDY.md)
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("MVMZ_JSC_EXTRA_MEMORY");
+        off = e && !strcmp(e, "0");
+    }
     MvmzObject *o = as_ours(v);
-    if (!o)
+    if (!o || off)
         return;
     size_t old = o->m_extra.exchange(bytes, std::memory_order_relaxed);
     if (bytes > old)
@@ -564,20 +575,60 @@ extern "C" int mjs_get_bytes(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len)
     return -1;
 }
 
+extern "C" int mjs_get_bytes_kept(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len)
+{
+    JSValue j = J(v);
+    if (j.isCell())
+        if (auto *view = dynamicDowncast<JSArrayBufferView>(j.asCell()))
+            if (!view->isDetached())
+                view->possiblySharedBuffer();   // its bytes in an ArrayBuffer from now on: they stay put
+    return mjs_get_bytes(ctx, v, p, len);
+}
+
+static int ta_kind(int type, JSTypedArrayType *t, size_t *esize)
+{
+    switch (type) {
+    case MJS_TA_INT32: *t = kJSTypedArrayTypeInt32Array; *esize = 4; return 0;
+    case MJS_TA_UINT32: *t = kJSTypedArrayTypeUint32Array; *esize = 4; return 0;
+    case MJS_TA_FLOAT32: *t = kJSTypedArrayTypeFloat32Array; *esize = 4; return 0;
+    case MJS_TA_UINT8: *t = kJSTypedArrayTypeUint8Array; *esize = 1; return 0;
+    case MJS_TA_UINT8C: *t = kJSTypedArrayTypeUint8ClampedArray; *esize = 1; return 0;
+    case MJS_TA_INT8: *t = kJSTypedArrayTypeInt8Array; *esize = 1; return 0;
+    case MJS_TA_INT16: *t = kJSTypedArrayTypeInt16Array; *esize = 2; return 0;
+    case MJS_TA_UINT16: *t = kJSTypedArrayTypeUint16Array; *esize = 2; return 0;
+    case MJS_TA_FLOAT64: *t = kJSTypedArrayTypeFloat64Array; *esize = 8; return 0;
+    default: return -1;
+    }
+}
+
+extern "C" mjs_val mjs_new_typed_array_over(mjs_ctx *ctx, mjs_val buffer, int type)
+{
+    JSTypedArrayType t;
+    size_t esize;
+    if (ta_kind(type, &t, &esize) || !J(buffer).isObject())
+        return mjs_throw_type_error(ctx, "typed array kind not supported");
+    JSValueRef exc = nullptr;
+    JSObjectRef a = JSObjectMakeTypedArrayWithArrayBuffer(R(ctx), t, (JSObjectRef)reinterpret_cast<JSValueRef>(buffer), &exc);
+    if (!a) {
+        if (exc)
+            set_pending(exc);
+        return MJS_EXCEPTION;
+    }
+    return reinterpret_cast<mjs_val>(a);
+}
+
+extern "C" int mjs_is_function(mjs_ctx *ctx, mjs_val v)
+{
+    JSValue j = J(v);
+    return j.isObject() && j.isCallable();
+}
+
 extern "C" mjs_val mjs_new_typed_array_copy(mjs_ctx *ctx, int type, const void *data, size_t bytes)
 {
     JSTypedArrayType t;
     size_t esize;
-    switch (type) {
-    case MJS_TA_INT32: t = kJSTypedArrayTypeInt32Array; esize = 4; break;
-    case MJS_TA_UINT32: t = kJSTypedArrayTypeUint32Array; esize = 4; break;
-    case MJS_TA_FLOAT32: t = kJSTypedArrayTypeFloat32Array; esize = 4; break;
-    case MJS_TA_UINT8: t = kJSTypedArrayTypeUint8Array; esize = 1; break;
-    case MJS_TA_INT16: t = kJSTypedArrayTypeInt16Array; esize = 2; break;
-    case MJS_TA_UINT16: t = kJSTypedArrayTypeUint16Array; esize = 2; break;
-    case MJS_TA_FLOAT64: t = kJSTypedArrayTypeFloat64Array; esize = 8; break;
-    default: return mjs_throw_type_error(ctx, "typed array kind not supported");
-    }
+    if (ta_kind(type, &t, &esize))
+        return mjs_throw_type_error(ctx, "typed array kind not supported");
     JSValueRef exc = nullptr;
     JSObjectRef a = JSObjectMakeTypedArray(R(ctx), t, bytes / esize, &exc);
     if (!a) {
@@ -609,4 +660,23 @@ extern "C" mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_
         return MJS_EXCEPTION;
     }
     return reinterpret_cast<mjs_val>(a);
+}
+
+extern "C" mjs_val mjs_new_array_buffer(mjs_ctx *ctx, size_t len)
+{
+    JSGlobalObject *g = G(ctx);
+    RefPtr<ArrayBuffer> b = ArrayBuffer::tryCreate(len, 1);   // zero-filled
+    if (!b)
+        return mjs_throw_out_of_memory(ctx);
+    return V(JSArrayBuffer::create(g->vm(), g->arrayBufferStructure(ArrayBufferSharingMode::Default), b.releaseNonNull()));
+}
+
+extern "C" mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, size_t len)
+{
+    mjs_val r = mjs_new_array_buffer(ctx, len);
+    uint8_t *p;
+    size_t n;
+    if (!mjs_is_exception(r) && len && !mjs_get_bytes(ctx, r, &p, &n))
+        memcpy(p, data, len);
+    return r;
 }

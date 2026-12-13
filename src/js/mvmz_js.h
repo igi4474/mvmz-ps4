@@ -71,6 +71,7 @@ static inline int mjs_is_exception(mjs_val v) { return JS_IsException(v); }
 static inline int mjs_is_object(mjs_val v) { return JS_IsObject(v); }
 static inline int mjs_is_string(mjs_val v) { return JS_IsString(v); }
 static inline int mjs_is_number(mjs_val v) { return JS_IsNumber(v); }
+static inline int mjs_is_function(mjs_ctx *ctx, mjs_val v) { return JS_IsFunction(ctx, v); }
 static inline int mjs_same_object(mjs_val a, mjs_val b)
 {
     return JS_IsObject(a) && JS_IsObject(b) && JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b);
@@ -87,6 +88,7 @@ static inline mjs_val mjs_get_exception(mjs_ctx *ctx) { return JS_GetException(c
 static inline void mjs_clear_exception(mjs_ctx *ctx) { JS_FreeValue(ctx, JS_GetException(ctx)); }
 static inline mjs_val mjs_throw_out_of_memory(mjs_ctx *ctx) { return JS_ThrowOutOfMemory(ctx); }
 static inline mjs_val mjs_throw_type_error(mjs_ctx *ctx, const char *msg) { return JS_ThrowTypeError(ctx, "%s", msg); }
+static inline mjs_val mjs_throw_range_error(mjs_ctx *ctx, const char *msg) { return JS_ThrowRangeError(ctx, "%s", msg); }
 
 static inline int mjs_to_int32(mjs_ctx *ctx, int32_t *r, mjs_val v) { return JS_ToInt32(ctx, r, v); }
 static inline int mjs_to_float64(mjs_ctx *ctx, double *r, mjs_val v) { return JS_ToFloat64(ctx, r, v); }
@@ -136,12 +138,25 @@ static inline mjs_val mjs_call(mjs_ctx *ctx, mjs_val fn, mjs_val this_val, int a
 // Typed arrays and array buffers. Kind of a typed array (MJS_TA_*), -1 if v is not one.
 static inline int mjs_typed_array_type(mjs_val v) { return JS_GetTypedArrayType(v); }
 // Bytes of an ArrayBuffer or of a typed array / DataView (its own range). 0 = ok; else -1 and no
-// pending exception. The pointer is valid while v is alive and not detached.
+// pending exception. The pointer is for this call: on JSC a small typed array's bytes move when a
+// script first reads its .buffer.
 int mjs_get_bytes(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len);
+// As mjs_get_bytes, for a pointer kept while v is alive and not detached (canvas surfaces).
+int mjs_get_bytes_kept(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len);
 // A new typed array of kind `type` holding a copy of the bytes.
 mjs_val mjs_new_typed_array_copy(mjs_ctx *ctx, int type, const void *data, size_t bytes);
+// A new typed array of kind `type` over the whole of an ArrayBuffer.
+static inline mjs_val mjs_new_typed_array_over(mjs_ctx *ctx, mjs_val buffer, int type)
+{
+    return JS_NewTypedArray(ctx, 1, &buffer, (JSTypedArrayEnum)type);
+}
 // A new ArrayBuffer over malloc'd memory, freed with free() when the buffer is collected.
 mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_t len);
+// A new zero-filled ArrayBuffer in the engine's own memory (counted by its collector); fill it
+// through mjs_get_bytes.
+mjs_val mjs_new_array_buffer(mjs_ctx *ctx, size_t len);
+// A new ArrayBuffer holding a copy of the bytes.
+mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, size_t len);
 
 // Stored references
 static inline void mjs_ref_init(mjs_ref *slot) { *slot = JS_NULL; }
@@ -214,6 +229,7 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 #define mjs_clear_exception mjs_jsc_clear_exception
 #define mjs_throw_out_of_memory mjs_jsc_throw_out_of_memory
 #define mjs_throw_type_error mjs_jsc_throw_type_error
+#define mjs_throw_range_error mjs_jsc_throw_range_error
 #define mjs_to_cstring_len mjs_jsc_to_cstring_len
 #define mjs_free_cstring mjs_jsc_free_cstring
 #define mjs_get_global mjs_jsc_get_global
@@ -228,8 +244,13 @@ typedef mjs_val mjs_fn_data(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *a
 #define mjs_call mjs_jsc_call
 #define mjs_typed_array_type mjs_jsc_typed_array_type
 #define mjs_get_bytes mjs_jsc_get_bytes
+#define mjs_get_bytes_kept mjs_jsc_get_bytes_kept
 #define mjs_new_typed_array_copy mjs_jsc_new_typed_array_copy
+#define mjs_new_typed_array_over mjs_jsc_new_typed_array_over
+#define mjs_is_function mjs_jsc_is_function
 #define mjs_new_array_buffer_malloced mjs_jsc_new_array_buffer_malloced
+#define mjs_new_array_buffer mjs_jsc_new_array_buffer
+#define mjs_new_array_buffer_copy mjs_jsc_new_array_buffer_copy
 #define mjs_ref_mark mjs_jsc_ref_mark
 #define mjs_class_register mjs_jsc_class_register
 #define mjs_new_object_class mjs_jsc_new_object_class
@@ -260,6 +281,7 @@ mjs_val mjs_get_exception(mjs_ctx *ctx);
 void mjs_clear_exception(mjs_ctx *ctx);
 mjs_val mjs_throw_out_of_memory(mjs_ctx *ctx);
 mjs_val mjs_throw_type_error(mjs_ctx *ctx, const char *msg);
+mjs_val mjs_throw_range_error(mjs_ctx *ctx, const char *msg);
 const char *mjs_to_cstring_len(mjs_ctx *ctx, size_t *len, mjs_val v);
 void mjs_free_cstring(mjs_ctx *ctx, const char *s);
 mjs_val mjs_get_global(mjs_ctx *ctx);
@@ -274,8 +296,13 @@ int mjs_get_length(mjs_ctx *ctx, mjs_val o, int64_t *n);
 mjs_val mjs_call(mjs_ctx *ctx, mjs_val fn, mjs_val this_val, int argc, mjs_val *argv);
 int mjs_typed_array_type(mjs_val v);
 int mjs_get_bytes(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len);
+int mjs_get_bytes_kept(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len);
 mjs_val mjs_new_typed_array_copy(mjs_ctx *ctx, int type, const void *data, size_t bytes);
+mjs_val mjs_new_typed_array_over(mjs_ctx *ctx, mjs_val buffer, int type);
+int mjs_is_function(mjs_ctx *ctx, mjs_val v);
 mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_t len);
+mjs_val mjs_new_array_buffer(mjs_ctx *ctx, size_t len);
+mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, size_t len);
 void mjs_ref_mark(mjs_rt *rt, mjs_ref *slot, mjs_mark_func *mf);
 #ifdef __cplusplus
 }

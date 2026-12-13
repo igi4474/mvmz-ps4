@@ -32,6 +32,11 @@ int mjs_get_bytes(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len)
     return 0;
 }
 
+int mjs_get_bytes_kept(mjs_ctx *ctx, mjs_val v, uint8_t **p, size_t *len)
+{
+    return mjs_get_bytes(ctx, v, p, len);   // QuickJS typed arrays never move their bytes
+}
+
 mjs_val mjs_new_typed_array_copy(mjs_ctx *ctx, int type, const void *data, size_t bytes)
 {
     JSValue ab = JS_NewArrayBufferCopy(ctx, data, bytes);
@@ -55,6 +60,30 @@ static void *free_buf(JSRuntime *rt, void *opaque, void *ptr, size_t size)
 mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_t len)
 {
     return JS_NewArrayBuffer(ctx, data, len, 0, free_buf, NULL, false);
+}
+
+// js_malloc'd (counted by QuickJS's collector), freed through the runtime
+static void *js_buf(JSRuntime *rt, void *opaque, void *ptr, size_t size)
+{
+    (void)opaque;
+    if (!size) {
+        js_free_rt(rt, ptr);
+        return NULL;
+    }
+    return js_realloc_rt(rt, ptr, size);
+}
+
+mjs_val mjs_new_array_buffer(mjs_ctx *ctx, size_t len)
+{
+    uint8_t *p = js_mallocz(ctx, len ? len : 1);
+    if (!p)
+        return JS_EXCEPTION;
+    return JS_NewArrayBuffer(ctx, p, len, 0, js_buf, NULL, false);
+}
+
+mjs_val mjs_new_array_buffer_copy(mjs_ctx *ctx, const void *data, size_t len)
+{
+    return JS_NewArrayBufferCopy(ctx, data, len);
 }
 
 // ------------------------------------------------------------------ classes

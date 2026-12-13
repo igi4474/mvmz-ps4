@@ -122,7 +122,7 @@ static MvmzJob *take_finished(int in_order)
     return NULL;
 }
 
-int mvmz_workers_drain(JSContext *ctx, int wait_all)
+int mvmz_workers_drain(void *ctx, int wait_all)
 {
     int n = 0;
     pthread_mutex_lock(&g_lock);
@@ -158,7 +158,7 @@ int mvmz_workers_drain(JSContext *ctx, int wait_all)
     return n;
 }
 
-void mvmz_workers_stop(JSContext *ctx)
+void mvmz_workers_stop(void *ctx)
 {
     pthread_mutex_lock(&g_lock);
     for (MvmzJob *j = g_head; j; j = j->next)

@@ -22,6 +22,8 @@ MvmzABuf *mvmz_abuf_from_ogg(const uint8_t *data, size_t len, double stream_sec)
 // Float channel data (planar) -> buffer (16-bit inside).
 MvmzABuf *mvmz_abuf_from_float(const float *const *ch, int channels, int64_t frames, int rate);
 void mvmz_abuf_info(const MvmzABuf *b, int *channels, int64_t *frames, int *rate);
+// memory the buffer holds (16-bit PCM, or the Ogg data of a streamed one)
+size_t mvmz_abuf_bytes(const MvmzABuf *b);
 // Decodes channel c into out (frames floats). Streamed buffers are decoded for this.
 int mvmz_abuf_read_channel(MvmzABuf *b, int c, float *out, int64_t frames);
 void mvmz_abuf_ref(MvmzABuf *b);

@@ -311,6 +311,11 @@ MvmzABuf *mvmz_abuf_from_float(const float *const *ch, int channels, int64_t fra
     return b;
 }
 
+size_t mvmz_abuf_bytes(const MvmzABuf *b)
+{
+    return b->pcm ? (size_t)b->frames * b->channels * 2 : b->ogg_len;
+}
+
 void mvmz_abuf_info(const MvmzABuf *b, int *channels, int64_t *frames, int *rate)
 {
     *channels = b->channels;

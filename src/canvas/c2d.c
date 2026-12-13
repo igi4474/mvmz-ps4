@@ -26,7 +26,7 @@ typedef struct {
     pixman_image_t *img;   // NULL for a 0-sized canvas
     uint8_t *px;
     int w, h;
-    JSValue buf, state;    // ArrayBuffer of px, Float64Array of the state
+    mjs_ref buf, state;    // ArrayBuffer of px, Float64Array of the state
     double *S;
 } Surface;
 
@@ -34,7 +34,7 @@ typedef struct {
     int x0, y0, x1, y1;
 } Box;
 
-static JSClassID g_surf_class;
+static mjs_class_id g_surf_class;
 static int g_warned_rep;
 
 static const pixman_op_t k_ops[] = {
@@ -57,91 +57,85 @@ static uint8_t mul255(unsigned c, unsigned a)   // Skia's SkMulDiv255Round
 }
 
 // ------------------------------------------------------------------ surfaces
-static void surf_finalizer(JSRuntime *rt, JSValue val)
+static void surf_finalizer(mjs_rt *rt, void *opaque)
 {
-    Surface *s = JS_GetOpaque(val, g_surf_class);
+    Surface *s = opaque;
     if (!s)
         return;
     if (s->img)
         pixman_image_unref(s->img);
-    JS_FreeValueRT(rt, s->buf);
-    JS_FreeValueRT(rt, s->state);
+    mjs_ref_free_rt(rt, &s->buf);
+    mjs_ref_free_rt(rt, &s->state);
     free(s);
     mvmz_c2d_stats.surfaces--;
 }
 
-static void surf_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark)
+static void surf_mark(mjs_rt *rt, void *opaque, mjs_mark_func *mark)
 {
-    Surface *s = JS_GetOpaque(val, g_surf_class);
+    Surface *s = opaque;
     if (s) {
-        JS_MarkValue(rt, s->buf, mark);
-        JS_MarkValue(rt, s->state, mark);
+        mjs_ref_mark(rt, &s->buf, mark);
+        mjs_ref_mark(rt, &s->state, mark);
     }
 }
 
-static JSClassDef k_surf_def = {"CanvasSurface", .finalizer = surf_finalizer, .gc_mark = surf_mark};
-
-static Surface *surf_arg(JSContext *ctx, JSValueConst v)
+static Surface *surf_arg(mjs_ctx *ctx, mjs_val v)
 {
-    Surface *s = JS_GetOpaque(v, g_surf_class);
+    Surface *s = mjs_get_opaque(v, g_surf_class);
     if (!s)
-        JS_ThrowTypeError(ctx, "not a canvas surface");
+        mjs_throw_type_error(ctx, "not a canvas surface");
     return s;
 }
 
-static double num(JSContext *ctx, JSValueConst v)
+static double num(mjs_ctx *ctx, mjs_val v)
 {
     double d;
-    if (JS_ToFloat64(ctx, &d, v))
+    if (mjs_to_float64(ctx, &d, v))
         return NAN;
     return d;
 }
 
-static uint8_t *typed_bytes(JSContext *ctx, JSValueConst v, size_t *len)
+// bytes of an ArrayBuffer or typed array, for this call (typed_bytes_kept: kept by a surface)
+static uint8_t *typed_bytes(mjs_ctx *ctx, mjs_val v, size_t *len)
 {
-    size_t n;
-    uint8_t *ab = JS_GetArrayBuffer(ctx, &n, v);
-    if (ab) {
-        *len = n;
-        return ab;
-    }
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    size_t off = 0, bpe = 0;
-    JSValue buf = JS_GetTypedArrayBuffer(ctx, v, &off, &n, &bpe);
-    if (JS_IsException(buf)) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        return NULL;
-    }
-    size_t total;
-    ab = JS_GetArrayBuffer(ctx, &total, buf);
-    JS_FreeValue(ctx, buf);
-    if (!ab)
-        return NULL;
-    *len = n;
-    return ab + off;
+    uint8_t *p;
+    return mjs_get_bytes(ctx, v, &p, len) ? NULL : p;
 }
 
-static JSValue c_surface(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+static uint8_t *typed_bytes_kept(mjs_ctx *ctx, mjs_val v, size_t *len)
+{
+    uint8_t *p;
+    return mjs_get_bytes_kept(ctx, v, &p, len) ? NULL : p;
+}
+
+MJS_FN(c_surface)
 {
     size_t len, slen;
-    uint8_t *px = typed_bytes(ctx, argv[0], &len);
+    uint8_t *px = typed_bytes_kept(ctx, argv[0], &len);
     int w = (int)num(ctx, argv[1]), h = (int)num(ctx, argv[2]);
-    uint8_t *st = typed_bytes(ctx, argv[3], &slen);
+    uint8_t *st = typed_bytes_kept(ctx, argv[3], &slen);
     if (!px || !st || slen < S_COUNT * sizeof(double) || w < 0 || h < 0 || len < (size_t)w * h * 4)
-        return JS_ThrowTypeError(ctx, "c2d.surface: bad arguments");
+        return mjs_throw_type_error(ctx, "c2d.surface: bad arguments");
     Surface *s = calloc(1, sizeof *s);
     if (!s)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     s->px = px;
     s->w = w;
     s->h = h;
     s->S = (double *)st;
-    s->buf = JS_DupValue(ctx, argv[0]);
-    s->state = JS_DupValue(ctx, argv[3]);
     if (w && h)
         s->img = pixman_image_create_bits(PIXMAN_a8b8g8r8, w, h, (uint32_t *)px, w * 4);
-    JSValue o = JS_NewObjectClass(ctx, g_surf_class);
-    JS_SetOpaque(o, s);
+    mjs_ref_init(&s->buf);
+    mjs_ref_init(&s->state);
+    mjs_val o = mjs_new_object_class(ctx, g_surf_class, s);
+    if (mjs_is_exception(o)) {
+        if (s->img)
+            pixman_image_unref(s->img);
+        free(s);
+        return o;
+    }
+    mjs_ref_set(ctx, o, &s->buf, argv[0]);
+    mjs_ref_set(ctx, o, &s->state, argv[3]);
     mvmz_c2d_stats.surfaces++;
     return o;
 }
@@ -364,60 +358,60 @@ static pixman_image_t *raster(const double *xy, const int *counts, int ncont, in
 }
 
 // ------------------------------------------------------------------ styles
-static void read_coords(JSContext *ctx, JSValueConst o, double *c, int n)
+static void read_coords(mjs_ctx *ctx, mjs_val o, double *c, int n)
 {
-    JSValue a = JS_GetPropertyStr(ctx, o, "_c");
+    mjs_val a = mjs_get_property_str(ctx, o, "_c");
     for (int i = 0; i < n; i++) {
-        JSValue v = JS_GetPropertyUint32(ctx, a, i);
+        mjs_val v = mjs_get_property_uint32(ctx, a, i);
         c[i] = num(ctx, v);
-        JS_FreeValue(ctx, v);
+        mjs_free(ctx, v);
     }
-    JS_FreeValue(ctx, a);
+    mjs_free(ctx, a);
 }
 
-static int read_source(JSContext *ctx, JSValueConst src, pixman_image_t **img, uint8_t **copy, int *w, int *h);
+static int read_source(mjs_ctx *ctx, mjs_val src, pixman_image_t **img, uint8_t **copy, int *w, int *h);
 
 // Source image for a fill/stroke. *alpha_left: global alpha the caller still applies (1 if baked in).
 // *nothing = 1 if the style paints nothing (degenerate gradient).
-static pixman_image_t *style_source(JSContext *ctx, Surface *s, JSValueConst style, int stroke, double *alpha_left,
+static pixman_image_t *style_source(mjs_ctx *ctx, Surface *s, mjs_val style, int stroke, double *alpha_left,
                                     int *nothing, uint8_t **owned)
 {
     double ga = s->S[S_ALPHA];
     *alpha_left = 1;
     *nothing = 0;
     *owned = NULL;
-    if (!JS_IsObject(style))
+    if (!mjs_is_object(style))
         return solid((uint32_t)s->S[stroke ? S_STROKE : S_FILL], ga);
-    JSValue kv = JS_GetPropertyStr(ctx, style, "_k");
+    mjs_val kv = mjs_get_property_str(ctx, style, "_k");
     int kind = (int)num(ctx, kv);
-    JS_FreeValue(ctx, kv);
+    mjs_free(ctx, kv);
     pixman_image_t *img = NULL;
     if (kind == 1 || kind == 2) {
         double c[6];
         read_coords(ctx, style, c, kind == 1 ? 4 : 6);
-        JSValue sa = JS_GetPropertyStr(ctx, style, "_s");
+        mjs_val sa = mjs_get_property_str(ctx, style, "_s");
         int64_t n2 = 0;
-        JS_GetLength(ctx, sa, &n2);
+        mjs_get_length(ctx, sa, &n2);
         int n = (int)(n2 / 2);
         if (n == 0) {   // no stops: transparent black
-            JS_FreeValue(ctx, sa);
+            mjs_free(ctx, sa);
             *nothing = 1;
             return NULL;
         }
         pixman_gradient_stop_t *st = calloc(n, sizeof *st);
         for (int i = 0; st && i < n; i++) {
-            JSValue ov = JS_GetPropertyUint32(ctx, sa, 2 * i), cv = JS_GetPropertyUint32(ctx, sa, 2 * i + 1);
+            mjs_val ov = mjs_get_property_uint32(ctx, sa, 2 * i), cv = mjs_get_property_uint32(ctx, sa, 2 * i + 1);
             double off = num(ctx, ov);
             uint32_t col = (uint32_t)num(ctx, cv);
-            JS_FreeValue(ctx, ov);
-            JS_FreeValue(ctx, cv);
+            mjs_free(ctx, ov);
+            mjs_free(ctx, cv);
             st[i].x = pixman_double_to_fixed(off);
             st[i].color.red = (uint16_t)((col >> 24) * 257);
             st[i].color.green = (uint16_t)(((col >> 16) & 255) * 257);
             st[i].color.blue = (uint16_t)(((col >> 8) & 255) * 257);
             st[i].color.alpha = (uint16_t)((col & 255) * 257);
         }
-        JS_FreeValue(ctx, sa);
+        mjs_free(ctx, sa);
         if (!st)
             return NULL;
         if (kind == 1) {
@@ -444,15 +438,15 @@ static pixman_image_t *style_source(JSContext *ctx, Surface *s, JSValueConst sty
         if (img)
             pixman_image_set_repeat(img, PIXMAN_REPEAT_PAD);
     } else if (kind == 3) {
-        JSValue iv = JS_GetPropertyStr(ctx, style, "_img"), rv = JS_GetPropertyStr(ctx, style, "_rep");
+        mjs_val iv = mjs_get_property_str(ctx, style, "_img"), rv = mjs_get_property_str(ctx, style, "_rep");
         int w, h, rep = (int)num(ctx, rv);
-        JS_FreeValue(ctx, rv);
+        mjs_free(ctx, rv);
         if (read_source(ctx, iv, &img, owned, &w, &h) || !img) {
-            JS_FreeValue(ctx, iv);
+            mjs_free(ctx, iv);
             *nothing = 1;
             return NULL;
         }
-        JS_FreeValue(ctx, iv);
+        mjs_free(ctx, iv);
         if (rep != 3) {
             pixman_image_set_repeat(img, PIXMAN_REPEAT_NORMAL);
             if (rep != 0)
@@ -531,8 +525,8 @@ static void paint(Surface *s, pixman_image_t *src, int sdx, int sdy, pixman_imag
 }
 
 // Fills polygons (device coordinates) with a style.
-static void fill_polys(JSContext *ctx, Surface *s, const double *xy, const int *counts, int ncont, int evenodd,
-                       JSValueConst style, int stroke)
+static void fill_polys(mjs_ctx *ctx, Surface *s, const double *xy, const int *counts, int ncont, int evenodd,
+                       mjs_val style, int stroke)
 {
     double al;
     int nothing;
@@ -584,14 +578,14 @@ static int rect_quad(const double *S, double x, double y, double w, double h, do
     return 1;
 }
 
-static JSValue c_fill_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_fill_rect)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     double x = num(ctx, argv[1]), y = num(ctx, argv[2]), w = num(ctx, argv[3]), h = num(ctx, argv[4]);
     if (!s->img || !isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w == 0 || h == 0)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     double t0 = mvmz_mono_ms();
     double q[8];
     Box b;
@@ -611,17 +605,17 @@ static JSValue c_fill_rect(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         fill_polys(ctx, s, q, &n, 1, 0, argv[5], 0);
     }
     mvmz_c2d_stats.draw_ms += mvmz_mono_ms() - t0;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue c_clear_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_clear_rect)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     double x = num(ctx, argv[1]), y = num(ctx, argv[2]), w = num(ctx, argv[3]), h = num(ctx, argv[4]);
     if (!s->img || !isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w == 0 || h == 0)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     double q[8];
     Box b;
     pixman_color_t black = {0, 0, 0, 0xffff};
@@ -643,42 +637,42 @@ static JSValue c_clear_rect(JSContext *ctx, JSValueConst this_val, int argc, JSV
         }
     }
     pixman_image_unref(src);
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue c_fill_path(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_fill_path)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (!s->img)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     size_t nxy, ncb;
     double *xy = (double *)typed_bytes(ctx, argv[1], &nxy);
     int *counts = (int *)typed_bytes(ctx, argv[2], &ncb);
     if (!xy || !counts)
-        return JS_ThrowTypeError(ctx, "c2d.fillPath: bad arguments");
+        return mjs_throw_type_error(ctx, "c2d.fillPath: bad arguments");
     int nc = (int)(ncb / sizeof(int));
     long total = 0;
     for (int i = 0; i < nc; i++)
         total += counts[i] > 0 ? counts[i] : 0;
     if ((size_t)total * 2 * sizeof(double) > nxy)
-        return JS_ThrowRangeError(ctx, "c2d.fillPath: counts exceed the points");
+        return mjs_throw_range_error(ctx, "c2d.fillPath: counts exceed the points");
     double t0 = mvmz_mono_ms();
-    fill_polys(ctx, s, xy, counts, nc, JS_ToBool(ctx, argv[3]) > 0, argv[4], JS_ToBool(ctx, argv[5]) > 0);
+    fill_polys(ctx, s, xy, counts, nc, mjs_to_bool(ctx, argv[3]) > 0, argv[4], mjs_to_bool(ctx, argv[5]) > 0);
     mvmz_c2d_stats.draw_ms += mvmz_mono_ms() - t0;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // ------------------------------------------------------------------ images
 // Source pixels as a premultiplied pixman image (zero-copy for surfaces and premultiplied
 // buffers). *copy is set if a converted copy had to be made (caller frees after unref).
-static int read_source(JSContext *ctx, JSValueConst src, pixman_image_t **img, uint8_t **copy, int *w, int *h)
+static int read_source(mjs_ctx *ctx, mjs_val src, pixman_image_t **img, uint8_t **copy, int *w, int *h)
 {
     *img = NULL;
     *copy = NULL;
     *w = *h = 0;
-    Surface *ss = JS_GetOpaque(src, g_surf_class);
+    Surface *ss = mjs_get_opaque(src, g_surf_class);
     if (ss) {
         if (!ss->img)
             return 0;
@@ -687,40 +681,40 @@ static int read_source(JSContext *ctx, JSValueConst src, pixman_image_t **img, u
         *img = pixman_image_create_bits(PIXMAN_a8b8g8r8, ss->w, ss->h, (uint32_t *)ss->px, ss->w * 4);
         return 0;
     }
-    if (!JS_IsObject(src))
+    if (!mjs_is_object(src))
         return -1;
-    JSValue rgba = JS_GetPropertyStr(ctx, src, "__rgba");
-    if (!JS_IsObject(rgba)) {
-        JS_FreeValue(ctx, rgba);
+    mjs_val rgba = mjs_get_property_str(ctx, src, "__rgba");
+    if (!mjs_is_object(rgba)) {
+        mjs_free(ctx, rgba);
         return 0;   // no pixels (yet): draws nothing
     }
-    JSValue wv = JS_GetPropertyStr(ctx, src, "__w"), hv = JS_GetPropertyStr(ctx, src, "__h");
-    JSValue pv = JS_GetPropertyStr(ctx, src, "__premul");
-    int sw = (int)num(ctx, wv), sh = (int)num(ctx, hv), premul = JS_ToBool(ctx, pv) > 0;
-    JS_FreeValue(ctx, wv);
-    JS_FreeValue(ctx, hv);
-    JS_FreeValue(ctx, pv);
+    mjs_val wv = mjs_get_property_str(ctx, src, "__w"), hv = mjs_get_property_str(ctx, src, "__h");
+    mjs_val pv = mjs_get_property_str(ctx, src, "__premul");
+    int sw = (int)num(ctx, wv), sh = (int)num(ctx, hv), premul = mjs_to_bool(ctx, pv) > 0;
+    mjs_free(ctx, wv);
+    mjs_free(ctx, hv);
+    mjs_free(ctx, pv);
     size_t len;
     uint8_t *px = typed_bytes(ctx, rgba, &len);
-    JS_FreeValue(ctx, rgba);   // the source object keeps the buffer alive for this call
+    mjs_free(ctx, rgba);   // the source object keeps the buffer alive for this call
     if (!px || sw <= 0 || sh <= 0 || len < (size_t)sw * sh * 4)
         return 0;
     if (!premul) {
         // Straight pixels (decoded images, kept so for WebGL): a premultiplied copy, made on the
         // first draw and kept on the source as __pm (with __pmOf, the buffer it was made from, so
         // a new src is not drawn from a stale copy).
-        JSValue pm = JS_GetPropertyStr(ctx, src, "__pm"), of = JS_GetPropertyStr(ctx, src, "__pmOf");
-        rgba = JS_GetPropertyStr(ctx, src, "__rgba");
+        mjs_val pm = mjs_get_property_str(ctx, src, "__pm"), of = mjs_get_property_str(ctx, src, "__pmOf");
+        rgba = mjs_get_property_str(ctx, src, "__rgba");
         size_t plen = 0;
-        uint8_t *pp = JS_IsObject(pm) && JS_IsObject(of) && JS_VALUE_GET_PTR(of) == JS_VALUE_GET_PTR(rgba) ? typed_bytes(ctx, pm, &plen) : NULL;
+        uint8_t *pp = mjs_same_object(of, rgba) && mjs_is_object(pm) ? typed_bytes(ctx, pm, &plen) : NULL;
         if (!pp || plen < (size_t)sw * sh * 4) {
-            JS_FreeValue(ctx, pm);
-            pm = JS_NewArrayBufferCopy(ctx, px, (size_t)sw * sh * 4);
-            pp = JS_IsException(pm) ? NULL : typed_bytes(ctx, pm, &plen);
+            mjs_free(ctx, pm);
+            pm = mjs_new_array_buffer_copy(ctx, px, (size_t)sw * sh * 4);
+            pp = mjs_is_exception(pm) ? NULL : typed_bytes(ctx, pm, &plen);
             if (!pp) {
-                JS_FreeValue(ctx, pm);
-                JS_FreeValue(ctx, of);
-                JS_FreeValue(ctx, rgba);
+                mjs_free(ctx, pm);
+                mjs_free(ctx, of);
+                mjs_free(ctx, rgba);
                 return -1;
             }
             for (size_t i = 0; i < (size_t)sw * sh * 4; i += 4) {
@@ -731,12 +725,12 @@ static int read_source(JSContext *ctx, JSValueConst src, pixman_image_t **img, u
                     pp[i + 2] = mul255(pp[i + 2], a);
                 }
             }
-            JS_SetPropertyStr(ctx, src, "__pm", JS_DupValue(ctx, pm));
-            JS_SetPropertyStr(ctx, src, "__pmOf", JS_DupValue(ctx, rgba));
+            mjs_set_property_str(ctx, src, "__pm", mjs_dup(ctx, pm));
+            mjs_set_property_str(ctx, src, "__pmOf", mjs_dup(ctx, rgba));
         }
-        JS_FreeValue(ctx, pm);   // the source object keeps it alive for this call
-        JS_FreeValue(ctx, of);
-        JS_FreeValue(ctx, rgba);
+        mjs_free(ctx, pm);   // the source object keeps it alive for this call
+        mjs_free(ctx, of);
+        mjs_free(ctx, rgba);
         px = pp;
     }
     *w = sw;
@@ -745,29 +739,29 @@ static int read_source(JSContext *ctx, JSValueConst src, pixman_image_t **img, u
     return 0;
 }
 
-static JSValue c_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_draw_image)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (!s->img)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     double sx = num(ctx, argv[2]), sy = num(ctx, argv[3]), sw = num(ctx, argv[4]), sh = num(ctx, argv[5]);
     double dx = num(ctx, argv[6]), dy = num(ctx, argv[7]), dw = num(ctx, argv[8]), dh = num(ctx, argv[9]);
     if (!isfinite(sx) || !isfinite(sy) || !isfinite(sw) || !isfinite(sh) || !isfinite(dx) || !isfinite(dy) ||
         !isfinite(dw) || !isfinite(dh))
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     double t0 = mvmz_mono_ms();
     pixman_image_t *simg;
     uint8_t *copy;
     int iw, ih;
     if (read_source(ctx, argv[1], &simg, &copy, &iw, &ih)) {
         free(copy);
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     }
     if (!simg) {
         free(copy);
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     }
     // normalise negative sizes, then clip the source rectangle to the image (scaling the
     // destination with it)
@@ -848,39 +842,39 @@ done:
     pixman_image_unref(simg);
     free(copy);
     mvmz_c2d_stats.draw_ms += mvmz_mono_ms() - t0;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
 // ------------------------------------------------------------------ text
-static int text_cps(JSContext *ctx, JSValueConst v, uint32_t **cps)
+static int text_cps(mjs_ctx *ctx, mjs_val v, uint32_t **cps)
 {
     size_t len;
-    const char *str = JS_ToCStringLen(ctx, &len, v);
+    const char *str = mjs_to_cstring_len(ctx, &len, v);
     if (!str) {
         *cps = NULL;
         return -1;
     }
     int n = mvmz_font_utf8_to_cps(str, len, cps);
-    JS_FreeCString(ctx, str);
+    mjs_free_cstring(ctx, str);
     return n;
 }
 
-static JSValue c_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_text)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     if (!s->img)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     double x = num(ctx, argv[2]), y = num(ctx, argv[3]), maxw = num(ctx, argv[4]);
-    int stroke = JS_ToBool(ctx, argv[5]) > 0;
+    int stroke = mjs_to_bool(ctx, argv[5]) > 0;
     if (!isfinite(x) || !isfinite(y))
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     double t0 = mvmz_mono_ms();
     uint32_t *cps;
     int n = text_cps(ctx, argv[1], &cps);
     if (n < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     const double *S = s->S;
     int font = (int)S[S_FONT];
     MvmzTextMetrics m;
@@ -956,81 +950,75 @@ static JSValue c_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     }
     mvmz_c2d_stats.text_calls++;
     mvmz_c2d_stats.text_ms += mvmz_mono_ms() - t0;
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue c_measure(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_measure)
 {
     int font = (int)num(ctx, argv[0]);
     uint32_t *cps;
     int n = text_cps(ctx, argv[1], &cps);
     if (n < 0)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     MvmzTextMetrics m;
     mvmz_font_measure(font, cps, n, &m);
     free(cps);
-    JSValue a = JS_NewArray(ctx);
+    mjs_val a = mjs_new_array(ctx);
     double v[9] = {m.width, m.left, m.right, m.ascent, m.descent, m.font_ascent, m.font_descent, m.em_ascent, m.em_descent};
     for (int i = 0; i < 9; i++)
-        JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, v[i]));
+        mjs_set_property_uint32(ctx, a, i, mjs_new_float64(ctx, v[i]));
     return a;
 }
 
-static JSValue c_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_font)
 {
-    const char *fam = JS_ToCString(ctx, argv[0]);
+    const char *fam = mjs_to_cstring(ctx, argv[0]);
     if (!fam)
-        return JS_EXCEPTION;
-    int id = mvmz_font_resolve(fam, num(ctx, argv[1]), (int)num(ctx, argv[2]), JS_ToBool(ctx, argv[3]) > 0);
-    JS_FreeCString(ctx, fam);
-    return JS_NewInt32(ctx, id);
+        return MJS_EXCEPTION;
+    int id = mvmz_font_resolve(fam, num(ctx, argv[1]), (int)num(ctx, argv[2]), mjs_to_bool(ctx, argv[3]) > 0);
+    mjs_free_cstring(ctx, fam);
+    return mjs_new_int32(ctx, id);
 }
 
-static JSValue c_add_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_add_font)
 {
-    const char *fam = JS_ToCString(ctx, argv[0]);
+    const char *fam = mjs_to_cstring(ctx, argv[0]);
     if (!fam)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     size_t len;
     uint8_t *data = typed_bytes(ctx, argv[1], &len);
     int r = data ? mvmz_font_add(fam, data, len, (int)num(ctx, argv[2]), (int)num(ctx, argv[3])) : -1;
-    JS_FreeCString(ctx, fam);
-    return JS_NewInt32(ctx, r);
+    mjs_free_cstring(ctx, fam);
+    return mjs_new_int32(ctx, r);
 }
 
-static JSValue c_has_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_has_font)
 {
-    const char *fam = JS_ToCString(ctx, argv[0]);
+    const char *fam = mjs_to_cstring(ctx, argv[0]);
     if (!fam)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int r = mvmz_font_has_family(fam);
-    JS_FreeCString(ctx, fam);
-    return JS_NewBool(ctx, r);
+    mjs_free_cstring(ctx, fam);
+    return mjs_new_bool(ctx, r);
 }
 
 // ------------------------------------------------------------------ pixels
-// ArrayBuffers allocated with js_malloc (counted by the GC), freed through the runtime
-static void *ab_realloc(JSRuntime *rt, void *opaque, void *ptr, size_t size)
-{
-    if (!size) {
-        js_free_rt(rt, ptr);
-        return NULL;
-    }
-    return js_realloc_rt(rt, ptr, size);
-}
-
-static JSValue c_get_image_data(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_get_image_data)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int x = (int)floor(num(ctx, argv[1])), y = (int)floor(num(ctx, argv[2]));
     int w = (int)num(ctx, argv[3]), h = (int)num(ctx, argv[4]);
     if (w <= 0 || h <= 0 || (size_t)w * h > (1u << 28))
-        return JS_ThrowRangeError(ctx, "getImageData: bad size");
-    uint8_t *out = js_mallocz(ctx, (size_t)w * h * 4);
-    if (!out)
-        return JS_EXCEPTION;
+        return mjs_throw_range_error(ctx, "getImageData: bad size");
+    mjs_val r = mjs_new_array_buffer(ctx, (size_t)w * h * 4);
+    uint8_t *out;
+    size_t olen;
+    if (mjs_is_exception(r) || mjs_get_bytes(ctx, r, &out, &olen)) {
+        mjs_free(ctx, r);
+        return MJS_EXCEPTION;
+    }
     for (int j = 0; j < h; j++) {
         int sy = y + j;
         if (sy < 0 || sy >= s->h)
@@ -1053,14 +1041,14 @@ static JSValue c_get_image_data(JSContext *ctx, JSValueConst this_val, int argc,
             }
         }
     }
-    return JS_NewArrayBuffer(ctx, out, (size_t)w * h * 4, 0, ab_realloc, NULL, 0);
+    return r;
 }
 
-static JSValue c_put_image_data(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_put_image_data)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     size_t len;
     const uint8_t *d = typed_bytes(ctx, argv[1], &len);
     int iw = (int)num(ctx, argv[2]), ih = (int)num(ctx, argv[3]);
@@ -1068,7 +1056,7 @@ static JSValue c_put_image_data(JSContext *ctx, JSValueConst this_val, int argc,
     int rx = (int)floor(num(ctx, argv[6])), ry = (int)floor(num(ctx, argv[7]));
     int rw = (int)floor(num(ctx, argv[8])), rh = (int)floor(num(ctx, argv[9]));
     if (!d || iw <= 0 || ih <= 0 || len < (size_t)iw * ih * 4)
-        return JS_UNDEFINED;
+        return MJS_UNDEFINED;
     // dirty rectangle: normalised and clipped to the image data
     if (rw < 0) { rx += rw; rw = -rw; }
     if (rh < 0) { ry += rh; rh = -rh; }
@@ -1093,18 +1081,18 @@ static JSValue c_put_image_data(JSContext *ctx, JSValueConst this_val, int argc,
             o[3] = (uint8_t)a;
         }
     }
-    return JS_UNDEFINED;
+    return MJS_UNDEFINED;
 }
 
-static JSValue c_encode_png(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+MJS_FN(c_encode_png)
 {
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
-        return JS_EXCEPTION;
+        return MJS_EXCEPTION;
     int w = s->w ? s->w : 1, h = s->h ? s->h : 1;
     uint8_t *straight = calloc((size_t)w * h, 4);
     if (!straight)
-        return JS_ThrowOutOfMemory(ctx);
+        return mjs_throw_out_of_memory(ctx);
     for (size_t i = 0; s->img && i < (size_t)s->w * s->h * 4; i += 4) {
         unsigned a = s->px[i + 3];
         if (a == 255) {
@@ -1121,24 +1109,20 @@ static JSValue c_encode_png(JSContext *ctx, JSValueConst this_val, int argc, JSV
     unsigned char *png = stbi_write_png_to_mem(straight, w * 4, w, h, 4, &len);
     free(straight);
     if (!png)
-        return JS_ThrowOutOfMemory(ctx);
-    JSValue r = JS_NewArrayBufferCopy(ctx, png, (size_t)len);
+        return mjs_throw_out_of_memory(ctx);
+    mjs_val r = mjs_new_array_buffer_copy(ctx, png, (size_t)len);
     free(png);
     return r;
 }
 
 // ------------------------------------------------------------------ install
-void mvmz_c2d_install(JSContext *ctx, JSValue host)
+void mvmz_c2d_install(mjs_ctx *ctx, mjs_val host)
 {
-    JSRuntime *rt = JS_GetRuntime(ctx);
-    if (!g_surf_class)
-        JS_NewClassID(rt, &g_surf_class);
-    if (!JS_IsRegisteredClass(rt, g_surf_class))
-        JS_NewClass(rt, g_surf_class, &k_surf_def);
-    JSValue o = JS_NewObject(ctx);
+    mjs_class_register(ctx, &g_surf_class, "CanvasSurface", surf_finalizer, surf_mark);
+    mjs_val o = mjs_new_object(ctx);
     static const struct {
         const char *name;
-        JSCFunction *fn;
+        mjs_fn *fn;
         int n;
     } fns[] = {
         {"surface", c_surface, 4},       {"fillRect", c_fill_rect, 6},   {"clearRect", c_clear_rect, 5},
@@ -1148,6 +1132,6 @@ void mvmz_c2d_install(JSContext *ctx, JSValue host)
         {"putImageData", c_put_image_data, 10}, {"encodePNG", c_encode_png, 1},
     };
     for (size_t i = 0; i < sizeof fns / sizeof fns[0]; i++)
-        JS_SetPropertyStr(ctx, o, fns[i].name, JS_NewCFunction(ctx, fns[i].fn, fns[i].name, fns[i].n));
-    JS_SetPropertyStr(ctx, host, "c2d", o);
+        mjs_set_property_str(ctx, o, fns[i].name, mjs_new_function(ctx, fns[i].fn, fns[i].name, fns[i].n));
+    mjs_set_property_str(ctx, host, "c2d", o);
 }

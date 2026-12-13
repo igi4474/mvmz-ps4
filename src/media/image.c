@@ -77,8 +77,9 @@ static void decode_run(void *data)
     j->bytes = NULL;
 }
 
-static void decode_done(JSContext *ctx, void *data, int cancelled)
+static void decode_done(void *vctx, void *data, int cancelled)
 {
+    JSContext *ctx = vctx;
     DecodeJob *j = data;
     free(j->bytes);
     if (cancelled) {

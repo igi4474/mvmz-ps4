@@ -20,7 +20,7 @@
 // style: null = the colour in the state (S_FILL or S_STROKE), else a CanvasGradient/CanvasPattern
 // (fields _k kind 1 linear 2 radial 3 pattern, _c coordinates, _s stops [offset, rgba, ...],
 // _img/_rep for patterns).
-#include "quickjs.h"
+#include "js/mvmz_js.h"
 
 enum {
     S_A, S_B, S_C, S_D, S_E, S_F,   // transform
@@ -36,7 +36,11 @@ enum {
     S_COUNT
 };
 
-void mvmz_c2d_install(JSContext *ctx, JSValue host);
+#ifdef MVMZ_JS_JSC   // the JSC copy links next to the QuickJS one (JSC trial)
+#define mvmz_c2d_install mvmz_c2d_jsc_install
+#define mvmz_c2d_stats mvmz_c2d_jsc_stats
+#endif
+void mvmz_c2d_install(mjs_ctx *ctx, mjs_val host);
 
 typedef struct {
     int surfaces;

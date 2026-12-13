@@ -1,5 +1,5 @@
 #pragma once
-#include "quickjs.h"
+#include "js/mvmz_js.h"
 
 // The browser event loop, natively (docs/DESIGN.md 3.1). One JS thread. Per frame:
 //   tasks (I/O completions in order, then due timers by due time and id), each followed by a
@@ -10,20 +10,20 @@
 
 // Installs setTimer/clearTimer/queueTask/requestFrame/cancelFrame/setErrorHandler on host.
 // now: the performance.now() clock in ms (real or virtual).
-void mvmz_loop_init(JSContext *ctx, JSValue host, double (*now)(void));
-void mvmz_loop_free(JSContext *ctx);
+void mvmz_loop_init(mjs_ctx *ctx, mjs_val host, double (*now)(void));
+void mvmz_loop_free(mjs_ctx *ctx);
 
 // Runs every task that is due at time now (ms, performance.now() clock), including tasks queued
 // meanwhile, but not timers that became due because the tasks took time. Returns tasks run.
-int mvmz_loop_run_tasks(JSContext *ctx, double now);
+int mvmz_loop_run_tasks(mjs_ctx *ctx, double now);
 // Runs the animation frame callbacks queued before this call. Returns how many ran.
-int mvmz_loop_run_frame(JSContext *ctx, double now);
+int mvmz_loop_run_frame(mjs_ctx *ctx, double now);
 // Microtask checkpoint: runs all pending promise jobs; exceptions go to the error handler.
-void mvmz_loop_microtasks(JSContext *ctx);
+void mvmz_loop_microtasks(mjs_ctx *ctx);
 
 int mvmz_loop_has_frame_callbacks(void);
 // Time of the next timer (ms), or a huge value; tasks queued count as due now.
 double mvmz_loop_next_due(void);
 
 // Reports an exception (the pending one in ctx) as uncaught: error handler, else the log.
-void mvmz_loop_report_exception(JSContext *ctx);
+void mvmz_loop_report_exception(mjs_ctx *ctx);
