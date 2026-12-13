@@ -18,6 +18,7 @@ release packages. "Status" says whether a component is already part of the build
 | zlib | https://zlib.net | zlib | PNG, WOFF fonts | planned (Phase 2) |
 | libjpeg-turbo | https://libjpeg-turbo.org | IJG License + BSD-3-Clause + zlib | JPEG decoding | planned |
 | libogg 1.3.5, libvorbis 1.3.7 | https://xiph.org | BSD-3-Clause | Ogg Vorbis decoding (fetched and built like pixman) | Phase 3 |
+| mimalloc 3.7.2 (commit d152301e379f) | https://github.com/microsoft/mimalloc | MIT (`LICENSE`, Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen) | the PS4 program's only allocator (malloc, free and the rest, for our code, the libc, SDL, QuickJS and JSC; `docs/JSC-STUDY.md` §13); fetched at the pinned commit by `scripts/fetch-deps.sh`, our changes in `patches/mimalloc` (PS4 port of its Unix layer) | PS4 |
 | Effekseer (EffekseerForNative, GL renderer) | https://github.com/effekseer/Effekseer | MIT | native replacement for MZ's effekseer.wasm | planned (Phase 5) |
 | WAMR (WebAssembly Micro Runtime) | https://github.com/bytecodealliance/wasm-micro-runtime | Apache-2.0 WITH LLVM-exception | WebAssembly fallback, only if a game needs it | optional |
 | Inter 4.1 | https://github.com/rsms/inter | SIL Open Font License 1.1 (`assets/fonts/LICENSE-Inter.txt`) | UI font of the picker and menu (`assets/fonts`, unmodified; shipped in the package's `fonts/`) | Phase 4 |

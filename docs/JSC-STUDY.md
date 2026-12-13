@@ -379,3 +379,90 @@ Criterion (c), compile stalls: **met in this setup** (no measured frame over 100
 compiles; one at 100.4 ms is game work plus FTL). GC still costs up to ~126 ms in one frame, and
 every thread allocating through one lock remains the limit. Next: an allocator that scales
 across threads (one with per-thread caches in place of the libc malloc, or JSC's own libpas).
+
+## 13. One allocator: mimalloc on the PS4 (2026-12-13)
+
+User decision (2026-12-13): mimalloc for the whole program, the libc's malloc never linked or
+mixed in. mimalloc 3.7.2 (MIT, pinned in `scripts/fetch-deps.sh`, our changes in
+`patches/mimalloc/0001-ps4-port.patch`), built in `cmake/deps.cmake` with `MI_MALLOC_OVERRIDE` into
+every PS4 program (app, JSC trial, spike app).
+
+### 13.1 How it is enforced
+
+- **At link time** (`cmake/check-allocator.sh`, after every PS4 link, with the link map): fails if
+  any of the libc's allocator objects (`malloc.lo`, `lite_malloc.lo`, `aligned_alloc.lo`,
+  `posix_memalign.lo`, `valloc.lo`, `memalign.lo`, `malloc_usable_size.lo`) is linked, if the program
+  imports Sony's `sceLibcMspace*`, if malloc, free, calloc, realloc, memalign, aligned_alloc,
+  posix_memalign, valloc, malloc_usable_size or reallocarray is not defined in the program itself, or
+  if the program has prioritised constructors (below). Our old compat `malloc_usable_size.c` (Sony's
+  mspace) is gone; QuickJS's accounting uses mimalloc's.
+- **At start-up** (`src/platform/ps4/alloc_check.c`, app and JSC trial): strdup, vasprintf, a FILE
+  from fopen, getline's line, posix_memalign, aligned_alloc, memalign, valloc, calloc, realloc must
+  be mimalloc's (`mi_any_heap_contains`) and are freed through it (free, fclose); the same from a new
+  thread. Console: "one allocator (0 failure(s))" in every run since.
+
+### 13.2 What the console needed (port, all in the patch)
+
+| finding (console) | consequence |
+|---|---|
+| page size 16 KB (`getpagesize`, `sysconf`) | mimalloc takes it from sysconf |
+| no `sysctl` for the app (`sysctlbyname`, `sysctl`: ENOENT), no `getpagesizes`, no `arc4random_buf` | FreeBSD paths off; random seed from time and addresses |
+| **a new thread's thread-locals start zeroed**, not from their initial values | mimalloc's per-thread heap pointer starts NULL (`MI_THEAP_INITASNULL`): the first malloc on any new thread crashed before |
+| **`madvise` (MADV_FREE, MADV_DONTNEED, posix_madvise) returns 0 and frees nothing**; mapping over the range (`MAP_FIXED`) frees at once | decommit = map PROT_NONE over it, reset = map read/write over it |
+| **the OpenOrbis linker script keeps only `.init_array`**: `constructor(101)` lands in `.init_array.101` and never runs | mimalloc's start-up hook without a priority; before that it stayed "preloading" and never purged |
+| `MAP_ALIGNED`, `MAP_ALIGNED_SUPER`, PROT_NONE reserve then mprotect commit: all work | portable over-allocate-and-trim kept; lazy commit (reserve, commit on use) |
+| **the process may map ~1.7 GB of plain memory in all** (below) | arenas of 128 MB, not 1 GiB (app: 404 MB mapped, was 1044) |
+
+### 13.3 Speed (before: system malloc, run A; after: mimalloc, runs B to F)
+
+| | before | after |
+|---|---|---|
+| malloc test, M ops/s, 1 / 2 / 4 / 5 threads | 2.3 / 0.9 / 0.5 / 0.6 | 48.8 / 93 to 97 / 159 to 176 / 176 to 210 |
+| JSC map update p50 / mean (ms) | 5.5 to 5.7 / 6.4 to 6.7 | 4.5 to 4.7 / 4.9 to 5.1 |
+| JSC battle update p50 (ms) | 4.4 | 3.8 to 3.9 |
+| JSC longest measured frame (ms) | 104 to 163 | 51 to 98 (most runs 52 to 82) |
+| JSC longest GC finalize (ms) | 37 to 42 | 2.7 to 2.9 |
+| JSC run (s) | 31 | 23.5 |
+| QuickJS (trial) map / battle update p50 (ms) | 25.0 / 11.1 | 24.8 to 25.0 / 11.0 to 11.1 |
+| app mz-visu map / battle update p50 (ms) | 25.7 / 11.8 | 25.3 to 25.9 / 11.6 |
+| app mz-visu battle render p50 (ms) | 28.5 | 26.4 to 27.1 |
+| app mv-coffin map update / render p50 (ms) | 6.0 / 4.8 | 5.9 / 4.5 |
+
+The GC's long frames were the finalize phase freeing through the one-lock malloc. Criterion (c) now
+holds without any thread setup beyond the defaults.
+
+### 13.4 Memory
+
+Peak resident (getrusage; the app's includes 512 MB of direct memory for the GPU):
+
+| | before | mimalloc, no purge (B, C) | mimalloc, purge working (E) | purge options (F) |
+|---|---|---|---|---|
+| app mz-visu | 747 MB | 773 / 772 MB | 771 MB | |
+| app mv-coffin | 754 MB | 789 / 786 MB | 779 MB | |
+| trial, QuickJS run | 84 MB | 93 MB | 93 MB | 92 MB |
+| trial, JSC run | 263 MB | 347 / 337 MB | 343 MB | 338 MB |
+
+- With purging working, mimalloc gives memory back: after a JSC run a full collect takes committed
+  memory from 348 to 73 MB (allocated 55 to 62 MB).
+- The JSC peak is live memory, not mimalloc's cache: at the peak 313 MB is allocated of 348 MB
+  committed. The purge options (`purge_delay=0`, `page_full_retain=0`, `arena_purge_mult=1`) lower the
+  peak by 5 MB for 12 times the purge calls and a slightly slower run: not kept. Lazy commit is
+  already the PS4 default.
+- JSC's GC heap is nearly the same (largest at a collection: 99 to 107 MB before, 110 to 114 after);
+  the rest of the +75 MB is malloc memory outside the GC heap live at once, mostly compiler work
+  (hypothesis, not measured: without the lock, compiler threads and the game thread run together
+  and hold more at the same time). Accepted: the app is +3 to +4 %, JSC +29 %, and both fit (13.5).
+
+### 13.5 Criterion (d): what the app really has
+
+- The kernel's "flexible memory available" (255 MB) never moves when the process maps and
+  touches memory: plain mmap memory is not charged to it, so it is not the limit.
+- Direct memory: 768 MB, of which the GPU setup takes 512 MB (256 MB left in one block).
+- Measured limit (`launch.txt mem-limit`, map and touch 64 MB at a time): mmap refuses with EINVAL
+  once **~1.68 GB** of plain memory is mapped in all (twice: 1044 + 640 MB with 1 GiB arenas, 404 +
+  1280 MB with 128 MB arenas; address hints elsewhere refused too). Reserved (PROT_NONE) ranges
+  count. The process was never killed: the limit is a mapping budget, not free RAM.
+- The app maps 404 MB with QuickJS (263 MB resident). The JSC trial maps 632 MB against 184 MB for
+  QuickJS alone (+448 MB, including the 64 MB JIT reservation). Full app with JSC, estimated: about
+  850 MB of 1680 MB mapped, about 510 MB resident plus the GPU's 512 MB. **Criterion (d) met**, with
+  about 800 MB of mapping budget left.

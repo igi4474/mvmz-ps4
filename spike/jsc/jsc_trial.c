@@ -61,6 +61,7 @@ static int run_all(const char *game, const char *harness, const char *bench)
                      (mvmz_mono_ms() - t0) / 1000, peak_rss_kb());
 #ifdef MVMZ_PS4
             mvmz_ps4_mem_line("jsc-trial: mem after the QuickJS run: ");
+            mvmz_ps4_mi_report("after the QuickJS run");
 #endif
             rc |= q;
         }
@@ -79,6 +80,7 @@ static int run_all(const char *game, const char *harness, const char *bench)
 #ifdef MVMZ_PS4
         jsc_cpus_log("game thread after the JSC run");
         mvmz_ps4_mem_line("jsc-trial: mem after the JSC run: ");
+        mvmz_ps4_mi_report("after the JSC run");
 #endif
         rc |= j;
     }
@@ -104,6 +106,7 @@ int mvmz_app_main(int argc, char **argv)
     mvmz_log_open(MVMZ_PS4_DATA "/jsc-trial-log.txt");
     mvmz_log("jsc-trial: ---- start ----");
     mvmz_ps4_mem_budget("jsc-trial start");
+    mvmz_ps4_alloc_check("/app0/eboot.bin");
     char name[128] = "mz-visu";
     // the JIT reserves 1 GB for code on x86_64 by default; 64 MB is plenty for one game
     setenv("JSC_jitMemoryReservationSize", "67108864", 1);
@@ -119,6 +122,12 @@ int mvmz_app_main(int argc, char **argv)
                 snprintf(name, sizeof name, "%s", line);
             else if (eq) {
                 *eq = 0;
+#ifdef MVMZ_PS4
+                if (!strncmp(line, "mi_", 3)) {   // mi_purge_delay=0: a mimalloc option
+                    mvmz_ps4_mi_option(line + 3, eq + 1);
+                    continue;
+                }
+#endif
                 setenv(line, eq + 1, 1);
                 mvmz_log("jsc-trial: %s=%s", line, eq + 1);
             }
@@ -141,6 +150,16 @@ int mvmz_app_main(int argc, char **argv)
         SDL_WaitThread(t, &rc);
     else
         mvmz_log("jsc-trial: cannot create the worker thread: %s", SDL_GetError());
+    // a queue of settings: if jsc-trial-next.txt exists, it becomes jsc-trial.txt for the next
+    // launch (this run's settings and JSC log are kept as jsc-trial-prev.txt, jsc-datalog-prev.txt)
+    FILE *nx = fopen(MVMZ_PS4_DATA "/jsc-trial-next.txt", "rb");
+    if (nx) {
+        fclose(nx);
+        rename(MVMZ_PS4_DATA "/jsc-trial.txt", MVMZ_PS4_DATA "/jsc-trial-prev.txt");
+        rename(MVMZ_PS4_DATA "/jsc-datalog.txt", MVMZ_PS4_DATA "/jsc-datalog-prev.txt");
+        rename(MVMZ_PS4_DATA "/jsc-trial-next.txt", MVMZ_PS4_DATA "/jsc-trial.txt");
+        mvmz_log("jsc-trial: jsc-trial-next.txt is the next launch's jsc-trial.txt");
+    }
     mvmz_ps4_notify(rc ? "mvmz JSC trial: finished with failures (see log)" : "mvmz JSC trial: done");
     mvmz_log_open(NULL);
     return rc;

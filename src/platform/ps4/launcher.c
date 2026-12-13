@@ -437,7 +437,10 @@ static int has_index(const char *folder)
 //   gc auto          QuickJS's own collection rule (default: policy "scene", runtime.h)
 //   upload-log KB    log each texture upload from an image or canvas of at least KB (and its file)
 //   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c)
-//   mem-probe        after the game: how the kernel hands out memory (memstat.c); not queued
+//   mem-probe        after the last game: how the kernel hands out memory (memstat.c)
+//   mem-limit        after the last game (and the probe): map and touch memory until the kernel
+//                    refuses, to find what the process really gets (memstat.c); may end the app
+//   mi <name> <n>    a mimalloc option, e.g. "mi purge_delay 0" (alloc_check.c lists the names)
 //   then <game>      when this game's test script ends, run <game> next with the same options: the
 //                    app rewrites launch.txt (first line <game>, a "queued" line) and restarts, so
 //                    each game starts in a fresh process; after the last one launch.txt is renamed
@@ -448,7 +451,7 @@ static int has_index(const char *folder)
 static char g_launch_game[256];
 static char g_test_script[256];
 static int g_launch_virtual_clock;
-static int g_swap_probe, g_jit_bench, g_mem_probe;
+static int g_swap_probe, g_jit_bench, g_mem_probe, g_mem_limit;
 // launch.txt queue: the option lines to keep, the games still to run, and whether this run came
 // from a queue
 static char g_opts[16][256], g_then[8][256];
@@ -477,7 +480,7 @@ static void read_launch_file(void)
             g_queued = 1;
             continue;
         }
-        if (opt[0] && g_opts_n < 16 && strcmp(opt, "mem-probe"))   // the probe runs once, not per queued game
+        if (opt[0] && g_opts_n < 16)
             snprintf(g_opts[g_opts_n++], sizeof g_opts[0], "%s", opt);
         if (!strncmp(opt, "test ", 5) && opt[5]) {
             snprintf(g_test_script, sizeof g_test_script, "%s", opt + 5);
@@ -511,6 +514,12 @@ static void read_launch_file(void)
             g_jit_bench = 1;
         } else if (!strcmp(opt, "mem-probe")) {
             g_mem_probe = 1;
+        } else if (!strcmp(opt, "mem-limit")) {
+            g_mem_limit = 1;
+        } else if (!strncmp(opt, "mi ", 3) && strchr(opt + 3, ' ')) {
+            char name[64];
+            snprintf(name, sizeof name, "%.*s", (int)strcspn(opt + 3, " "), opt + 3);
+            mvmz_ps4_mi_option(name, strchr(opt + 3, ' ') + 1);
         } else if (opt[0])
             mvmz_log("launcher: launch.txt: unknown line \"%s\"", opt);
     }
@@ -617,6 +626,8 @@ int mvmz_app_main(int argc, char **argv)
     mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
     mvmz_log("launcher: ---- start ----");
     mvmz_ps4_mem_budget("app start");
+    if (mvmz_ps4_alloc_check("/app0/eboot.bin") != 0)
+        mvmz_ps4_notify("mvmz: allocator check failed (see /data/mvmz-ps4/log.txt)");
     mvmz_stats_mem_hook = stats_mem;
     mkdir(GAMES, 0777);
     mkdir(MVMZ_PS4_DATA "/user", 0777);
@@ -720,8 +731,7 @@ int mvmz_app_main(int argc, char **argv)
     mvmz_gl_make_current();
     mvmz_log("launcher: runtime ended with %d", g_rc);
     mvmz_ps4_mem_report_peak("game end");
-    if (g_mem_probe)   // after the peaks are logged: the probe maps and touches up to 80 MB
-        mvmz_ps4_mem_probe();
+    mvmz_ps4_mi_report("game end");
     int failed = g_rc != 0 && g_after == UI_MENU_RESUME && !g_quit;
     if (g_test_script[0] && !picker && g_after == UI_MENU_RESUME && (g_then_n || g_queued)) {
         if (g_then_n) {   // the next game of the queue, in a fresh process
@@ -749,6 +759,12 @@ int mvmz_app_main(int argc, char **argv)
             mvmz_log("launcher: queue done, launch.txt renamed to launch.txt.off");
         }
     }
+    // after the peaks are logged and after the last game of a queue has renamed launch.txt (the
+    // limit test may end the app; a queue that continues has relaunched above)
+    if (g_mem_probe)
+        mvmz_ps4_mem_probe();
+    if (g_mem_limit)
+        mvmz_ps4_mem_limit();
     if (failed)
         show_error();   // a game that stopped by itself with an error: show why, then the list
     if (g_after == UI_MENU_QUIT_TO_LIST || failed) {

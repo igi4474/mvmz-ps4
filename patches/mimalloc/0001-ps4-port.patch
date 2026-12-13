@@ -1,0 +1,221 @@
+diff --git a/include/mimalloc/prim/prim-tls.h b/include/mimalloc/prim/prim-tls.h
+index 108fff3..264b94d 100644
+--- a/include/mimalloc/prim/prim-tls.h
++++ b/include/mimalloc/prim/prim-tls.h
+@@ -311,6 +311,9 @@ static inline mi_theap_t* __mi_theap_empty(void) {
+ 
+ #if MI_TLS_MODEL_LOCAL
+ // Thread local with an initial value (default on Linux). Very efficient.
++#if defined(__PS4__)
++#define MI_THEAP_INITASNULL  1   // PS4 (mvmz-ps4): starts as NULL (prim-tls.c)
++#endif
+ extern mi_decl_hidden mi_decl_thread mi_ptr_signed(mi_theap_t) __mi_theap_default;  // default theap to allocate from
+ extern mi_decl_hidden mi_decl_thread mi_ptr_signed(mi_theap_t) __mi_theap_cached;   // theap from the last used heap
+ 
+diff --git a/src/prim/os.c b/src/prim/os.c
+index cb0bb35..d586fef 100644
+--- a/src/prim/os.c
++++ b/src/prim/os.c
+@@ -104,8 +104,8 @@ size_t _mi_os_memtag_line_size(void) {
+ static bool mi_os_detect_elevated(void) {
+   #if defined(_WIN32)
+   return false;  // no direct setuid/setgid equivalent; a UAC elevation does not inherit the parent's environment
+-  #elif defined(__wasi__)
+-  return false;  // no users or setuid/setgid in WASI
++  #elif defined(__wasi__) || defined(__PS4__)
++  return false;  // no users or setuid/setgid in WASI; a PS4 game process is never setuid
+   #elif MI_HAS_UNISTDH && (defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__))
+   return (issetugid() != 0);
+   #elif MI_HAS_UNISTDH
+diff --git a/src/prim/prim-tls.c b/src/prim/prim-tls.c
+index 4d986eb..c460243 100644
+--- a/src/prim/prim-tls.c
++++ b/src/prim/prim-tls.c
+@@ -25,7 +25,9 @@ void _mi_theap_tls_check(void);
+ 
+ #if MI_TLS_MODEL_LOCAL
+ // with `MI_PAC` the initial value is `NULL` (as we cannot statically sign the empty theap)
+-#if MI_PAC
++// PS4 (mvmz-ps4): also NULL, as a new thread's thread-locals may start zeroed rather than from
++// their initial values (see MI_THEAP_INITASNULL in prim-tls.h)
++#if MI_PAC || defined(__PS4__)
+ #define MI_THEAP_LOCAL_INIT   mi_ptr_signed_null(mi_theap_t)
+ #else
+ #define MI_THEAP_LOCAL_INIT   mi_ptr_signed_from_ptr(mi_theap_t,&_mi_theap_empty)
+diff --git a/src/prim/prim.c b/src/prim/prim.c
+index 1c189c0..5c4d3c1 100644
+--- a/src/prim/prim.c
++++ b/src/prim/prim.c
+@@ -34,7 +34,9 @@ terms of the MIT license. A copy of the license can be found in the file
+ #if !defined(MI_PRIM_HAS_PROCESS_ATTACH)
+ #if defined(__GNUC__) || defined(__clang__)
+   // gcc,clang: use the constructor/destructor attribute with the highest user priority (<=100 is reserved for the compiler itself)
+-  #if defined(__clang__) || (__GNUC__ >= 5 && !defined(__APPLE__))  // gcc has support since 4.2 but not on macOS (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=119435)
++  // PS4 (mvmz-ps4): no priority: the OpenOrbis linker script keeps only `.init_array`, so a
++  // `.init_array.101` entry is never run (mimalloc then stays "preloading" and never purges)
++  #if (defined(__clang__) || (__GNUC__ >= 5 && !defined(__APPLE__))) && !defined(__PS4__)  // gcc has support since 4.2 but not on macOS (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=119435)
+     #define mi_attr_constructor __attribute__((constructor(101)))
+     #define mi_attr_destructor  __attribute__((destructor(101)))
+   #else
+diff --git a/src/prim/unix/prim.c b/src/prim/unix/prim.c
+index 7b7893d..207e0aa 100644
+--- a/src/prim/unix/prim.c
++++ b/src/prim/unix/prim.c
+@@ -28,6 +28,12 @@ terms of the MIT license. A copy of the license can be found in the file
+ #include "mimalloc/util/libc.h"
+ #include "mimalloc/util/options.h"
+ #include "mimalloc/heap/process.h"
++
++// PS4 (mvmz-ps4): without overcommit mimalloc reserves address space PROT_NONE and commits it with
++// mprotect as it is used, so memory the program has not touched is never charged to it
++#if defined(__PS4__) && !defined(MI_PS4_OVERCOMMIT)
++#define MI_PS4_OVERCOMMIT 0
++#endif
+ #include "mimalloc/prim/prim-tls.h"  // _mi_thread_id
+ 
+ #include <sys/mman.h>  // mmap
+@@ -99,7 +105,7 @@ terms of the MIT license. A copy of the license can be found in the file
+   #define MI_UNIX_MACH_MTE  1
+   #endif
+   #endif
+-#elif defined(__FreeBSD__) || defined(__DragonFly__)
++#elif (defined(__FreeBSD__) || defined(__DragonFly__)) && !defined(__PS4__)
+   #include <sys/param.h>
+   #if __FreeBSD_version >= 1200000
+   #include <sys/cpuset.h>
+@@ -196,6 +202,9 @@ static bool unix_detect_overcommit(void) {
+         os_overcommit = (buf[0] == '0' || buf[0] == '1');
+       }
+     }
++  #elif defined(__PS4__)
++    // PS4 (mvmz-ps4): no sysctl; see MI_PS4_OVERCOMMIT below
++    os_overcommit = (MI_PS4_OVERCOMMIT != 0);
+   #elif defined(__FreeBSD__)
+     int val = 0;
+     size_t olen = sizeof(val);
+@@ -244,7 +253,7 @@ static size_t unix_detect_large_page_size(void) {
+       }
+     }
+   }
+-  #elif defined(__FreeBSD__)
++  #elif defined(__FreeBSD__) && !defined(__PS4__)
+   // the smallest superpage size of at least 1MiB (skipping the 64KiB contiguous pages on arm64)
+   size_t sizes[4];
+   int count = getpagesizes(sizes, 4);
+@@ -407,7 +416,7 @@ void _mi_prim_mem_init( mi_os_mem_config_t* config )
+   }
+   config->has_partial_free = true;    // mmap can free in parts
+   config->has_virtual_reserve = true; // todo: check if this true for NetBSD?  (for anonymous mmap with PROT_NONE)
+-  #if defined(MAP_ALIGNED) || defined(MAP_ALIGN)
++  #if (defined(MAP_ALIGNED) || defined(MAP_ALIGN)) && !defined(__PS4__)
+   config->has_aligned_alloc = true;   // see `unix_mmap_prim_aligned`
+   #endif
+   config->large_page_size = unix_detect_large_page_size();
+@@ -487,7 +496,7 @@ static void* unix_mmap_prim(void* addr, size_t size, int protect_flags, int flag
+ static void* unix_mmap_prim_aligned(void* addr, size_t size, size_t try_alignment, int protect_flags, int flags, int fd) {
+   MI_UNUSED(try_alignment);
+   void* p = NULL;
+-  #if defined(MAP_ALIGNED)  // BSD
++  #if defined(MAP_ALIGNED) && !defined(__PS4__)  // BSD
+   if (addr == NULL && try_alignment > 1 && (try_alignment % _mi_os_page_size()) == 0) {
+     size_t n = 0;
+     mi_bsr(try_alignment, &n);
+@@ -508,7 +517,7 @@ static void* unix_mmap_prim_aligned(void* addr, size_t size, size_t try_alignmen
+     // fall back to regular mmap
+   }
+   #endif
+-  #if (MI_SIZE_SIZE >= 8) && !defined(MAP_ALIGNED)
++  #if (MI_SIZE_SIZE >= 8) && (!defined(MAP_ALIGNED) || defined(__PS4__))
+   // on 64-bit systems, use the virtual address area after 2TiB for 4MiB aligned allocations
+   if (addr == NULL) {
+     void* hint = _mi_os_get_aligned_hint(try_alignment, size);
+@@ -550,7 +559,7 @@ static int unix_mmap_fd(void) {
+ #define MI_OS_HAS_SUPERPAGES  1
+ #endif
+ 
+-#if defined(MAP_ALIGNED_SUPER) || defined(MAP_HUGETLB) || defined(MAP_HUGE_1GB) || defined(MAP_HUGE_2MB) || MI_OS_HAS_SUPERPAGES
++#if (defined(MAP_ALIGNED_SUPER) || defined(MAP_HUGETLB) || defined(MAP_HUGE_1GB) || defined(MAP_HUGE_2MB) || MI_OS_HAS_SUPERPAGES) && !defined(__PS4__)
+ #define MI_OS_HAS_HUGE_PAGES  1
+ #endif
+ 
+@@ -780,6 +789,25 @@ static int unix_madvise_release(void* start, size_t size) {
+   #endif
+ }
+ 
++#if defined(__PS4__)
++// PS4 (mvmz-ps4): madvise (MADV_FREE, MADV_DONTNEED) returns 0 but the pages stay with the process;
++// mapping fresh anonymous memory over the range gives them back at once (launch.txt mem-probe).
++// Decommit maps it PROT_NONE (commit is then mprotect); reset maps it read/write (zeroed).
++static int ps4_remap(void* start, size_t size, int prot) {
++  void* p = mmap(start, size, prot, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
++  return (p == MAP_FAILED ? errno : 0);
++}
++
++int _mi_prim_decommit(void* start, size_t size, bool* needs_recommit) {
++  *needs_recommit = true;
++  return ps4_remap(start, size, PROT_NONE);
++}
++
++int _mi_prim_reset(void* start, size_t size, bool eager) {
++  MI_UNUSED(eager);
++  return ps4_remap(start, size, PROT_READ | PROT_WRITE);
++}
++#else
+ int _mi_prim_decommit(void* start, size_t size, bool* needs_recommit) {
+   int err = unix_madvise_release(start, size);
+   #if MI_DEBUG || MI_SECURE>=4
+@@ -816,6 +844,7 @@ int _mi_prim_reset(void* start, size_t size, bool eager) {
+   #endif
+   return err;
+ }
++#endif  // __PS4__
+ 
+ #if defined(__OpenBSD__)
+ #include <sys/param.h>  // OpenBSD version
+@@ -1218,6 +1247,15 @@ bool _mi_prim_random_buf(void* buf, size_t buf_len) {
+   return (CCRandomGenerateBytes(buf, buf_len) == kCCSuccess);
+ }
+ 
++#elif defined(__PS4__)
++
++// PS4 (mvmz-ps4): no arc4random_buf; mimalloc then seeds from time and addresses (weak, which only
++// matters for its optional hardening)
++bool _mi_prim_random_buf(void* buf, size_t buf_len) {
++  MI_UNUSED(buf); MI_UNUSED(buf_len);
++  return false;
++}
++
+ #elif defined(__ANDROID__) || defined(__DragonFly__) || \
+       defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || \
+       defined(__sun) || \
+diff --git a/src/profile/pprof-os.c b/src/profile/pprof-os.c
+index 3ad5451..f0efc82 100644
+--- a/src/profile/pprof-os.c
++++ b/src/profile/pprof-os.c
+@@ -522,7 +522,7 @@ static void mi_pprof_collect_modules_linux(mi_heap_t* heap, mi_pprof_modules_t*
+   mi_read_maps_linux(&mi_pprof_collect_modules_on_line_linux, &ctx);
+ }
+ 
+-#elif defined(__FreeBSD__)
++#elif defined(__FreeBSD__) && !defined(__PS4__)
+ #include <sys/types.h>
+ #include <sys/sysctl.h> // sysctl, CTL_KERN, KERN_PROC, KERN_PROC_VMMAP
+ #include <sys/user.h>   // struct kinfo_vmentry
+@@ -591,7 +591,7 @@ void _mi_pprof_collect_modules(mi_heap_t* heap, mi_pprof_modules_t* mods) {
+   mi_pprof_collect_modules_win32(heap, mods);
+   #elif defined(__APPLE__)
+   mi_pprof_collect_modules_macos(heap, mods);
+-  #elif defined(__FreeBSD__)
++  #elif defined(__FreeBSD__) && !defined(__PS4__)
+   mi_pprof_collect_modules_bsd(heap, mods);
+   #else
+   MI_UNUSED(heap);
+@@ -606,7 +606,7 @@ void _mi_pprof_write_mapped_libraries(mi_pprof_file_t* f) {
+   mi_write_mapped_libraries_win32(f);
+   #elif defined(__APPLE__)
+   mi_write_mapped_libraries_macos(f);
+-  #elif defined(__FreeBSD__)
++  #elif defined(__FreeBSD__) && !defined(__PS4__)
+   mi_write_mapped_libraries_bsd(f);
+   #endif
+ }

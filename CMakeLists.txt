@@ -129,15 +129,18 @@ include(cmake/deps.cmake)
 # ---------------------------------------------------------------- PS4 platform
 if(PS4)
   file(GLOB PS4_COMPAT_SRC CONFIGURE_DEPENDS src/platform/ps4/compat/*.c)
+  # Sony's mspace needed its own malloc_usable_size; mimalloc brings the right one (cmake/deps.cmake)
+  list(FILTER PS4_COMPAT_SRC EXCLUDE REGEX "malloc_usable_size\\.c$")
   # SDL2 from scripts/build-deps-ps4.sh (built with the prefix map), not the shared toolchain copy
   set(MVMZ_PS4_DEPS ${CMAKE_SOURCE_DIR}/build-ps4-deps CACHE PATH "PS4 dependencies (scripts/build-deps-ps4.sh)")
   if(NOT EXISTS ${MVMZ_PS4_DEPS}/lib/libSDL2.a)
     message(FATAL_ERROR "Run scripts/build-deps-ps4.sh first (no ${MVMZ_PS4_DEPS}/lib/libSDL2.a)")
   endif()
-  add_library(mvmz_ps4 STATIC src/platform/ps4/ps4main.c src/platform/ps4/memstat.c ${PS4_COMPAT_SRC})
+  add_library(mvmz_ps4 STATIC src/platform/ps4/ps4main.c src/platform/ps4/memstat.c src/platform/ps4/alloc_check.c ${PS4_COMPAT_SRC})
   target_include_directories(mvmz_ps4 PUBLIC src ${MVMZ_PS4_DEPS}/include/SDL2)
   target_compile_definitions(mvmz_ps4 PUBLIC _REENTRANT)
   target_compile_options(mvmz_ps4 PRIVATE -Wall)
+  target_link_libraries(mvmz_ps4 PUBLIC mimalloc)   # the allocator for the whole program
   # SDL2 (PacBrew) and the Sony libraries it needs, as in its sdl2.pc
   target_link_libraries(mvmz_ps4 PUBLIC ${MVMZ_PS4_DEPS}/lib/libSDL2.a SceSystemService SceSysUtil SceSysmodule SceUserService
                         SceAudioOut ScePad ScePigletv2VSH samplerate pthread m)
@@ -153,6 +156,12 @@ if(PS4)
     target_link_options(mvmz_ps4 INTERFACE "--wrap=${s}")
   endforeach()
   target_link_options(mvmz_ps4 INTERFACE -u __cxa_thread_atexit_impl)
+  # every PS4 program writes a link map next to it (checked by cmake/check-allocator.sh)
+  target_link_options(mvmz_ps4 INTERFACE "-Map=$<TARGET_FILE:$<TARGET_PROPERTY:NAME>>.map")
+  function(mvmz_ps4_check_allocator tgt)
+    add_custom_command(TARGET ${tgt} POST_BUILD VERBATIM
+      COMMAND ${CMAKE_SOURCE_DIR}/cmake/check-allocator.sh $<TARGET_FILE:${tgt}> $<TARGET_FILE:${tgt}>.map)
+  endfunction()
 endif()
 
 # ---------------------------------------------------------------- GL
@@ -202,6 +211,7 @@ target_compile_options(mvmz_ui PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(PS4)
   # the PS4 app: picker, then one game on the runtime (src/platform/ps4/launcher.c); eboot.bin by scripts/build-ps4.sh
   add_executable(mvmz_app src/platform/ps4/launcher.c spike/jitbench.c)   # jitbench: launch.txt jit-bench
+  mvmz_ps4_check_allocator(mvmz_app)
   target_link_libraries(mvmz_app PRIVATE mvmz_ui mvmz_runtime mvmz_ps4 m)
   target_include_directories(mvmz_app PRIVATE ${CMAKE_SOURCE_DIR})
   target_compile_options(mvmz_app PRIVATE -Wall -Wextra -Wno-unused-parameter)

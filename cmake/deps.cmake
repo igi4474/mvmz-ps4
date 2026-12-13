@@ -71,3 +71,27 @@ add_library(vorbis STATIC
 target_include_directories(vorbis PUBLIC ${MVMZ_DEPS_SRC}/vorbis/include PRIVATE ${VB})
 target_link_libraries(vorbis PUBLIC ogg)
 target_compile_options(vorbis PRIVATE -O2 -w)
+
+# ---------------------------------------------------------------- mimalloc 3.7.2 (PS4)
+# The PS4's one allocator (docs/JSC-STUDY.md §13): the toolchain's malloc is Sony's mspace with one
+# lock for the process, which serialises every thread that allocates (malloc test: 2.3 M ops/s on
+# one thread, 0.5 on four). mimalloc defines malloc, free, calloc, realloc, memalign, aligned_alloc,
+# posix_memalign, valloc, malloc_usable_size and the rest (alloc-override.c), so the libc's
+# allocator objects are never linked (checked after each PS4 link: cmake/check-allocator.sh).
+# Patches: patches/mimalloc (applied by scripts/fetch-deps.sh).
+if(PS4)
+  if(NOT EXISTS "${MVMZ_DEPS_SRC}/mimalloc")
+    message(FATAL_ERROR "Run scripts/fetch-deps.sh first (no ${MVMZ_DEPS_SRC}/mimalloc)")
+  endif()
+  set(MI ${MVMZ_DEPS_SRC}/mimalloc)
+  add_library(mimalloc OBJECT ${MI}/src/static.c)
+  target_include_directories(mimalloc PUBLIC ${MI}/include)
+  # MI_NO_CXX_NEW_HANDLER: no weak reference to std::get_new_handler (create-fself refuses unresolved
+  # imports); C++ operator new is libc++abi's, which calls malloc and runs the new-handler itself
+  target_compile_definitions(mimalloc PRIVATE MI_MALLOC_OVERRIDE=1 MI_DEBUG=0 NDEBUG=1 MI_NO_CXX_NEW_HANDLER=1
+    # arenas of 128 MB (in KiB), not 1 GiB: plain mmap address space is the scarce thing on the
+    # PS4 (run B: refused, EINVAL, after ~1.7 GB mapped in all)
+    MI_DEFAULT_ARENA_RESERVE=131072L)
+  # initial-exec: the allocator lives in the executable, so its thread-locals need no __tls_get_addr
+  target_compile_options(mimalloc PRIVATE -O2 -fvisibility=hidden -ftls-model=initial-exec -fno-builtin-malloc -w)
+endif()

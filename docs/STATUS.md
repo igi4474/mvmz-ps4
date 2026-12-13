@@ -367,3 +367,16 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   MVMZ_QJS_PROFILE), STATS GC/heap/audio-clip lines, launch.txt options (see launcher.c header).
 - Next: JSC trial milestone 1 (docs/JSC-STUDY.md §11): JSC with JIT headless on the console,
   mz-bench map and battle JS against QuickJS; go/no-go criteria a-d; stop at 3 weeks if any fails.
+
+### HANDOFF 2026-12-13 — mimalloc is the PS4's allocator; JSC criteria a-d met; start here
+- docs/JSC-STUDY.md §12-§13. JSC trial: (a) JIT works, (b) 2-6x QuickJS, (c) no compile stall over
+  100 ms (with mimalloc, defaults), (d) fits: the process may map ~1.68 GB of plain memory, the app
+  with JSC is estimated at ~850 MB mapped.
+- mimalloc 3.7.2 in every PS4 program, enforced at link time (cmake/check-allocator.sh) and at
+  start-up (alloc_check.c). Console facts that shaped the port: zeroed thread-locals in new threads,
+  madvise frees nothing (decommit = map over), prioritised constructors never run (OpenOrbis
+  link.x), mapping budget ~1.68 GB (arenas of 128 MB).
+- launch.txt: `mem-probe`, `mem-limit` (after the last game of a queue), `mi <option> <n>`;
+  jsc-trial.txt: `mi_<option>=n`; jsc-trial-next.txt queues the next launch's settings.
+- Next: the user's decision on the JSC go/no-go; JSC's non-GC malloc peak (+75 MB) if memory
+  matters later.

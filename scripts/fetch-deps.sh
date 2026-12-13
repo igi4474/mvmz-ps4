@@ -16,3 +16,9 @@ get pixman   https://gitlab.freedesktop.org/pixman/pixman.git     pixman-0.42.2 
 get freetype https://gitlab.freedesktop.org/freetype/freetype.git VER-2-13-3    42608f77f20749dd6ddc9e0536788eaad70ea4b5
 get ogg      https://github.com/xiph/ogg.git                      v1.3.5        e1774cd77f471443541596e09078e78fdc342e4f
 get vorbis   https://github.com/xiph/vorbis.git                   v1.3.7        0657aee69dec8508a0011f47f3b69d7538e9d262
+get mimalloc https://github.com/microsoft/mimalloc.git            v3.7.2        d152301e379fd5040408a9a1f60b4b0db9811ab4
+# our patches (PS4 port of mimalloc's Unix layer), applied to a clean tree each time
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+git -C "$SRC/mimalloc" checkout -q -- .
+for p in "$HERE"/patches/mimalloc/*.patch; do git -C "$SRC/mimalloc" apply "$p"; done
+echo "mimalloc patches applied"
