@@ -511,3 +511,64 @@ build and source-archive work runs alongside. Pushed after each session.
   source is (LGPL-2.1 §6, GPL-3.0 §6).
 - The archive must rebuild the pkg: the build from it is checked once per release from a clean
   directory (same script the repo's build uses).
+
+### 14.2 Run G: JIT pool, 2 DFG threads, native-call cost (console, 2026-12-13)
+
+One launch of the JSC trial (mz-visu headless, mimalloc, spread threads, 2 DFG compiler threads,
+mapping-limit test at the end). The comparison with the default thread counts is run E (§13.3:
+same build settings, `MVMZ_TRIAL_SPREAD=1`, defaults), so the second queued launch was not needed.
+
+**JIT executable pool.** JSC's default on x86-64 is **1 GB**, reserved in one anonymous mmap
+(`ExecutableAllocator.cpp`, `fixedExecutableMemoryPoolSize`). The trial now sets
+`JSC_jitMemoryReservationSize` to **96 MB** and logs it. After a JSC run the log shows one
+executable mapping of 96.0 MB, **flexible** memory, 13.0 MB of it resident (the JIT code mz-bench
+needed). It **counts in the ~1.68 GB budget**: with 663.9 MB of flexible mappings in place (the
+pool included), the limit test mapped 1024 MB more and was refused at the next 64 MB step, so the
+total reached 1688 MB, the budget measured in §13.5. With the default size the pool alone would
+take 1 GB of the 1.68 GB, so the explicit size is required, and the app must set it too.
+
+**2 DFG compiler threads** (game thread alone on its core, others spread):
+
+| JSC, mz-visu headless | run E (defaults) | run G (2 DFG threads) |
+|---|---|---|
+| map update p50 / p90 (2 runs) | 4.54-4.60 / 5.20-5.25 ms | 4.54 / 5.12-5.15 ms |
+| battle update p50 / p90 | 3.82-3.84 / 10.0 ms | 3.85-3.87 / 9.8 ms |
+| boot phase frame mean | 10.5 ms | 10.4 ms |
+| whole JSC run | 23.6-23.7 s | 23.4-23.6 s |
+| peak RSS | 335 MB | 338 MB |
+
+No measurable difference: the default (1 DFG thread) stays. The allocator was the bottleneck in
+§12.6; with mimalloc, a second DFG thread has nothing left to win on this workload.
+
+**Native-call cost** (`spike/jsc/callbench.c`): WebGL-shaped natives that decode their arguments
+as `src/webgl/webgl.c` does, without the GL call; ns per call after the warm-up, minus the empty
+loop, best of 3 × 200 000 calls. JSC three ways: its C API (`JSObjectMakeFunctionWithCallback`);
+the same C callbacks through a C++ trampoline (`spike/jsc/jsc_fastcall.cpp`, a
+`JSNativeStdFunction` that keeps JSC's lock held and reads the arguments from the call frame); and
+that plus numbers and `undefined` read and written inline (a `JSValueRef` is the encoded value on
+64-bit; checked against the API at start, with the API as fallback).
+
+| ns per call | QuickJS PC | PS4 | JSC C API PC | PS4 | trampoline PC | PS4 | + inline values PC | PS4 |
+|---|---|---|---|---|---|---|---|---|
+| `nop()` | 11 | 88 | 54 | 768 | 4 | 29 | 5 | 28 |
+| `uniform4f(loc, 4 numbers)` | 21 | 195 | 228 | 2995 | 90 | 805 | 8 | **86** |
+| `drawElements(4 numbers)` | 21 | 135 | 179 | 2627 | 54 | 606 | 5 | **49** |
+| `bufferSubData(2 numbers, Float32Array)` | 21 | 170 | 149 | 2077 | 49 | 482 | 23 | 236 |
+| `bindTexture(n, object)`: keeps a reference | 21 | 146 | 152 | 2447 | 50 | 528 | 50 | 534 |
+| `createTexture()`: new wrapped object | 44 | 305 | 152 | 1683 | 68 | 515 | 69 | 518 |
+
+- The C API is **10 to 20 times** QuickJS on the console: it releases JSC's lock around each
+  callback, and every API call inside the callback takes it again (~190 ns each on the PS4, where
+  thread-local access is slow). At 2 to 3 µs a call, a frame of a few thousand gl calls would lose
+  several ms. Not usable for the WebGL binding as is.
+- Through the trampoline with inline numbers, the common calls are **cheaper than QuickJS**
+  (uniform4f 86 against 195 ns, drawElements 49 against 135).
+- Still slower than QuickJS: storing a reference (`JSValueProtect`, 534 ns) and creating a wrapped
+  object (515 ns), plus the typed-array access (236 ns, two API calls). The JSC side of the engine
+  layer does these through JSC's C++ API in the same shim (a write-barriered slot on the context
+  object instead of protect; the array's vector pointer read once), to be measured again.
+
+**Consequence for the engine layer:** natives keep one C signature on both engines (the C API's
+`(ctx, function, this, argc, argv, exception)` shape, which the trampoline calls), with the value
+helpers (`to number`, `undefined`, private pointer) inline; the JSC build registers them through
+the trampoline, never through `JSObjectMakeFunctionWithCallback`.
