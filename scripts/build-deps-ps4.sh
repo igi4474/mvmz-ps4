@@ -12,14 +12,25 @@ SRC="${MVMZ_DEPS_SRC:-$HOME/ps4/src/mvmz-deps}"
 P="$HERE/build-ps4-deps"
 LOG="$P/logs"
 mkdir -p "$SRC" "$P" "$LOG"
+SRC="$(cd "$SRC" && pwd)"
 MAP="-ffile-prefix-map=$HOME=/build"
 
-if [ ! -d "$SRC/SDL2" ]; then
-  git clone -q https://github.com/PacBrew/SDL "$SRC/SDL2"
+SDL2_COMMIT=bf797a5315c7dbc0757d8ae7228e2dff1bf370cb
+if [ -f "$SRC/SDL2/.mvmz-pin" ]; then
+  # a release's source archive (scripts/make-source-archive.sh): no git, patched once
+  [ "$(cat "$SRC/SDL2/.mvmz-pin")" = "$SDL2_COMMIT" ] || { echo "SDL2: archived tree is not $SDL2_COMMIT" >&2; exit 1; }
+  if [ ! -f "$SRC/SDL2/.mvmz-patched" ]; then
+    for p in "$HERE"/patches/sdl2/*.patch; do patch -s -p1 -d "$SRC/SDL2" < "$p"; done
+    touch "$SRC/SDL2/.mvmz-patched"
+  fi
+else
+  if [ ! -d "$SRC/SDL2" ]; then
+    git clone -q https://github.com/PacBrew/SDL "$SRC/SDL2"
+  fi
+  git -C "$SRC/SDL2" checkout -q "$SDL2_COMMIT"
+  git -C "$SRC/SDL2" checkout -q -- .
+  for p in "$HERE"/patches/sdl2/*.patch; do git -C "$SRC/SDL2" apply "$p"; done
 fi
-git -C "$SRC/SDL2" checkout -q bf797a5315c7
-git -C "$SRC/SDL2" checkout -q -- .
-for p in "$HERE"/patches/sdl2/*.patch; do git -C "$SRC/SDL2" apply "$p"; done
 rm -rf "$SRC/SDL2/build-mvmz"
 # CFLAGS from the environment are added to the toolchain's own flags (setting CMAKE_C_FLAGS would
 # replace them, include paths included)

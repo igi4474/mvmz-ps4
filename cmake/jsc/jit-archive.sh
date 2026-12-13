@@ -1,5 +1,5 @@
 #!/bin/sh
-# JSC trial: JSC builds its JIT sources as an object library (JavaScriptCoreJIT) that only its
+# scripts/build-jsc.sh: JSC builds its JIT sources as an object library (JavaScriptCoreJIT) that only its
 # executables link. Packs those objects into <build>/lib/libJavaScriptCoreJIT.a, so the trial links
 # plain archives (spike/CMakeLists.txt, MVMZ_JSC_DIR).   jit-archive.sh <JSC build dir> [ar]
 set -e

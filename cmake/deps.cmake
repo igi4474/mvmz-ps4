@@ -1,7 +1,13 @@
 # C libraries compiled from source inside this build (PC and PS4 alike, so the prefix map and the
 # compiler flags are ours): pixman (Canvas 2D), FreeType (text), libogg + libvorbis (audio).
 # Sources: scripts/fetch-deps.sh (pinned commits) into MVMZ_DEPS_SRC. Licences: THIRD_PARTY_NOTICES.md.
-set(MVMZ_DEPS_SRC "$ENV{HOME}/ps4/src/mvmz-deps" CACHE PATH "library sources (scripts/fetch-deps.sh)")
+# default: the scripts' own (the MVMZ_DEPS_SRC environment variable, else ~/ps4/src/mvmz-deps)
+if(DEFINED ENV{MVMZ_DEPS_SRC})
+  set(_mvmz_deps_default "$ENV{MVMZ_DEPS_SRC}")
+else()
+  set(_mvmz_deps_default "$ENV{HOME}/ps4/src/mvmz-deps")
+endif()
+set(MVMZ_DEPS_SRC "${_mvmz_deps_default}" CACHE PATH "library sources (scripts/fetch-deps.sh)")
 foreach(d pixman freetype ogg vorbis)
   if(NOT EXISTS "${MVMZ_DEPS_SRC}/${d}")
     message(FATAL_ERROR "Run scripts/fetch-deps.sh first (no ${MVMZ_DEPS_SRC}/${d})")

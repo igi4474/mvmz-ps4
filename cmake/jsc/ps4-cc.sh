@@ -1,5 +1,5 @@
 #!/bin/sh
-# JSC trial: compiler driver for autotools builds (ICU) for the PS4. Compiles with the OpenOrbis
+# scripts/build-jsc.sh: compiler driver for autotools builds (ICU) for the PS4. Compiles with the OpenOrbis
 # clang and the flags of ps4-toolchain.cmake (C++: libc++ 18 from MVMZ_LIBCXX); links like
 # OpenOrbis' ps4.cmake (ld.lld, crt1/crti/crtn, libkernel, musl). Called as ps4-c++.sh for C++.
 OO=${OPENORBIS:-/opt/pacbrew/ps4/openorbis}

@@ -1,6 +1,6 @@
-# JSC trial: CMake toolchain for the PS4 with the OpenOrbis clang and sysroot, without OpenOrbis'
-# libc++ 12 headers (WebKit needs C++23: libc++ 18 is built by spike/jsc/build-libcxx-ps4.sh and
-# found through MVMZ_LIBCXX). Compile flags as cmake/ps4.cmake of the OpenOrbis toolchain.
+# JavaScriptCore on the PS4 (scripts/build-jsc.sh): CMake toolchain with the OpenOrbis clang and
+# sysroot, without OpenOrbis' libc++ 12 headers (WebKit needs C++23: libc++ 18 is built by
+# scripts/build-jsc.sh and found through MVMZ_LIBCXX). Compile flags as cmake/ps4.cmake of the OpenOrbis toolchain.
 set(OO $ENV{OPENORBIS})
 if (NOT OO)
     set(OO /opt/pacbrew/ps4/openorbis)
@@ -22,7 +22,7 @@ set(_f "-D__PS4__ -D__OPENORBIS__ -D__ORBIS__ -DPS4 -D__BSD_VISIBLE -D_BSD_SOURC
 set(CMAKE_C_FLAGS_INIT "${_f} -isystem ${OO}/include")
 set(CMAKE_ASM_FLAGS_INIT "${_f}")
 # C++: libc++ 18 (MVMZ_LIBCXX, once built), then the overlay with OpenOrbis' math.h patched for it
-# (MVMZ_PS4_OVERLAY, made by build-libcxx-ps4.sh), then the sysroot
+# (MVMZ_PS4_OVERLAY, made by scripts/build-jsc.sh), then the sysroot
 set(_cxx "${_f} -D_GNU_SOURCE -nostdinc++")
 if (DEFINED ENV{MVMZ_LIBCXX})
     string(APPEND _cxx " -isystem $ENV{MVMZ_LIBCXX}/include/c++/v1 -isystem $ENV{MVMZ_LIBCXX}/include/oo-overlay")

@@ -314,7 +314,7 @@ defines `SYS_gettid` as `__NR_getpid`: every thread gets the process id. The fir
 threads initialise the same function-local static at once, the waiting one sees its own id as
 the owner and aborts. Earlier runs got away with it because the threads rarely started truly
 in parallel; the full app would have hit it sooner or later. Fix:
-`spike/jsc/patches/libcxxabi-18-ps4-threadid.patch` (`scePthreadGetthreadid()`), applied by
+`patches/libcxx/0002-libcxxabi-18-ps4-threadid.patch` (`scePthreadGetthreadid()`), applied by
 `build-libcxx-ps4.sh`; the trial starts with a test (six threads on one slow static: one
 construction, no abort).
 

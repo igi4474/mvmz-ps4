@@ -2,11 +2,23 @@
 # Configures and builds the PS4 targets with the OpenOrbis/PacBrew toolchain into build-ps4/,
 # then makes the eboot.bin files (fself): build-ps4/eboot.bin from the app (mvmz_app, the runtime)
 # and build-ps4/spike/eboot.bin from the Phase 1 spike app.
-# usage: scripts/build-ps4.sh [cmake args...]
+# usage: scripts/build-ps4.sh [--jsc] [cmake args...]
+#   --jsc: also JavaScriptCore (scripts/build-jsc.sh ps4, from `scripts/fetch-deps.sh --jsc`; the
+#          first build takes long, later ones only rebuild what changed) and the JSC trial
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OO="${OPENORBIS:-/opt/pacbrew/ps4/openorbis}"
 B="$HERE/build-ps4"
+# the source folder (cmake/deps.cmake reads it from the environment): absolute, as the build runs elsewhere
+if [ -n "${MVMZ_DEPS_SRC:-}" ]; then MVMZ_DEPS_SRC="$(cd "$MVMZ_DEPS_SRC" && pwd)"; export MVMZ_DEPS_SRC; fi
+# SDL2 (scripts/build-deps-ps4.sh) on the first build
+[ -f "$HERE/build-ps4-deps/lib/libSDL2.a" ] || "$HERE/scripts/build-deps-ps4.sh"
+if [ "${1:-}" = --jsc ]; then
+  shift
+  "$HERE/scripts/build-jsc.sh" ps4
+  JB="${MVMZ_JSC_BUILD:-$HERE/build-jsc-ps4}"
+  set -- -DMVMZ_JSC_DIR="$JB/jsc" -DMVMZ_LIBCXX="$JB/libcxx" -DMVMZ_ICU="$JB/icu" "$@"
+fi
 cmake -S "$HERE" -B "$B" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$OO/cmake/ps4.cmake" -DCMAKE_BUILD_TYPE=Release "$@" > /dev/null
 ninja -C "$B"
 # create-fself writes eboot.bin into the current directory. The authinfo is the one OpenOrbis'

@@ -37,11 +37,11 @@ else()
 endif()
 
 # JSC trial (docs/JSC-STUDY.md §11): mz-bench headless on QuickJS and JavaScriptCore in one program.
-# Built only with -DMVMZ_JSC_DIR=<JavaScriptCore build dir> (spike/jsc/build-jsc-ps4.sh on the PS4,
-# a JSCOnly build on the PC); JSC, WTF, ICU and (PS4) libc++ 18 are never part of the app.
+# Built only with -DMVMZ_JSC_DIR=<JavaScriptCore build dir> (scripts/build-jsc.sh ps4|pc;
+# scripts/build-ps4.sh --jsc passes all three); JSC, WTF, ICU and (PS4) libc++ 18 are not yet part of the app.
 set(MVMZ_JSC_DIR "" CACHE PATH "JavaScriptCore build dir for the JSC trial (empty: not built)")
-set(MVMZ_LIBCXX "" CACHE PATH "PS4: libc++ 18 install dir (spike/jsc/build-libcxx-ps4.sh)")
-set(MVMZ_ICU "" CACHE PATH "PS4: ICU install dir with formatting (spike/jsc/build-icu-ps4.sh)")
+set(MVMZ_LIBCXX "" CACHE PATH "PS4: libc++ 18 install dir (scripts/build-jsc.sh ps4)")
+set(MVMZ_ICU "" CACHE PATH "PS4: ICU install dir with formatting (scripts/build-jsc.sh ps4)")
 if(MVMZ_JSC_DIR)
   set(JSC_LIBS ${MVMZ_JSC_DIR}/lib/libJavaScriptCoreJIT.a ${MVMZ_JSC_DIR}/lib/libJavaScriptCore.a
       ${MVMZ_JSC_DIR}/lib/libWTF.a ${MVMZ_JSC_DIR}/lib/libbmalloc.a)
@@ -51,7 +51,7 @@ if(MVMZ_JSC_DIR)
       -DSTATICALLY_LINKED_WITH_WTF -DSTATICALLY_LINKED_WITH_bmalloc -DBUILDING_JSCONLY__
       -I${MVMZ_JSC_DIR} -I${MVMZ_JSC_DIR}/WTF/Headers -I${MVMZ_JSC_DIR}/bmalloc/Headers)
   if(PS4)
-    set(JSC_SHIM_CXX env MVMZ_LIBCXX=${MVMZ_LIBCXX} ${CMAKE_CURRENT_SOURCE_DIR}/jsc/ps4-c++.sh)
+    set(JSC_SHIM_CXX env MVMZ_LIBCXX=${MVMZ_LIBCXX} ${CMAKE_SOURCE_DIR}/cmake/jsc/ps4-c++.sh)
   else()
     set(JSC_SHIM_CXX clang++)
   endif()
