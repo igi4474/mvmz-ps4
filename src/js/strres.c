@@ -27,6 +27,8 @@
 #define ALIAS_SLOTS 16384
 #define TIME_LIMIT_MS 3000.0
 #define MEM_LIMIT (64u << 20)
+#define MAX_LITERAL (64u << 10)        // one decoded string (property names are short)
+#define MAX_GROWTH (4u << 20)          // the result: at most twice the script plus this
 
 static int is_ident(char c)
 {
@@ -266,10 +268,16 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
         JS_FreeValue(ctx, v);
     }
 
-    // 5. aliases: DEC, then every _0x name assigned from an alias (`_0xa=DEC,` `_0xb=_0xa;` ...)
+    // 5. aliases: DEC, then every _0x name assigned from an alias (`_0xa=DEC,` `_0xb=_0xa;` ...).
+    // Each pass reads the whole script and may find only one more: the time limit holds here too.
     set_has(aliases, &nalias, dec, dec_n, 1);
+    g_deadline = t0 + TIME_LIMIT_MS;
     for (int grew = 1; grew;) {
         grew = 0;
+        if (mvmz_mono_ms() > g_deadline) {
+            fail(info, "time limit while finding aliases");
+            goto done;
+        }
         for (size_t i = 0; i < len; i++) {
             size_t n = src[i] == '_' ? obf_name(src, len, i) : 0;
             if (!n)
@@ -298,7 +306,7 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
 
     // 6. rewrite: ALIAS(0xNNN) -> literal, outside the rotation loop and the definitions
     {
-        size_t cap = len + len / 4 + 1024, o = 0;
+        size_t cap = len + len / 4 + 1024, o = 0, limit = 2 * len + MAX_GROWTH;
         out = malloc(cap);
         JSValue global = JS_GetGlobalObject(ctx);
         JSValue litfn = JS_GetPropertyStr(ctx, global, "__lit");
@@ -309,6 +317,11 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
             size_t n = src[i] == '_' ? obf_name(src, len, i) : 0;
             if (!n)
                 continue;
+            if ((info->resolved & 1023) == 1023 && mvmz_mono_ms() > g_deadline) {
+                fail(info, "time limit while resolving");
+                ok = 0;
+                break;
+            }
             size_t e = i + n;
             if ((i >= rot_start && i < rot_end) || (i >= dec_at && i <= dec_end) || (i >= arr_start && i <= arr_end) ||
                 (i > 0 && src[i - 1] == '.') || !starts(src, len, e, "(0x") || set_has(aliases, &nalias, src + i, n, 0) != 1) {
@@ -331,11 +344,18 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
             const char *lit = lits[num];
             if (!lit) {
                 JSValue arg = JS_NewInt64(ctx, num), r = JS_Call(ctx, litfn, JS_UNDEFINED, 1, &arg);
-                const char *s = JS_IsException(r) ? NULL : JS_ToCString(ctx, r);
+                size_t sl = 0;
+                const char *s = JS_IsException(r) ? NULL : JS_ToCStringLen(ctx, &sl, r);
                 JS_FreeValue(ctx, r);
                 if (!s) {
                     JS_FreeValue(ctx, JS_GetException(ctx));
                     snprintf(info->why, sizeof info->why, "decode of 0x%x failed", num);
+                    ok = 0;
+                    break;
+                }
+                if (sl > MAX_LITERAL) {
+                    JS_FreeCString(ctx, s);
+                    snprintf(info->why, sizeof info->why, "decode of 0x%x too long (%zu bytes)", num, sl);
                     ok = 0;
                     break;
                 }
@@ -348,6 +368,11 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
                 }
             }
             size_t ll = strlen(lit), need = o + (i - copied) + ll + (len - h) + 1;
+            if (need > limit) {
+                ok = 0;
+                fail(info, "the resolved script would be too large");
+                break;
+            }
             if (need > cap) {
                 cap = need + len / 4;
                 char *nb = realloc(out, cap);

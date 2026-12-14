@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "js/strres.h"
 #include "quickjs.h"
@@ -95,6 +96,53 @@ int main(void)
         char *out = resolve(src, &si);
         check("member call with an alias name left alone", out && strstr(out, "x._0xab(0x10)"));
         free(out);
+    }
+    // limits (review finding 4): what one script can make the resolver do is bounded
+    {
+        // a decoder that returns 1 MB strings: a literal that long is refused
+        const char *src = ARR "function _0x2f3e(_0x4a,_0x5b){const _0x6c=_0x1a2b();return _0x2f3e=function(_0x7d,_0x8e){return 'a'.repeat(0x100000);},_0x2f3e(_0x4a,_0x5b);}" ROT("name") USE;
+        char *out = resolve(src, &si);
+        check("a decoded string over 64 KB: original kept", !out && si.found && strstr(si.why, "too long"));
+        free(out);
+    }
+    {
+        // 32 KB strings (allowed) at 600 call sites: 19 MB from a 9 KB script is refused
+        size_t cap = 64 * 1024, n = 0;
+        char *src = malloc(cap);
+        n += (size_t)snprintf(src + n, cap - n, "%s", ARR "function _0x2f3e(_0x4a,_0x5b){const _0x6c=_0x1a2b();return _0x2f3e=function(_0x7d,_0x8e){return 'a'.repeat(0x8000);},_0x2f3e(_0x4a,_0x5b);}" ROT("name") "var R=[");
+        for (int i = 0; i < 600; i++)
+            n += (size_t)snprintf(src + n, cap - n, "_0x2f3e(0x10),");
+        snprintf(src + n, cap - n, "];");
+        char *out = resolve(src, &si);
+        check("a result far larger than the script: original kept", !out && si.found && strstr(si.why, "too large"));
+        free(out);
+        free(src);
+    }
+    {
+        // 8000 aliases, each defined before the one it copies, so each pass over 1 MB finds one more:
+        // the time limit holds (3 s) in the C loops too, not just in the sandbox
+        size_t cap = 2 * 1024 * 1024, n = 0;
+        char *src = malloc(cap);
+        n += (size_t)snprintf(src + n, cap - n, "%s", ARR DEC("_0x2f3e") ROT("name"));
+        for (int i = 8000; i > 0; i--) {
+            if (i == 1)
+                n += (size_t)snprintf(src + n, cap - n, "var _0xa%04x=_0x2f3e;", i);
+            else
+                n += (size_t)snprintf(src + n, cap - n, "var _0xa%04x=_0xa%04x;", i, i - 1);
+        }
+        n += (size_t)snprintf(src + n, cap - n, "/*");
+        memset(src + n, ' ', 1000000);
+        n += 1000000;
+        snprintf(src + n, cap - n, "*/var R=_0xa1f40(0x10);");
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        char *out = resolve(src, &si);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double ms = (double)(t1.tv_sec - t0.tv_sec) * 1000 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+        printf("alias chain: %.0f ms, %s\n", ms, out ? "resolved" : si.why);
+        check("a long alias chain stops at the time limit", ms < 4500 && (out || strstr(si.why, "time")));
+        free(out);
+        free(src);
     }
     printf("RESULT: %s\n", g_fail ? "FAIL" : "");
     if (!g_fail)

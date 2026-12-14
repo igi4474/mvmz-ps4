@@ -8,7 +8,8 @@
 // Rules: generic for the obfuscator.io string-array pattern (not tied to one plugin vendor); the
 // result is used only if everything checks out (the pattern matches exactly, every decode returns
 // a string, the result compiles), otherwise the original source runs unchanged. The modified source
-// is never written anywhere (the bytecode cache stores compiled scripts, as for every script).
+// lives in memory only: it is never written anywhere. Bounded: 3 s, a 64 MB sandbox, decoded
+// strings up to 64 KB, a result up to twice the script plus 4 MB.
 #pragma once
 #include <stddef.h>
 
