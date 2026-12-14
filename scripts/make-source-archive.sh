@@ -4,7 +4,7 @@
 # compiles exactly as the build fetches it (pinned commits, release archives with their hashes,
 # without our patches: those are in the repository's patches/), and SOURCES.md.
 #   scripts/make-source-archive.sh <version> [git ref]   -> out/mvmz-ps4-<version>-sources.tar.xz
-#        (ref: the tag <version> if there is one, else HEAD)
+#        (ref: the tag v<version> if there is one, else HEAD)
 #   scripts/make-source-archive.sh --check <archive>     unpacks it into a new folder and builds the
 #        PS4 app and the JSC trial from it, without network (run once per release)
 # Needs the sources fetched (scripts/fetch-deps.sh --jsc, scripts/build-deps-ps4.sh).
@@ -28,7 +28,7 @@ fi
 
 VERSION="${1:?version}"
 if [ -n "${2:-}" ]; then REF="$2"
-elif git -C "$HERE" rev-parse -q --verify "refs/tags/$VERSION" > /dev/null; then REF="$VERSION"
+elif git -C "$HERE" rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then REF="v$VERSION"
 else REF=HEAD; fi
 COMMIT="$(git -C "$HERE" rev-parse "$REF^{commit}")"
 if [ "$REF" = HEAD ] && [ -n "$(git -C "$HERE" status --porcelain --untracked-files=no)" ]; then

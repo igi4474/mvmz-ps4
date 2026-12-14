@@ -43,7 +43,7 @@ fi
 IDPAT="$(IFS='|'; echo "${ID[*]}")"
 IP='(^|[^0-9.])(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9.]|$)'
 STRICT="$IDPAT|/home/[^/[:space:]]+/|/Users/[^/[:space:]]+/|$IP"
-OURS="$IDPAT|192\.168\.|/home/[A-Za-z0-9._-]+"
+OURS="$IDPAT|192\.168\.[0-9]|/home/[A-Za-z0-9._-]+"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/mvmz-release-scan.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
