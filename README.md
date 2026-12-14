@@ -12,13 +12,20 @@ and please report them with `/data/mvmz-ps4/log.txt` attached.
 ## You need
 
 - A PS4 with GoldHEN, and a way to copy files to it (FTP or USB).
+- **Shader compiler modules** `libScePigletv2VSH.sprx` and `libSceShaccVSH.sprx` in
+  `/data/mvmz-ps4/modules/`. RPG Maker games compile their WebGL shaders while they run, which the
+  PS4's standard graphics driver can't do without them. These are Sony files: **not included, and
+  you have to supply them yourself.** If mkxp-z-ps4 already has them in `/data/mkxp-z/modules/`,
+  mvmz-ps4 uses those.
 - An RPG Maker MV (1.6 or later) or MZ game as a **DRM-free PC copy** (see below).
 
 ## Install
 
 1. Download `mvmz-ps4-v0.1.0-alpha.pkg` from the release.
 2. Install it with GoldHEN's Package Installer (for example from `/data/pkg` or a USB drive).
-3. Start mvmz-ps4 once. It creates `/data/mvmz-ps4/games/`.
+3. Put the two shader compiler modules in `/data/mvmz-ps4/modules/` (not needed if mkxp-z-ps4
+   already has them).
+4. Start mvmz-ps4 once. It creates `/data/mvmz-ps4/games/`.
 
 ## Add games
 
@@ -83,7 +90,8 @@ every game.
 - OfflineAudioContext and oscillator sounds are silent (rarely used).
 - Without the JIT (QuickJS), plugin-heavy MZ games are slow.
 - Map and scene changes can pause briefly while they load.
-- The app has about 1.6 GB of memory; very large games are untested.
+- Very large games are untested and may run out of memory (the app has about 1.6 GB plus graphics
+  memory).
 
 ## Obfuscated plugins (string resolver)
 
