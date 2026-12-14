@@ -132,7 +132,7 @@ if(MVMZ_JSC_DIR)
     target_compile_definitions(mvmz_app_jsc PRIVATE MVMZ_DUAL_ENGINE=1)
     # mvmz_runtime is an archive: a symbol both engine copies defined would resolve to one of them
     # without a link error. This check fails the build if any does.
-    add_custom_command(TARGET mvmz_app_jsc POST_BUILD VERBATIM
+    add_custom_command(TARGET mvmz_app_jsc POST_BUILD VERBATIM COMMAND_EXPAND_LISTS
       COMMAND ${CMAKE_SOURCE_DIR}/cmake/check-engines.sh $<TARGET_FILE:mvmz_runtime>
               $<TARGET_OBJECTS:jsc_runtime> $<TARGET_OBJECTS:jsc_webgl>)
     target_include_directories(mvmz_app_jsc PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
