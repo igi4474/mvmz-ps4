@@ -510,7 +510,7 @@ static int has_index(const char *folder)
 {
     char path[600], idx[1024];
     snprintf(path, sizeof path, GAMES "/%s", folder);
-    return !strchr(folder, '/') && strcmp(folder, "..") && strcmp(folder, ".") &&
+    return !strchr(folder, '/') && !strchr(folder, '\\') && strcmp(folder, "..") && strcmp(folder, ".") &&
            mvmz_runtime_find_index(path, idx, sizeof idx) == 0;
 }
 

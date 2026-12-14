@@ -235,7 +235,11 @@ static void scan(const char *dir)
         Game *g = &g_games[g_n++];
         memset(g, 0, sizeof *g);
         snprintf(g->folder, sizeof g->folder, "%s", de->d_name);
-        if (mvmz_runtime_find_index(path, g->base, sizeof g->base) == 0) {
+        if (strchr(de->d_name, '\\')) {
+            // a separator to the path rules: the game's folder would not be the folder it names
+            snprintf(g->title, sizeof g->title, "%s", g->folder);
+            snprintf(g->problem, sizeof g->problem, "The folder name has a backslash (\\): rename the folder");
+        } else if (mvmz_runtime_find_index(path, g->base, sizeof g->base) == 0) {
             g->ok = 1;
             char p[900];
             snprintf(p, sizeof p, "%s/js/rmmz_core.js", g->base);
@@ -278,7 +282,7 @@ int ui_game_info(const char *games_dir, const char *folder, char *title, int tsz
     snprintf(g.folder, sizeof g.folder, "%s", folder);
     char path[700];
     snprintf(path, sizeof path, "%s/%s", games_dir, folder);
-    if (mvmz_runtime_find_index(path, g.base, sizeof g.base) != 0)
+    if (strchr(folder, '\\') || mvmz_runtime_find_index(path, g.base, sizeof g.base) != 0)
         return -1;
     char p[900];
     snprintf(p, sizeof p, "%s/js/rmmz_core.js", g.base);

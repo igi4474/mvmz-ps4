@@ -190,6 +190,14 @@ int main(int argc, char **argv)
         printf("FAIL picker did not start a game\n");
         fails++;
     }
+    {   // a game folder whose name holds a backslash (a separator to the path rules) is not a game
+        char t[256];
+        int eng = 0;
+        if (ui_game_info(argv[2], "fixture", t, sizeof t, &eng) != 0 || ui_game_info(argv[2], "bad\\name", t, sizeof t, &eng) == 0) {
+            printf("FAIL a folder name with a backslash is offered as a game\n");
+            fails++;
+        }
+    }
     UiGame gs;
     ui_game_load(chosen, &gs);
     if (gs.fps_limit != 30 || !gs.confirm_circle) {

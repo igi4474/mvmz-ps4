@@ -8,7 +8,8 @@
 // Paths are confined to a set of roots: the game folder and, for NW.js saves, any extra root
 // added with mvmz_files_add_root (the save folder lives inside the game folder in MV/MZ, so
 // normally there is just one). A path that leaves every root (via `..` or an absolute path
-// elsewhere) is refused.
+// elsewhere) is refused, and so is any path through a symbolic link below a root (games ship none;
+// a link could point anywhere). A root's own name may not hold a backslash.
 
 // Sets the game folder (the folder holding index.html). Clears the cache.
 int mvmz_files_init(const char *game_root);

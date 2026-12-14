@@ -163,7 +163,8 @@ static int normalise(char *p)
 
 int mvmz_files_add_root(const char *abs_root)
 {
-    if (g_nroots >= MAX_ROOTS)
+    // a backslash is a separator to normalise(): "games/a\..\.." would widen the root
+    if (g_nroots >= MAX_ROOTS || !abs_root || strchr(abs_root, '\\'))
         return -1;
     char *r = g_roots[g_nroots];
     snprintf(r, PATH_MAX_, "%s", abs_root);
@@ -186,15 +187,36 @@ static int inside_root(const char *norm)
     return 0;
 }
 
+// -1 if a component of path below its first rlen characters (the root) is a symbolic link, even
+// one pointing inside: games ship none, and a link could lead anywhere (or be made to). Components
+// that do not exist end the walk (nothing below them exists either).
+static int has_link(const char *path, size_t rlen)
+{
+    char cur[PATH_MAX_];
+    size_t n = strlen(path);
+    if (n >= sizeof cur)
+        return -1;
+    memcpy(cur, path, n + 1);
+    for (size_t i = rlen + 1; i <= n; i++) {
+        if (path[i] != '/' && path[i] != 0)
+            continue;
+        cur[i] = 0;
+        struct stat st;
+        int r = lstat(cur, &st);
+        cur[i] = path[i];
+        if (r != 0)
+            return 0;
+        if (S_ISLNK(st.st_mode))
+            return -1;
+    }
+    return 0;
+}
+
 // Real-case lookup of norm (normalised, absolute) starting from the root it lies in: exact match
-// first, else component by component. Missing components are copied as given. Returns the kind.
+// first, else component by component. Missing components are copied as given. Returns the kind,
+// or -1 if the path goes through a symbolic link.
 static int lookup(const char *norm, char *out, size_t outsz)
 {
-    if ((size_t)snprintf(out, outsz, "%s", norm) >= outsz)
-        return 0;
-    int k = kind_of(out);
-    if (k)
-        return k;
     const char *root = NULL;
     size_t rlen = 0;
     for (int i = 0; i < g_nroots; i++) {
@@ -206,6 +228,13 @@ static int lookup(const char *norm, char *out, size_t outsz)
     }
     if (!root)
         return 0;
+    if ((size_t)snprintf(out, outsz, "%s", norm) >= outsz)
+        return 0;
+    if (has_link(out, rlen))
+        return -1;
+    int k = kind_of(out);
+    if (k)
+        return k;
     char cur[PATH_MAX_];
     snprintf(cur, sizeof cur, "%s", root);
     const char *p = norm + rlen;
@@ -245,6 +274,8 @@ static int lookup(const char *norm, char *out, size_t outsz)
         p += len;
     }
     snprintf(out, outsz, "%s", cur);
+    if (has_link(out, rlen))
+        return -1;
     return missing ? 0 : kind_of(out);
 }
 
@@ -257,7 +288,8 @@ int mvmz_files_resolve(const char *rel, char *out, size_t outsz)
         return 0;
     if (normalise(p) != 0 || !inside_root(p))
         return 0;
-    return lookup(p, out, outsz);
+    int k = lookup(p, out, outsz);
+    return k < 0 ? 0 : k;
 }
 
 int mvmz_files_resolve_abs(const char *abs, char *out, size_t outsz)
