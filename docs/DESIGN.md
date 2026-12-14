@@ -81,13 +81,15 @@ The big unknown is **JS execution speed** in an interpreter on the PS4's Jaguar 
 - MV/MZ run their logic from rAF with a fixed-step accumulator; if a frame takes longer than 16.7 ms
   they run several logic steps in the next frame. Watch for this spiral in Phase 1/6 profiling.
 
-### 3.2 Script loading and the bytecode cache
+### 3.2 Script loading (and a bytecode cache, planned, not built)
 
 - `index.html` is read with a tiny purpose-built parser: `<script src>`, `<link rel=stylesheet>`,
   inline `<script>`/`<style>`, `<body>` attributes. MZ's `main.js` then adds `<script>` elements
   itself; appending a script element loads and runs it asynchronously with `onload`/`onerror`.
 - Each script is compiled with QuickJS and run as a classic script (global scope, `document.currentScript` set).
-- **Bytecode cache** (same safety rules as the mkxp-z iseq cache):
+- **Bytecode cache: planned, not built.** Nothing is cached today: every script, resolved
+  (src/js/strres.c) or not, is compiled from source at each start and never written to disk. The
+  plan, should load times need it (same safety rules as the mkxp-z iseq cache):
   `/data/<app>/cache/<game>/<runtime-build-id>/<hash-of-path+source>.qjsbc`,
   written as temp file + `fsync` + `rename`; versioned folder per runtime build; cleanup only strictly
   inside `cache/<game>/` (hostile-path tested); kill switch `/data/<app>/no-bytecode-cache`.
@@ -166,8 +168,8 @@ cover all measured ops and font formats, and are already cross-compiled.
 - Shaders: WebGL GLSL ES 1.00 → GLES2 GLSL ES 1.00 is a pass-through plus fixes (default precision,
   `#extension` lines removed, later-GLSL keywords renamed). `mediump`/`lowp` become `highp` when the
   GPU has a 32-bit fragment highp: desktop Chrome runs every float at 32 bits and games are tested
-  there (a 16-bit mediump broke MZ tilemaps with mipmapped atlases). Programs cached as binaries (`glGetProgramBinary` exists in Piglet)
-  under the bytecode cache folder, keyed by source hash: compile once per game per build.
+  there (a 16-bit mediump broke MZ tilemaps with mipmapped atlases). Planned, not built: programs
+  cached as binaries (`glGetProgramBinary` exists in Piglet), keyed by source hash.
 - Zero-size `bufferData/bufferSubData/texImage2D` are guarded (Piglet crash, mkxp-z patch 0010).
 - The game canvas renders into an FBO at the game's resolution (816×624 MV default, MZ settings);
   the frame is scaled/pillarboxed to the 1920×1080 window. **The SDL window is never resized**
@@ -373,7 +375,7 @@ string and can load a native implementation with the same JS API instead:
 ## 6. Module layout (repo)
 
 ```
-src/js/          QuickJS glue, script loader, bytecode cache, event loop, error reporting
+src/js/          QuickJS glue, script loader, string resolver, event loop, error reporting
 src/dom/         window, document, elements, events, CSS @font-face + style bags, html loader
 src/webgl/       WebGL1 binding, state shadow, texture versioning, shader fixups/cache, extensions
 src/canvas/      Canvas 2D on pixman, paths, gradients, image data
