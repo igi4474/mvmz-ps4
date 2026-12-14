@@ -99,7 +99,22 @@ static inline mjs_val mjs_throw_range_error(mjs_ctx *ctx, const char *msg) { ret
 
 static inline int mjs_to_int32(mjs_ctx *ctx, int32_t *r, mjs_val v) { return JS_ToInt32(ctx, r, v); }
 static inline int mjs_to_float64(mjs_ctx *ctx, double *r, mjs_val v) { return JS_ToFloat64(ctx, r, v); }
-static inline int mjs_to_int64(mjs_ctx *ctx, int64_t *r, mjs_val v) { return JS_ToInt64(ctx, r, v); }
+// Saturated at the ends (NaN 0), on both engines: QuickJS's own JS_ToInt64 wraps modulo 2^64, so
+// an offset of 2^64 would read as 0 there and be refused on JSC.
+static inline int mjs_to_int64(mjs_ctx *ctx, int64_t *r, mjs_val v)
+{
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_INT) {
+        *r = JS_VALUE_GET_INT(v);
+        return 0;
+    }
+    double d;
+    if (JS_ToFloat64(ctx, &d, v)) {
+        *r = 0;
+        return -1;
+    }
+    *r = d != d ? 0 : d >= 9223372036854775807.0 ? INT64_MAX : d <= -9223372036854775808.0 ? INT64_MIN : (int64_t)d;
+    return 0;
+}
 static inline int mjs_to_bool(mjs_ctx *ctx, mjs_val v) { return JS_ToBool(ctx, v); }
 // Fast paths for natives' numeric arguments: a failed conversion gives 0 and no pending exception.
 static inline int32_t mjs_arg_int32(mjs_ctx *ctx, mjs_val v)
@@ -423,7 +438,7 @@ static inline int mjs_to_int64(mjs_ctx *ctx, int64_t *r, mjs_val v)
         *r = 0;
         return -1;
     }
-    // as QuickJS's JS_ToInt64: NaN 0, saturated at the ends
+    // NaN 0, saturated at the ends (the QuickJS side does the same)
     *r = d != d ? 0 : d >= 9223372036854775807.0 ? INT64_MAX : d <= -9223372036854775808.0 ? INT64_MIN : (int64_t)d;
     return 0;
 }

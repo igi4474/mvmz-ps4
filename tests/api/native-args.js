@@ -31,6 +31,15 @@ test('TextDecoder: a buffer freed while the offset is read', () => {
   eq(s, '', 'nothing decoded from a freed buffer');
 });
 
+test('offsets past 2^63 are refused on both engines, not wrapped to small ones (review finding 7)', () => {
+  const zlib = require('zlib'), crypto = require('crypto');
+  const fake = (off) => { const u8 = new Uint8Array(16).fill(0x41); Object.defineProperty(u8, 'byteOffset', { value: off }); return u8; };
+  for (const off of [2 ** 64, 2 ** 64 + 4096, -(2 ** 64)]) {
+    throws(() => zlib.deflateSync(fake(off)), null, 'zlib at offset ' + off);
+    throws(() => crypto.createHash('md5').update(fake(off)).digest('hex'), null, 'hash at offset ' + off);
+  }
+});
+
 function glContext() {
   const cv = document.createElement('canvas'); cv.width = 4; cv.height = 4;
   const gl = cv.getContext('webgl');
@@ -88,6 +97,20 @@ test('texImage2D from an image-like source whose size getters free its pixels', 
   const src = { data, get naturalWidth() { detach(data.buffer); return 64; }, naturalHeight: 64 };
   try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); } catch (e) { /* refused: fine */ }
   ok(true, 'no crash');
+});
+
+test('a DataView is a view like any other on both engines (review finding 8)', () => {
+  const gl = glContext();
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  const ab = new ArrayBuffer(12); new Uint8Array(ab).set([0, 0, 0, 0, 10, 20, 30, 255, 0, 0, 0, 0]);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new DataView(ab, 4, 4));
+  eq(gl.getError(), gl.NO_ERROR, 'texImage2D from a DataView');
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  const out = new ArrayBuffer(8);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new DataView(out, 2, 4));
+  eq(Array.from(new Uint8Array(out)), [0, 0, 10, 20, 30, 255, 0, 0], 'its own range, read and written');
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 });
 
 test('uniform*fv: an element getter that calls uniform*fv again', () => {
