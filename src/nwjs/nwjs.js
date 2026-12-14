@@ -180,6 +180,11 @@
   const fsPath = (p) => {
     if (p instanceof G.URL || (p && typeof p === 'object' && typeof p.href === 'string')) p = I.fileOf(p.href) ? I.fileOf(p.href).abs : String(p.href);
     else if (p instanceof Uint8Array) p = utf8dec.decode(p);
+    if (typeof p === 'string' && p.includes('\0')) {   // as Node: never cut short at the NUL
+      const e = new TypeError("The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received " + JSON.stringify(p));
+      e.code = 'ERR_INVALID_ARG_VALUE';
+      throw e;
+    }
     // Resolved first (a relative path after process.chdir to a drive path is on that drive).
     // Windows drive paths: C:\ is the game's user folder (the stand-in profile, see windowsEnv);
     // other drives are folders inside it. Their ".." stop at the drive's root (path.resolve), so a

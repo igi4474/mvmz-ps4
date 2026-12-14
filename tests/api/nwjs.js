@@ -64,6 +64,17 @@ test('fs: Node-style errors, confinement', () => {
   throws(() => fs.rmdirSync(DIR + '/save'), (e) => eq(e.code, 'ENOTEMPTY'));
   eq(fs.statSync(DIR + '/nope', { throwIfNoEntry: false }), undefined);
 });
+test('fs: a path with a NUL or too long is refused, not cut short (review finding 6)', () => {
+  const sub = DIR + '/nulcase';
+  fs.mkdirSync(sub, { recursive: true });
+  throws(() => fs.writeFileSync(sub + '/a.txt\0.png', 'x'), (e) => eq(e.code, 'ERR_INVALID_ARG_VALUE'), 'NUL in a path');
+  eq(fs.readdirSync(sub), [], 'nothing written under the cut name');
+  const long = sub + '/' + 'd/'.repeat(600) + 'f.txt';
+  throws(() => fs.writeFileSync(long, 'x'), (e) => eq(e.code, 'ENAMETOOLONG'), 'a path over 1023 bytes');
+  throws(() => fs.readFileSync(long), (e) => eq(e.code, 'ENAMETOOLONG'), 'read');
+  eq(fs.readdirSync(sub), [], 'nothing written');
+  fs.rmdirSync(sub);
+});
 test('fs: callbacks and promises run later', async () => {
   let sync = true;
   const v = await new Promise((res, rej) => { fs.readFile(DIR + '/data/test.json', 'utf8', (e, d) => (e ? rej(e) : res([sync, d.length]))); sync = false; });

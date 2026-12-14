@@ -26,6 +26,8 @@ static const char *code_of(int e)
     case EISDIR: return "EISDIR";
     case ENOTEMPTY: return "ENOTEMPTY";
     case ENOSPC: return "ENOSPC";
+    case ENAMETOOLONG: return "ENAMETOOLONG";
+    case EINVAL: return "EINVAL";
     default: return "EIO";
     }
 }
@@ -41,6 +43,8 @@ static const char *text_of(int e)
     case EISDIR: return "illegal operation on a directory";
     case ENOTEMPTY: return "directory not empty";
     case ENOSPC: return "no space left on device";
+    case ENAMETOOLONG: return "name too long";
+    case EINVAL: return "invalid argument";
     default: return "i/o error";
     }
 }
@@ -63,11 +67,19 @@ static mjs_val throw_fs(mjs_ctx *ctx, int e, const char *syscall, const char *pa
 // exception set (refused path).
 static int path_arg(mjs_ctx *ctx, mjs_val v, const char *syscall, char *out, char *given, size_t sz)
 {
-    const char *s = mjs_to_cstring(ctx, v);
+    size_t n = 0;
+    const char *s = mjs_to_cstring_len(ctx, &n, v);
     if (!s)
         return -2;
+    // never a shorter path than the one given: cut at a NUL or at the buffer's end, it would name
+    // another file
+    int bad = strlen(s) != n ? EINVAL : n >= sz ? ENAMETOOLONG : 0;
     snprintf(given, sz, "%s", s);
     mjs_free_cstring(ctx, s);
+    if (bad) {
+        throw_fs(ctx, bad, syscall, given);
+        return -1;
+    }
     int k = mvmz_files_resolve_abs(given, out, sz);
     if (k < 0) {
         mvmz_log("fs: %s refused outside the game folder: %s", syscall, given);
