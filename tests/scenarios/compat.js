@@ -133,8 +133,16 @@
   // a title menu without Continue (plugins can drop it): the load screen directly
   step('load screen', waited, () => { if (!command(SceneManager._scene._commandWindow, 'continue')) SceneManager.push(Scene_Load); });
   step('load', () => scene() === 'Scene_Load' && ready(), () => {
-    const w = SceneManager._scene._listWindow;
-    if (MZ) w.selectSavefile(slot); else w.select(slot - 1);
+    const sc = SceneManager._scene, w = sc._listWindow;
+    if (MZ) w.selectSavefile(slot);
+    else {
+      // the row whose file is the slot, as the scene numbers them: save plugins put autosaves (or
+      // other rows) first, so row slot - 1 is not always file slot (mv-coffin: one autosave row)
+      let row = -1;
+      for (let i = 0; i < w.maxItems() && row < 0; i++) { w.select(i); if (sc.savefileId() === slot) row = i; }
+      w.select(row >= 0 ? row : slot - 1);
+      out('load row', { row, file: sc.savefileId() });
+    }
     T.shot('load-screen');
     wait(10);
   });

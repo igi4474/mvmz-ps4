@@ -435,3 +435,26 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   now; the frames under 10 fps are map loads, which do not matter (black-screen hitches).
 - Next: the console compatibility run (launch.txt queue, 4 games x 2 engines), then the
   first public alpha list.
+
+### HANDOFF 2026-12-14 (afternoon) — review fixed; console compatibility and bench run done; start here
+- Fresh review (16 findings): all fixed, each with a test where one can run on the PC (commits
+  "review finding N"). Finding 9's stricter build checks showed the PS4 engine-overlap check had
+  never compared anything (its object list arrived as one argument); fixed.
+- Console run (pkg 00.10 from before the review fixes; 11 starts, JIT check and allocator check
+  passed at each, no errors in the log): mv-coffin compat passed on QuickJS and got stuck at
+  "loaded" on JSC (twice). Not JSC: the game lists one autosave row first, so list row slot-1 is
+  save file slot-1 there; compat.js chose the row by arithmetic and loaded an empty slot on any
+  engine (reproduced on the PC with QuickJS). The QuickJS pass got through only because something
+  moved the cursor and pressed OK about 12 s later (not explained; on JSC the cursor moved too,
+  48 -> 47). compat.js now picks the row whose savefileId() is the slot; mv-coffin and mv-yep
+  pass on both engines on the PC.
+- Bench, update / render JS p50 per frame (ms), QuickJS -> JSC:
+  | game | map | battle |
+  |---|---|---|
+  | mv-coffin | 5.87 / 4.21 -> 1.61 / 1.23 | (no troop) |
+  | mv-yep | 3.87 / 4.03 -> 0.76 / 0.96 | 3.46 / 3.55 -> 1.23 / 1.25 |
+  | mz-plain | 3.94 / 9.41 -> 0.83 / 1.95 | 6.29 / 17.35 -> 1.41 / 3.49 |
+  | mz-visu | 26.03 / 15.74 -> 4.24 / 3.20 | 11.54 / 27.30 -> 3.99 / 5.64 |
+  QuickJS figures match the earlier app runs (JSC-STUDY 14.7): no cost from the review fixes.
+- Next: the new pkg (review fixes) and the fixed compat.js on the console, mv-coffin on both
+  engines; then tag v0.1.0-alpha and the first public alpha list.
