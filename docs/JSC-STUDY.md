@@ -401,7 +401,9 @@ every PS4 program (app, JSC trial, spike app).
   be mimalloc's (`mi_any_heap_contains`) and are freed through it (free, fclose); the same from a new
   thread. Console: "one allocator (0 failure(s))" in every run since. A failure ends the app
   (with a notification) before any game runs. The new thread's thread-local line is reported, not
-  counted: on the console it reads zeroed, which is this system's normal (§13.2).
+  counted: on the console it read zeroed (§13.2) up to the build of 2026-12-14 morning, and reads its
+  initial value since the next one (the first with a second thread-local of ours, the JIT probe's
+  flag); why it changed is not known. mimalloc works either way: its thread pointer starts NULL.
 
 ### 13.2 What the console needed (port, all in the patch)
 

@@ -456,5 +456,8 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   | mz-plain | 3.94 / 9.41 -> 0.83 / 1.95 | 6.29 / 17.35 -> 1.41 / 3.49 |
   | mz-visu | 26.03 / 15.74 -> 4.24 / 3.20 | 11.54 / 27.30 -> 3.99 / 5.64 |
   QuickJS figures match the earlier app runs (JSC-STUDY 14.7): no cost from the review fixes.
-- Next: the new pkg (review fixes) and the fixed compat.js on the console, mv-coffin on both
-  engines; then tag v0.1.0-alpha and the first public alpha list.
+- Console check of the new pkg (review fixes) with the fixed compat.js: mv-coffin passes on both
+  engines (load row 47 = file 47, loaded, save removed), no errors; the app ends on the game list.
+  The allocator check's new-thread line now reads the thread-local's initial value (it read 0 in
+  every earlier build): not counted, mimalloc fine either way (JSC-STUDY 13.1).
+- Tagged v0.1.0-alpha. Next: the first public alpha list.

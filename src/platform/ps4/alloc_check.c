@@ -40,10 +40,10 @@ static char *fmt(const char *f, ...)
 }
 
 // A new thread: can it allocate, from mimalloc? Also reported, not counted: whether its
-// thread-locals start from their initial values. On the console they start zeroed (docs/
-// JSC-STUDY.md §13.2: the first malloc on a new thread crashed until mimalloc's per-thread pointer
-// was made to start NULL), so "zeroed" is this system's normal answer; our own thread-locals all
-// start at 0 for that reason.
+// thread-locals start from their initial values. On the console they have started zeroed in some
+// builds and initialised in others (docs/JSC-STUDY.md §13.1-13.2; the first malloc on a new thread
+// crashed until mimalloc's per-thread pointer was made to start NULL), so either answer is normal
+// here; our own thread-locals all start at 0 for that reason.
 static _Thread_local volatile long g_tls_init = 0x5ca1ab1e;
 
 static void *thread_check(void *arg)
