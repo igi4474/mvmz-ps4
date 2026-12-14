@@ -39,15 +39,18 @@ static char *fmt(const char *f, ...)
     return s;
 }
 
-// A new thread: do its thread-locals start from their initial values (run B: the first malloc in a
-// new thread crashed; mimalloc's per-thread pointer started non-NULL), and can it allocate?
+// A new thread: can it allocate, from mimalloc? Also reported, not counted: whether its
+// thread-locals start from their initial values. On the console they start zeroed (docs/
+// JSC-STUDY.md §13.2: the first malloc on a new thread crashed until mimalloc's per-thread pointer
+// was made to start NULL), so "zeroed" is this system's normal answer; our own thread-locals all
+// start at 0 for that reason.
 static _Thread_local volatile long g_tls_init = 0x5ca1ab1e;
 
 static void *thread_check(void *arg)
 {
     (void)arg;
-    mvmz_log("alloc-check: new thread: initialised thread-local reads %#lx (%s)", (long)g_tls_init,
-             g_tls_init == 0x5ca1ab1e ? "its initial value" : "NOT its initial value");
+    mvmz_log("alloc-check: new thread: initialised thread-local reads %#lx (%s; not counted)", (long)g_tls_init,
+             g_tls_init == 0x5ca1ab1e ? "its initial value" : g_tls_init == 0 ? "zeroed, as the console does" : "NOT its initial value");
     void *p[64];
     for (int i = 0; i < 64; i++)
         p[i] = malloc((size_t)(16 << (i % 12)));

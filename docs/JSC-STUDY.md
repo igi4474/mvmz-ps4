@@ -399,7 +399,9 @@ every PS4 program (app, JSC trial, spike app).
 - **At start-up** (`src/platform/ps4/alloc_check.c`, app and JSC trial): strdup, vasprintf, a FILE
   from fopen, getline's line, posix_memalign, aligned_alloc, memalign, valloc, calloc, realloc must
   be mimalloc's (`mi_any_heap_contains`) and are freed through it (free, fclose); the same from a new
-  thread. Console: "one allocator (0 failure(s))" in every run since.
+  thread. Console: "one allocator (0 failure(s))" in every run since. A failure ends the app
+  (with a notification) before any game runs. The new thread's thread-local line is reported, not
+  counted: on the console it reads zeroed, which is this system's normal (§13.2).
 
 ### 13.2 What the console needed (port, all in the patch)
 

@@ -771,8 +771,14 @@ int mvmz_app_main(int argc, char **argv)
     mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
     mvmz_log("launcher: ---- start ---- mvmz-ps4 v%s", MVMZ_VERSION);
     mvmz_ps4_mem_budget("app start");
-    if (mvmz_ps4_alloc_check("/app0/eboot.bin") != 0)
-        mvmz_ps4_notify("mvmz: allocator check failed (see /data/mvmz-ps4/log.txt)");
+    if (mvmz_ps4_alloc_check("/app0/eboot.bin") != 0) {
+        // memory from a second allocator freed by mimalloc (or the reverse) corrupts the heap: a
+        // build that fails this must not run games
+        mvmz_ps4_notify("mvmz: allocator check failed: the app stops (see /data/mvmz-ps4/log.txt)");
+        mvmz_log("launcher: allocator check failed: stopping");
+        mvmz_log_open(NULL);
+        return 1;
+    }
     mvmz_stats_mem_hook = stats_mem;
     mkdir(GAMES, 0777);
     mkdir(MVMZ_PS4_DATA "/user", 0777);
