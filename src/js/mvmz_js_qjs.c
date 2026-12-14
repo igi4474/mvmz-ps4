@@ -61,7 +61,11 @@ static void *free_buf(JSRuntime *rt, void *opaque, void *ptr, size_t size)
 
 mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_t len)
 {
-    return JS_NewArrayBuffer(ctx, data, len, 0, free_buf, NULL, false);
+    // QuickJS fails only before it takes the bytes (js_array_buffer_constructor3): freed here then
+    mjs_val v = JS_NewArrayBuffer(ctx, data, len, 0, free_buf, NULL, false);
+    if (JS_IsException(v))
+        free(data);
+    return v;
 }
 
 // js_malloc'd (counted by QuickJS's collector), freed through the runtime

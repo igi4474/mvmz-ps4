@@ -178,7 +178,8 @@ static inline mjs_val mjs_new_typed_array_over(mjs_ctx *ctx, mjs_val buffer, int
 {
     return JS_NewTypedArray(ctx, 1, &buffer, (JSTypedArrayEnum)type);
 }
-// A new ArrayBuffer over malloc'd memory, freed with free() when the buffer is collected.
+// A new ArrayBuffer over malloc'd memory, freed with free() when the buffer is collected. On
+// failure (MJS_EXCEPTION) the memory is freed too, once, on both engines: the caller never frees it.
 mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_t len);
 // A new zero-filled ArrayBuffer in the engine's own memory (counted by its collector); fill it
 // through mjs_get_bytes.

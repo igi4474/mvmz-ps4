@@ -804,7 +804,8 @@ extern "C" mjs_val mjs_new_array_buffer_malloced(mjs_ctx *ctx, void *data, size_
     JSValueRef exc = nullptr;
     JSObjectRef a = JSObjectMakeArrayBufferWithBytesNoCopy(R(ctx), data, len, free_bytes, nullptr, &exc);
     if (!a) {
-        free(data);
+        // not freed here: JSC's ArrayBuffer::createFromBytes takes the bytes (and free_bytes) before
+        // anything can throw (API/JSTypedArray.cpp), so a failure still frees them, once, through it
         if (exc)
             set_pending(exc);
         return MJS_EXCEPTION;
