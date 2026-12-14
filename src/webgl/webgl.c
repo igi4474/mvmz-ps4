@@ -299,9 +299,11 @@ static void ctx_mark(mjs_rt *rt, void *opaque, mjs_mark_func *mark)
     }
 }
 
-static void set_shadow(mjs_ctx *ctx, mjs_ref *slot, mjs_val v)
+// owner: the context's JS object, whose class marks the slots (on JSC, a slot without an owner
+// would keep its value, and through it the context and its canvas, alive for good)
+static void set_shadow(mjs_ctx *ctx, mjs_val owner, mjs_ref *slot, mjs_val v)
 {
-    mjs_ref_set(ctx, MJS_UNDEFINED, slot, v);
+    mjs_ref_set(ctx, owner, slot, v);
 }
 
 // ------------------------------------------------------------------ argument helpers
@@ -703,17 +705,17 @@ FN(createShader)
 }
 
 // clear every shadow slot that holds `v`
-static void unshadow(mjs_ctx *ctx, WglCtx *c, mjs_val v)
+static void unshadow(mjs_ctx *ctx, mjs_val owner, WglCtx *c, mjs_val v)
 {
     mjs_ref *slots[] = {&c->fb, &c->array_buf, &c->elem_buf, &c->rb, &c->program, &c->vao};
     for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++)
         if (mjs_same_object(*slots[i], v))
-            mjs_ref_clear(ctx, slots[i]);
+            set_shadow(ctx, owner, slots[i], MJS_NULL);
     for (int i = 0; i < MAX_UNITS; i++) {
         if (mjs_same_object(c->tex2d[i], v))
-            mjs_ref_clear(ctx, &c->tex2d[i]);
+            set_shadow(ctx, owner, &c->tex2d[i], MJS_NULL);
         if (mjs_same_object(c->cube[i], v))
-            mjs_ref_clear(ctx, &c->cube[i]);
+            set_shadow(ctx, owner, &c->cube[i], MJS_NULL);
     }
 }
 
@@ -734,7 +736,7 @@ static mjs_val delete_obj(mjs_ctx *ctx, mjs_val this_val, mjs_val v, int kind)
     mjs_set_extra_memory(ctx, v, 0);   // its GL storage goes now
     GLuint n = o->name;
     int was_fb = kind == K_FRAMEBUFFER && mjs_same_object(c->fb, v);
-    unshadow(ctx, c, v);
+    unshadow(ctx, this_val, c, v);
     switch (kind) {
     case K_BUFFER: glDeleteBuffers(1, &n); break;
     case K_TEXTURE: glDeleteTextures(1, &n); tex_forget(o); break;
@@ -778,7 +780,7 @@ FN(bindBuffer)
     if (obj_arg(ctx, argv[1], K_BUFFER, &n))
         return TYPE_ERR();
     glBindBuffer(target, n);
-    set_shadow(ctx, target == GL_ELEMENT_ARRAY_BUFFER ? &c->elem_buf : &c->array_buf, argv[1]);
+    set_shadow(ctx, this_val, target == GL_ELEMENT_ARRAY_BUFFER ? &c->elem_buf : &c->array_buf, argv[1]);
     return MJS_UNDEFINED;
 }
 
@@ -790,7 +792,7 @@ FN(bindTexture)
     if (obj_arg(ctx, argv[1], K_TEXTURE, &n))
         return TYPE_ERR();
     glBindTexture(target, n);
-    set_shadow(ctx, target == GL_TEXTURE_CUBE_MAP ? &c->cube[c->unit] : &c->tex2d[c->unit], argv[1]);
+    set_shadow(ctx, this_val, target == GL_TEXTURE_CUBE_MAP ? &c->cube[c->unit] : &c->tex2d[c->unit], argv[1]);
     return MJS_UNDEFINED;
 }
 
@@ -800,7 +802,7 @@ FN(bindFramebuffer)
     GLuint n;
     if (obj_arg(ctx, argv[1], K_FRAMEBUFFER, &n))
         return TYPE_ERR();
-    set_shadow(ctx, &c->fb, argv[1]);
+    set_shadow(ctx, this_val, &c->fb, argv[1]);
     if (!n) {
         ensure_default_fb(ctx, c);
         n = c->fbo;
@@ -816,7 +818,7 @@ FN(bindRenderbuffer)
     if (obj_arg(ctx, argv[1], K_RENDERBUFFER, &n))
         return TYPE_ERR();
     glBindRenderbuffer(GL_RENDERBUFFER, n);
-    set_shadow(ctx, &c->rb, argv[1]);
+    set_shadow(ctx, this_val, &c->rb, argv[1]);
     return MJS_UNDEFINED;
 }
 
@@ -1638,7 +1640,7 @@ FN(useProgram)
     if (obj_arg(ctx, argv[0], K_PROGRAM, &n))
         return TYPE_ERR();
     glUseProgram(n);
-    set_shadow(ctx, &c->program, argv[0]);
+    set_shadow(ctx, this_val, &c->program, argv[0]);
     return MJS_UNDEFINED;
 }
 
@@ -2487,9 +2489,9 @@ static mjs_val ext_fn(mjs_ctx *ctx, mjs_val this_val, int argc, mjs_val *argv, i
         if (obj_arg(ctx, argv[0], K_VAO, &n))
             return TYPE_ERR();
         p_glBindVertexArrayOES(n);
-        set_shadow(ctx, &c->vao, argv[0]);
+        set_shadow(ctx, data[0], &c->vao, argv[0]);
         // the element array binding belongs to the VAO
-        set_shadow(ctx, &c->elem_buf, MJS_NULL);
+        set_shadow(ctx, data[0], &c->elem_buf, MJS_NULL);
         return MJS_UNDEFINED;
     }
     }

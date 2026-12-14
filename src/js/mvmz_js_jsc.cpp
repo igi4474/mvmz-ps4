@@ -36,6 +36,7 @@
 #include <JavaScriptCore/JavaScript.h>
 #include <JavaScriptCore/JSContextRefPrivate.h>
 #include <JavaScriptCore/OpaqueJSString.h>
+#include <JavaScriptCore/PrivateName.h>
 #include <JavaScriptCore/ObjectConstructor.h>
 #include <JavaScriptCore/ThrowScope.h>
 #include <JavaScriptCore/TypedArrayType.h>
@@ -118,27 +119,41 @@ static EncodedJSValue call_native(JSGlobalObject *g, CallFrame *frame, JSValue t
     return JSValue::encode(J(r));
 }
 
+// The key under which a function keeps its data values: a private symbol, which scripts cannot
+// see or reach (one VM per process).
+static Identifier data_key(VM &vm)
+{
+    static PrivateName *name;
+    if (!name)
+        name = new PrivateName(PrivateName::PrivateSymbol, "mvmzFunctionData"_s);
+    return Identifier::fromUid(vm, &name->uid());
+}
+
 static JSObject *make_function(JSGlobalObject *g, mjs_fn *fn, mjs_fn_data *dfn, const char *name, int length, int magic,
                                int ndata, mjs_val *data, NativeFunction ctor = callHostFunctionAsConstructor)
 {
     VM &vm = g->vm();
     unsigned len = length > 0 ? (unsigned)length : 0;
-    // the data values live as long as the function: protected (never released; few functions have data)
-    mjs_val *d = nullptr;
-    if (ndata > 0) {
-        d = static_cast<mjs_val *>(malloc(sizeof(mjs_val) * (size_t)ndata));
-        for (int i = 0; i < ndata; i++) {
-            d[i] = data[i];
-            if (J(data[i]).isCell())
-                vm.heap.protect(J(data[i]));
-        }
-    }
-    return JSNativeStdFunction::create(
+    // The data values live as long as the function, and no longer: an array of them is a (private)
+    // property of the function, so the collector traces them from it; the lambda keeps plain copies
+    // for the calls (JSC does not move objects). Protecting them instead kept them, and whatever
+    // they reach (a WebGL context, its canvas), alive for good.
+    std::vector<mjs_val> d(data, data + (ndata > 0 ? ndata : 0));
+    JSNativeStdFunction *f = JSNativeStdFunction::create(
         vm, g, len, String::fromUTF8(name ? name : ""),
         [fn, dfn, len, magic, d](JSGlobalObject *gg, CallFrame *frame) -> EncodedJSValue {
-            return call_native(gg, frame, frame->thisValue(), len, fn, dfn, magic, d);
+            return call_native(gg, frame, frame->thisValue(), len, fn, dfn, magic, const_cast<mjs_val *>(d.data()));
         },
         NoIntrinsic, ctor);
+    if (ndata > 0) {
+        std::vector<JSValue> vals;
+        for (int i = 0; i < ndata; i++)
+            vals.push_back(J(data[i]));
+        JSArray *arr = constructArray(g, static_cast<ArrayAllocationProfile *>(nullptr), vals.data(), (unsigned)ndata);
+        f->putDirect(vm, data_key(vm), arr,
+                     static_cast<unsigned>(PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete));
+    }
+    return f;
 }
 
 extern "C" mjs_val mjs_new_function(mjs_ctx *ctx, mjs_fn *fn, const char *name, int length)

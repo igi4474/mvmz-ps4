@@ -71,4 +71,26 @@ test('Canvas 2D draws such images premultiplied, and follows a src change', asyn
   const gl = document.createElement('canvas').getContext('webgl');
   eq(texturePixels(gl, await loadImg('img/alpha.png'), false).slice(0, 4), [200, 100, 50, 1], 'a canvas draw leaves the pixels straight');
 });
+// A context nobody references is collected, with what it holds: its canvas, its bound objects and
+// the extensions it handed out (review finding 5: on JSC these were kept alive forever).
+test('a dropped WebGL context is collected', async () => {
+  const T = __mvmzTest;
+  const refs = [];
+  (() => {
+    for (let i = 0; i < 3; i++) {
+      const cv = document.createElement('canvas'); cv.width = 16; cv.height = 16;
+      const gl = cv.getContext('webgl');
+      const vao = gl.getExtension('OES_vertex_array_object');
+      const va = vao.createVertexArrayOES(); vao.bindVertexArrayOES(va);
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      const pr = gl.createProgram(); gl.useProgram(pr);
+      refs.push(new WeakRef(gl), new WeakRef(cv), new WeakRef(vao), new WeakRef(tex), new WeakRef(buf));
+    }
+  })();
+  for (let i = 0; i < 3; i++) { await frames(2); T.gc(); }
+  const alive = refs.filter((r) => r.deref() !== undefined).length;
+  eq(alive, 0, 'contexts, canvases, extensions and bound objects still alive');
+});
+
 runAfterLoad();
