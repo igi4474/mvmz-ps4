@@ -10,7 +10,7 @@ enum { UI_FPS_OFF, UI_FPS_TL, UI_FPS_TR, UI_FPS_BL, UI_FPS_BR, UI_FPS_N };
 // "auto" follows the global setting (settings.ini "engine=", no menu row). Never JSC without its JIT.
 enum { UI_ENGINE_AUTO, UI_ENGINE_QUICKJS, UI_ENGINE_JSC, UI_ENGINE_N };
 extern const char *const ui_engine_keys[UI_ENGINE_N];   // "auto", "quickjs", "jsc" (ini values)
-int ui_engine_from_key(const char *v);                   // UI_ENGINE_AUTO for anything else
+int ui_engine_from_key(const char *v);                   // -1 for anything else (a typo is not "auto")
 
 typedef struct {
     int volume;       // 0-100 (steps of 10)

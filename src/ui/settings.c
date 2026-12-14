@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "host/fileio.h"
 #include "host/log.h"
@@ -50,8 +51,9 @@ static void read_kv(const char *path, void (*fn)(void *ud, const char *k, const 
     if (!f)
         return;
     char line[600];
-    while (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
+    for (int r; (r = mvmz_read_line(f, line, sizeof line)) >= 0;) {
+        if (r)
+            mvmz_log("settings: a line over %d bytes in %s skipped", (int)sizeof line - 1, path);
         char *eq = strchr(line, '=');
         if (!eq || line[0] == '#' || line[0] == ';')
             continue;
@@ -80,7 +82,17 @@ int ui_engine_from_key(const char *v)
     for (int i = 0; i < UI_ENGINE_N; i++)
         if (!strcmp(v, ui_engine_keys[i]))
             return i;
-    return UI_ENGINE_AUTO;
+    return -1;
+}
+
+// a settings file's engine value: an unknown name keeps what is there (and says so)
+static void engine_kv(int *engine, const char *v)
+{
+    int e = ui_engine_from_key(v);
+    if (e < 0)
+        mvmz_log("settings: unknown engine \"%s\" ignored (auto, quickjs or jsc)", v);
+    else
+        *engine = e;
 }
 
 static void global_kv(void *ud, const char *k, const char *v)
@@ -95,7 +107,7 @@ static void global_kv(void *ud, const char *k, const char *v)
     else if (!strcmp(k, "music"))
         g->music = atoi(v) != 0;
     else if (!strcmp(k, "engine"))
-        g->engine = ui_engine_from_key(v);
+        engine_kv(&g->engine, v);
 }
 
 void ui_global_load(UiGlobal *g)
@@ -110,6 +122,8 @@ void ui_global_load(UiGlobal *g)
     read_kv(path, global_kv, g);
 }
 
+// Through a temporary file, which replaces the file only once it is all on disk: a full disk or a
+// failed write leaves the old file as it was.
 static void write_file(const char *path, const char *text)
 {
     char tmp[620];
@@ -119,8 +133,15 @@ static void write_file(const char *path, const char *text)
         mvmz_log("settings: cannot write %s", path);
         return;
     }
-    fputs(text, f);
-    fclose(f);
+    int ok = fputs(text, f) >= 0;
+    ok = fflush(f) == 0 && ok;
+    ok = fsync(fileno(f)) == 0 && ok;
+    ok = fclose(f) == 0 && ok;
+    if (!ok) {
+        remove(tmp);
+        mvmz_log("settings: cannot write %s (disk full?): the old file is kept", path);
+        return;
+    }
     if (rename(tmp, path) != 0) {
         remove(path);
         rename(tmp, path);
@@ -146,7 +167,7 @@ static void game_kv(void *ud, const char *k, const char *v)
     else if (!strcmp(k, "when_behind"))
         s->slow_down = !strcmp(v, "slow_down");
     else if (!strcmp(k, "engine"))
-        s->engine = ui_engine_from_key(v);
+        engine_kv(&s->engine, v);
     else if (!strcmp(k, "string_resolver"))
         s->strres = strcmp(v, "off") != 0;
 }
@@ -189,8 +210,7 @@ static void hist_read(void (*fn)(void *ud, long long t, const char *folder), voi
     if (!f)
         return;
     char line[600];
-    while (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
+    for (int r; (r = mvmz_read_line(f, line, sizeof line)) >= 0;) {
         char *tab = strchr(line, '\t');
         if (!tab)
             continue;

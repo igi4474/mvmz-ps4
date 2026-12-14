@@ -67,3 +67,23 @@ int mvmz_mkdir_p(const char *path)
         return -1;
     return 0;
 }
+
+int mvmz_read_line(FILE *f, char *buf, size_t sz)
+{
+    if (!fgets(buf, (int)sz, f))
+        return -1;
+    size_t n = strlen(buf);
+    if (n && buf[n - 1] == '\n') {
+        buf[n - 1] = 0;
+        if (n > 1 && buf[n - 2] == '\r')
+            buf[n - 2] = 0;
+        return 0;
+    }
+    if (n + 1 < sz || feof(f))   // the last line, without a newline
+        return 0;
+    int c;
+    while ((c = fgetc(f)) != EOF && c != '\n') {
+    }
+    buf[0] = 0;
+    return 1;
+}

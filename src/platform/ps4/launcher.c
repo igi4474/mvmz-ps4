@@ -562,15 +562,16 @@ static void read_launch_file(void)
         return;
     char line[256] = "", opt[256];
     int run_engine = -1;
-    if (fgets(line, sizeof line, f)) {
-        size_t n = strcspn(line, "\r\n");
-        line[n] = 0;
-        while (n && (line[n - 1] == ' ' || line[n - 1] == '/'))
-            line[--n] = 0;
-    }
+    if (mvmz_read_line(f, line, sizeof line) == 1)
+        mvmz_log("launcher: launch.txt: the game line is over %d bytes: no game", (int)sizeof line - 1);
+    for (size_t n = strlen(line); n && (line[n - 1] == ' ' || line[n - 1] == '/');)
+        line[--n] = 0;
     snprintf(g_launch_game, sizeof g_launch_game, "%s", line);
-    while (fgets(opt, sizeof opt, f)) {
-        opt[strcspn(opt, "\r\n")] = 0;
+    for (int r; (r = mvmz_read_line(f, opt, sizeof opt)) >= 0;) {
+        if (r) {   // skipped whole: its tail would read as an option of its own
+            mvmz_log("launcher: launch.txt: a line over %d bytes skipped", (int)sizeof opt - 1);
+            continue;
+        }
         if (!strncmp(opt, "then ", 5) && opt[5]) {
             if (g_then_n < 8) {
                 g_then_engine[g_then_n] = -1;
@@ -582,13 +583,20 @@ static void read_launch_file(void)
             if (g_then_n < 8) {
                 char key[16];
                 snprintf(key, sizeof key, "%.*s", (int)strcspn(opt + 5, " "), opt + 5);
-                g_then_engine[g_then_n] = ui_engine_from_key(key);
+                int e = ui_engine_from_key(key);
+                if (e < 0) {   // a typo: not run on some other engine than the one asked
+                    mvmz_log("launcher: launch.txt: unknown engine in \"%s\": line skipped (auto, quickjs or jsc)", opt);
+                    continue;
+                }
+                g_then_engine[g_then_n] = e;
                 snprintf(g_then[g_then_n++], sizeof g_then[0], "%s", strchr(opt + 5, ' ') + 1);
             }
             continue;
         }
         if (!strncmp(opt, "run-engine ", 11)) {   // this run's then@<engine> (not kept for the next)
             run_engine = ui_engine_from_key(opt + 11);
+            if (run_engine < 0)
+                mvmz_log("launcher: launch.txt: unknown engine in \"%s\": the settings decide", opt);
             continue;
         }
         if (!strcmp(opt, "queued")) {
@@ -631,8 +639,13 @@ static void read_launch_file(void)
                 k_engines[e]->webgl_set_upload_log(atof(opt + 11));
             mvmz_log("launcher: launch.txt: logging uploads of %s KB and more", opt + 11);
         } else if (!strncmp(opt, "engine ", 7)) {
-            g_launch_engine = ui_engine_from_key(opt + 7);
-            mvmz_log("launcher: launch.txt: engine %s", ui_engine_keys[g_launch_engine]);
+            int e = ui_engine_from_key(opt + 7);
+            if (e < 0) {
+                mvmz_log("launcher: launch.txt: unknown engine in \"%s\": the settings decide (auto, quickjs or jsc)", opt);
+            } else {
+                g_launch_engine = e;
+                mvmz_log("launcher: launch.txt: engine %s", ui_engine_keys[g_launch_engine]);
+            }
         } else if (!strcmp(opt, "jit-bench")) {
             g_jit_bench = 1;
         } else if (!strcmp(opt, "mem-probe")) {
