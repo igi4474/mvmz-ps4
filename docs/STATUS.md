@@ -461,3 +461,19 @@ harness (spike/headless); the new runtime has no PS4 entry point yet (Phase 4).
   The allocator check's new-thread line now reads the thread-local's initial value (it read 0 in
   every earlier build): not counted, mimalloc fine either way (JSC-STUDY 13.1).
 - Tagged v0.1.0-alpha. Next: the first public alpha list.
+
+### HANDOFF 2026-12-14 (evening) — release 0.1.0-alpha prepared; start here
+- History rewritten once before the repository goes public (user decision): the PC tool that
+  wrote the string resolver's output to a file and the tracer tool that assembled test projects
+  from game files are gone from every commit (kept outside the repo); the mv-coffin notes say
+  only "commercial 18+ MV game (user's own copy; codename only)". Rescanned: private patterns,
+  machine identity, private addresses, Sony files, firmware details: none.
+- README: the two shader compiler modules players supply and where they go (never how to get
+  them); memory limit wording. Release scripts: the scan's 192.168 rule needs a digit after it
+  (it matched its own description); the source archive finds the `v<version>` tag.
+- Console bench figures count only after warm-up: mz-bench's "measuring" line starts the 300
+  warm-up frames, so with the default 600/900-frame phases the first 5 s STATS window holds the
+  map load and JIT compiles. mz-visu on JavaScriptCore after warm-up: map 55.9, battle 52.8 fps
+  (runs L/M with 2700-frame phases: 57.2-57.4 / 54.1-54.5); MV 58.8-59.9 fps on both engines.
+- Next: the user publishes the release (notes approved) and makes the repository public when
+  they say so.
