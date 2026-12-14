@@ -19,5 +19,8 @@ int mvmz_jit_probe(const char *dir);
 int mvmz_jit_probe_state(const char *dir);
 // "Retry JIT check": removes both markers; the next start probes again. 0 when none is left.
 int mvmz_jit_probe_reset(const char *dir);
+// Tests only: called on the probing thread inside the probe's window (handlers installed, marker
+// on disk), just before the call.
+extern void (*mvmz_jit_probe_test_hook)(void);
 
 #endif

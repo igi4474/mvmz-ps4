@@ -57,8 +57,8 @@ static const MvmzEngine *const k_engines[] = {&mvmz_engine_quickjs};
 #endif
 #define N_ENGINES ((int)(sizeof k_engines / sizeof k_engines[0]))
 static const MvmzEngine *g_js = &mvmz_engine_quickjs;
+static int g_jit_ok = -1;           // the JIT probe (host/jitprobe.c): 1 passed; -1 not run
 #ifdef MVMZ_DUAL_ENGINE
-static int g_jit_ok = -1;           // the start-up probe (host/jitprobe.c): 1 passed; -1 not run
 static int g_jit_retry_asked;       // "Retry JIT check" chosen: the next start probes again
 static int retry_jit_check(void *ud)
 {
@@ -524,7 +524,8 @@ static int has_index(const char *folder)
 //   vsync-strict     every frame waits for a vblank (default: a late frame at 60 fps swaps at once)
 //   gc auto          QuickJS's own collection rule (default: policy "scene", runtime.h)
 //   upload-log KB    log each texture upload from an image or canvas of at least KB (and its file)
-//   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c)
+//   jit-bench        before the game: interpreter vs template JIT vs native C (spike/jitbench.c);
+//                    only when the JIT check passes
 //   mem-probe        after the last game: how the kernel hands out memory (memstat.c)
 //   mem-limit        after the last game (and the probe): map and touch memory until the kernel
 //                    refuses, to find what the process really gets (memstat.c); may end the app
@@ -794,8 +795,16 @@ int mvmz_app_main(int argc, char **argv)
             mvmz_ps4_notify("mvmz: this system refused JIT code: games run on QuickJS");
     }
 #endif
-    if (g_jit_bench)
-        jitbench_run();
+    if (g_jit_bench) {
+        // RWX code: only where the probe (and its marker) says it runs, or a system that kills JIT
+        // code would end the app at every start while the line stays in launch.txt
+        if (g_jit_ok < 0)   // a QuickJS-only build: the probe runs for the bench alone
+            g_jit_ok = mvmz_jit_probe(MVMZ_PS4_DATA) == MVMZ_JIT_PASSED;
+        if (g_jit_ok == 1)
+            jitbench_run();
+        else
+            mvmz_log("launcher: jit-bench skipped: the JIT check did not pass");
+    }
     if (g_swap_probe)
         swap_probe();
     if (ui_fonts_load("/app0/fonts") != 0 || ui_init() != 0)
