@@ -97,6 +97,50 @@ int main(void)
         check("member call with an alias name left alone", out && strstr(out, "x._0xab(0x10)"));
         free(out);
     }
+    // only code is rewritten, and only names that are the decoder everywhere (review finding 15)
+    {
+        // a call written inside strings, a template's text, a comment and after a regex with a quote:
+        // the text stays as written; the template's ${} is code and resolves
+        const char *src = ARR DEC("_0x2f3e") ROT("name") USE
+            "var re=/'/g;var S1='_0xab(0x10)',S2=\"_0xab(0x11)\",S3=`_0xab(0x12)${_0xab(0x10)}`;"
+            "/* _0xab(0x11) */ // _0xab(0x12)\n"
+            "var S4='it\\'s _0xab(0x10)';R=[S1,S2,S3,S4,re.source].join('|');";
+        char *out = resolve(src, &si);
+        char *a = run_r(src), *b = out ? run_r(out) : NULL;
+        check("calls inside strings, templates and comments are not rewritten", out && a && b && !strcmp(a, b));
+        check("... but a template's ${} code is", out && strstr(out, "${\"name\"}"));
+        check("... and the code around them still is", out && strstr(out, "o[\"name\"]=1"));
+        free(a);
+        free(b);
+        free(out);
+    }
+    {
+        // a parameter with the alias's name: in g, _0xab is not the decoder
+        const char *src = ARR DEC("_0x2f3e") ROT("name") USE
+            "function g(_0xab){return _0xab(0x10);}R=g(function(n){return 'p'+n;});";
+        char *out = resolve(src, &si);
+        char *a = run_r(src), *b = out ? run_r(out) : NULL;
+        check("a parameter named like an alias: original kept", !out && si.found && strstr(si.why, "otherwise"));
+        check("... and the original's result is the right one", a && !strcmp(a, "p16"));
+        free(a);
+        free(b);
+        free(out);
+    }
+    {
+        // an alias assigned something else later
+        const char *src = ARR DEC("_0x2f3e") ROT("name") USE
+            "_0xab=function(n){return 'r'+n;};R=_0xab(0x10);";
+        char *out = resolve(src, &si);
+        check("an alias reassigned: original kept", !out && si.found && strstr(si.why, "otherwise"));
+        free(out);
+    }
+    {
+        // a string that never ends: the script cannot be read safely
+        const char *src = ARR DEC("_0x2f3e") ROT("name") USE "var s='abc";
+        char *out = resolve(src, &si);
+        check("an unterminated string: original kept", !out && si.found);
+        free(out);
+    }
     // limits (review finding 4): what one script can make the resolver do is bounded
     {
         // a decoder that returns 1 MB strings: a literal that long is refused
@@ -144,8 +188,9 @@ int main(void)
         free(out);
         free(src);
     }
-    printf("RESULT: %s\n", g_fail ? "FAIL" : "");
-    if (!g_fail)
+    if (g_fail)
+        printf("RESULT: FAIL (%d of %d)\n", g_fail, g_fail + g_pass);
+    else
         printf("RESULT: all %d passed\n", g_pass);
     return g_fail != 0;
 }

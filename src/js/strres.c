@@ -9,7 +9,9 @@
 // Only those three definitions are evaluated, in a separate QuickJS runtime with a memory limit
 // and a time limit; the game's own code never runs there. Every `ALIAS(0xNNN)` call outside the
 // rotation loop becomes the string literal it returns (JSON.stringify, so the literal is exact).
-// The rotation loop and the decoder stay in place: anything not resolved still works.
+// The rotation loop and the decoder stay in place: anything not resolved still works. Only code is
+// read (not strings, template text, comments or regular expressions), and every use of an alias's
+// name must be a definition, a copy or a call, else the original runs (no scopes are tracked).
 // Strict: exactly one decoder and one array function, the rotation call found where expected,
 // every decode a string, and the result must compile; otherwise NULL (run the original).
 #define _GNU_SOURCE   // memmem
@@ -83,6 +85,146 @@ static size_t match_brace(const char *s, size_t len, size_t open)
             return i;
     }
     return (size_t)-1;
+}
+
+// ------------------------------------------------------------------ what is code
+static int is_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+static int is_end(char c)   // what may follow a name copied into an alias: `_0xb=_0xa,` `;` `)`
+{
+    return c == ',' || c == ';' || c == ')';
+}
+
+// keywords after which an expression starts (a `/` there begins a regular expression)
+static int expr_keyword(const char *w, size_t n)
+{
+    static const char *const kw[] = {"return", "typeof", "instanceof", "in", "of", "new", "delete",
+                                     "void", "throw", "case", "do", "else", "yield", "await"};
+    for (size_t k = 0; k < sizeof kw / sizeof kw[0]; k++)
+        if (strlen(kw[k]) == n && !memcmp(kw[k], w, n))
+            return 1;
+    return 0;
+}
+
+#define TPL_DEPTH 64
+
+// code[i] = 1 where src[i] is code; 0 inside a string, a template's text, a comment or a regular
+// expression literal. A `/` begins a regular expression after an operator (not ++ or --), an
+// opening bracket, a separator or an expression keyword, else it divides: the usual rule, which
+// minified code keeps to. -1 if the script does not read that way (a string, comment, regular
+// expression or template that never ends): the original runs then.
+static int mark_code(const char *s, size_t len, uint8_t *code)
+{
+    int tpl[TPL_DEPTH];   // for each open ${ }: braces open inside it
+    int nt = 0;
+    char prev = 0, prev2 = 0;   // the last two code characters that are not spaces
+    size_t word_at = 0, word_n = 0;   // the name or keyword that ends at prev, if any
+    size_t i = 0;
+    while (i < len) {
+        char c = s[i];
+        if (is_space(c)) {
+            code[i++] = 1;
+            continue;
+        }
+        size_t j;
+        if (c == '\'' || c == '"') {
+            for (j = i + 1; j < len && s[j] != c; j++) {
+                if (s[j] == '\\')
+                    j++;
+                else if (s[j] == '\n')
+                    return -1;
+            }
+            if (j >= len)
+                return -1;
+            memset(code + i, 0, j + 1 - i);
+            prev2 = prev, prev = c, word_n = 0;
+            i = j + 1;
+            continue;
+        }
+        if (c == '`' || (c == '}' && nt && tpl[nt - 1] == 0)) {
+            // a template's text: from its backquote, or from the end of a ${ }, to the next ${ or
+            // the closing backquote
+            if (c == '}')
+                nt--;
+            for (j = i + 1;; j++) {
+                if (j >= len)
+                    return -1;
+                if (s[j] == '\\')
+                    j++;
+                else if (s[j] == '`' || (s[j] == '$' && j + 1 < len && s[j + 1] == '{'))
+                    break;
+            }
+            if (s[j] == '`') {
+                memset(code + i, 0, j + 1 - i);
+                prev2 = prev, prev = '`', word_n = 0;
+                i = j + 1;
+                continue;
+            }
+            if (nt == TPL_DEPTH)
+                return -1;
+            memset(code + i, 0, j + 2 - i);
+            tpl[nt++] = 0;
+            prev2 = prev, prev = '{', word_n = 0;
+            i = j + 2;
+            continue;
+        }
+        if (c == '/' && i + 1 < len && s[i + 1] == '/') {
+            for (j = i; j < len && s[j] != '\n'; j++)
+                code[j] = 0;
+            i = j;
+            continue;
+        }
+        if (c == '/' && i + 1 < len && s[i + 1] == '*') {
+            const char *e = memmem(s + i + 2, len - i - 2, "*/", 2);
+            if (!e)
+                return -1;
+            j = (size_t)(e - s) + 2;
+            memset(code + i, 0, j - i);
+            i = j;
+            continue;
+        }
+        if (c == '/') {
+            int incdec = (prev == '+' || prev == '-') && prev2 == prev;
+            int regex = word_n ? expr_keyword(s + word_at, word_n) : !incdec && (!prev || strchr("(,=:[!&|?{};+-*%<>~^", prev));
+            if (regex) {
+                int cls = 0;
+                for (j = i + 1;; j++) {
+                    if (j >= len || s[j] == '\n')
+                        return -1;
+                    if (s[j] == '\\')
+                        j++;
+                    else if (s[j] == '[')
+                        cls = 1;
+                    else if (s[j] == ']')
+                        cls = 0;
+                    else if (s[j] == '/' && !cls)
+                        break;
+                }
+                memset(code + i, 0, j + 1 - i);
+                prev2 = prev, prev = ')', word_n = 0;   // an operand: a `/` after it divides
+                i = j + 1;
+                continue;
+            }
+        }
+        if (is_ident(c)) {
+            for (j = i; j < len && is_ident(s[j]); j++)
+                code[j] = 1;
+            word_at = i, word_n = j - i;
+            prev2 = prev, prev = s[j - 1];
+            i = j;
+            continue;
+        }
+        if (nt && c == '{')
+            tpl[nt - 1]++;
+        else if (nt && c == '}')
+            tpl[nt - 1]--;
+        code[i++] = 1;
+        prev2 = prev, prev = c, word_n = 0;
+    }
+    return nt ? -1 : 0;
 }
 
 // ------------------------------------------------------------------ name set
@@ -235,9 +377,15 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
     char *out = NULL;
     char **lits = calloc(LIT_TAB, sizeof(char *));
     Slot *aliases = calloc(ALIAS_SLOTS, sizeof(Slot));
+    uint8_t *code_at = malloc(len ? len : 1);
     int nalias = 0;
-    if (!ctx || !aliases || !lits) {
+    if (!ctx || !aliases || !lits || !code_at) {
         fail(info, "out of memory");
+        goto done;
+    }
+    // only code is read for aliases and calls: never a string's or a comment's text
+    if (mark_code(src, len, code_at) != 0) {
+        fail(info, "a string, comment or template that does not end");
         goto done;
     }
     {
@@ -279,7 +427,7 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
             goto done;
         }
         for (size_t i = 0; i < len; i++) {
-            size_t n = src[i] == '_' ? obf_name(src, len, i) : 0;
+            size_t n = src[i] == '_' && code_at[i] ? obf_name(src, len, i) : 0;
             if (!n)
                 continue;
             size_t e = i + n;
@@ -289,7 +437,7 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
             }
             size_t m;
             if (e < len && src[e] == '=' && (m = obf_name(src, len, e + 1)) && e + 1 + m < len &&
-                strchr(",;)", src[e + 1 + m]) && set_has(aliases, &nalias, src + e + 1, m, 0) == 1) {
+                is_end(src[e + 1 + m]) && set_has(aliases, &nalias, src + e + 1, m, 0) == 1) {
                 int r = set_has(aliases, &nalias, src + i, n, 0);
                 if (r == 0) {
                     if (set_has(aliases, &nalias, src + i, n, 1) < 0) {
@@ -304,6 +452,32 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
     }
     info->aliases = nalias;
 
+    // 5b. every other use of an alias's name is one of those: its definition, the copy in another's,
+    // or a call. Anything else (a parameter, another value assigned, a declaration of its own) is a
+    // variable of that name that may not be the decoder there (names are not scoped here): the
+    // original runs.
+#define IN_DEFS(i) (((i) >= rot_start && (i) < rot_end) || ((i) >= dec_at && (i) <= dec_end) || ((i) >= arr_start && (i) <= arr_end))
+    for (size_t i = 0; i < len; i++) {
+        size_t n = src[i] == '_' && code_at[i] ? obf_name(src, len, i) : 0;
+        if (!n)
+            continue;
+        size_t e = i + n, m;
+        if ((i > 0 && src[i - 1] == '.') || IN_DEFS(i) || set_has(aliases, &nalias, src + i, n, 0) != 1) {
+            i = e - 1;
+            continue;
+        }
+        int call = e < len && src[e] == '(';
+        int def = e + 1 < len && src[e] == '=' && (m = obf_name(src, len, e + 1)) && e + 1 + m < len &&
+                  is_end(src[e + 1 + m]) && set_has(aliases, &nalias, src + e + 1, m, 0) == 1;
+        int copy = i >= 2 && src[i - 1] == '=' && is_ident(src[i - 2]) && e < len && is_end(src[e]);
+        if (!call && !def && !copy) {
+            snprintf(info->why, sizeof info->why, "%.*s is also used otherwise (it may not be the decoder there)", (int)n,
+                     src + i);
+            goto done;
+        }
+        i = e - 1;
+    }
+
     // 6. rewrite: ALIAS(0xNNN) -> literal, outside the rotation loop and the definitions
     {
         size_t cap = len + len / 4 + 1024, o = 0, limit = 2 * len + MAX_GROWTH;
@@ -314,7 +488,7 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
         size_t copied = 0;
         int ok = out != NULL;
         for (size_t i = 0; ok && i < len; i++) {
-            size_t n = src[i] == '_' ? obf_name(src, len, i) : 0;
+            size_t n = src[i] == '_' && code_at[i] ? obf_name(src, len, i) : 0;
             if (!n)
                 continue;
             if ((info->resolved & 1023) == 1023 && mvmz_mono_ms() > g_deadline) {
@@ -323,8 +497,7 @@ char *mvmz_strres_resolve(const char *src, size_t len, size_t *out_len, MvmzStrr
                 break;
             }
             size_t e = i + n;
-            if ((i >= rot_start && i < rot_end) || (i >= dec_at && i <= dec_end) || (i >= arr_start && i <= arr_end) ||
-                (i > 0 && src[i - 1] == '.') || !starts(src, len, e, "(0x") || set_has(aliases, &nalias, src + i, n, 0) != 1) {
+            if (IN_DEFS(i) || (i > 0 && src[i - 1] == '.') || !starts(src, len, e, "(0x") || set_has(aliases, &nalias, src + i, n, 0) != 1) {
                 i = e - 1;
                 continue;
             }
@@ -431,6 +604,7 @@ done:
             free(lits[k]);
     free(lits);
     free(aliases);
+    free(code_at);
     if (ctx)
         JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
