@@ -2,6 +2,12 @@
 
 Checklist for each GitHub release of the PS4 package:
 
+0. The version is the one line in `VERSION` (e.g. `0.1.0-alpha`): the app logs it and shows it in
+   the game list, and `make-pkg.sh` maps it to the SFO's XX.YY (major, then minor and patch:
+   0.1.0 -> 00.10; versions it cannot map are refused). The git tag is `v` + VERSION
+   (`v0.1.0-alpha`) on the release commit, and the pkg is attached as
+   `mvmz-ps4-v<VERSION>.pkg`. Before the release: a review of the new and risky parts by a reviewer
+   that did not write them (for 0.1.0-alpha: a fresh agent; findings fixed each with a test first).
 1. Build from the release commit: `scripts/build-ps4.sh --jsc` (it also builds libc++, libunwind
    and ICU from the pinned sources), then `scripts/make-pkg.sh app`: the app with both engines
    (JavaScriptCore where the JIT works, QuickJS otherwise; docs/JSC-STUDY.md §14.8). It must say

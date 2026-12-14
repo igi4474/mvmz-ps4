@@ -110,9 +110,9 @@ static uint8_t *typed_bytes_kept(mjs_ctx *ctx, mjs_val v, size_t *len)
 
 MJS_FN(c_surface)
 {
+    int w = (int)num(ctx, argv[1]), h = (int)num(ctx, argv[2]);   // before the bytes
     size_t len, slen;
     uint8_t *px = typed_bytes_kept(ctx, argv[0], &len);
-    int w = (int)num(ctx, argv[1]), h = (int)num(ctx, argv[2]);
     uint8_t *st = typed_bytes_kept(ctx, argv[3], &slen);
     if (!px || !st || slen < S_COUNT * sizeof(double) || w < 0 || h < 0 || len < (size_t)w * h * 4)
         return mjs_throw_type_error(ctx, "c2d.surface: bad arguments");
@@ -694,17 +694,27 @@ static int read_source(mjs_ctx *ctx, mjs_val src, pixman_image_t **img, uint8_t 
     mjs_free(ctx, wv);
     mjs_free(ctx, hv);
     mjs_free(ctx, pv);
+    // every property read before the bytes: a getter may run game code that frees them
+    mjs_val pm = MJS_UNDEFINED, of = MJS_UNDEFINED, rgba2 = MJS_UNDEFINED;
+    if (!premul) {
+        pm = mjs_get_property_str(ctx, src, "__pm");
+        of = mjs_get_property_str(ctx, src, "__pmOf");
+        rgba2 = mjs_get_property_str(ctx, src, "__rgba");
+    }
     size_t len;
     uint8_t *px = typed_bytes(ctx, rgba, &len);
     mjs_free(ctx, rgba);   // the source object keeps the buffer alive for this call
-    if (!px || sw <= 0 || sh <= 0 || len < (size_t)sw * sh * 4)
+    rgba = rgba2;
+    if (!px || sw <= 0 || sh <= 0 || len < (size_t)sw * sh * 4) {
+        mjs_free(ctx, pm);
+        mjs_free(ctx, of);
+        mjs_free(ctx, rgba);
         return 0;
+    }
     if (!premul) {
         // Straight pixels (decoded images, kept so for WebGL): a premultiplied copy, made on the
         // first draw and kept on the source as __pm (with __pmOf, the buffer it was made from, so
         // a new src is not drawn from a stale copy).
-        mjs_val pm = mjs_get_property_str(ctx, src, "__pm"), of = mjs_get_property_str(ctx, src, "__pmOf");
-        rgba = mjs_get_property_str(ctx, src, "__rgba");
         size_t plen = 0;
         uint8_t *pp = mjs_same_object(of, rgba) && mjs_is_object(pm) ? typed_bytes(ctx, pm, &plen) : NULL;
         if (!pp || plen < (size_t)sw * sh * 4) {
@@ -985,9 +995,10 @@ MJS_FN(c_add_font)
     const char *fam = mjs_to_cstring(ctx, argv[0]);
     if (!fam)
         return MJS_EXCEPTION;
+    int weight = (int)num(ctx, argv[2]), style = (int)num(ctx, argv[3]);   // before the bytes
     size_t len;
     uint8_t *data = typed_bytes(ctx, argv[1], &len);
-    int r = data ? mvmz_font_add(fam, data, len, (int)num(ctx, argv[2]), (int)num(ctx, argv[3])) : -1;
+    int r = data ? mvmz_font_add(fam, data, len, weight, style) : -1;
     mjs_free_cstring(ctx, fam);
     return mjs_new_int32(ctx, r);
 }
@@ -1049,12 +1060,13 @@ MJS_FN(c_put_image_data)
     Surface *s = surf_arg(ctx, argv[0]);
     if (!s)
         return MJS_EXCEPTION;
-    size_t len;
-    const uint8_t *d = typed_bytes(ctx, argv[1], &len);
+    // the numbers first: converting them may run game code that frees the data
     int iw = (int)num(ctx, argv[2]), ih = (int)num(ctx, argv[3]);
     int dx = (int)floor(num(ctx, argv[4])), dy = (int)floor(num(ctx, argv[5]));
     int rx = (int)floor(num(ctx, argv[6])), ry = (int)floor(num(ctx, argv[7]));
     int rw = (int)floor(num(ctx, argv[8])), rh = (int)floor(num(ctx, argv[9]));
+    size_t len;
+    const uint8_t *d = typed_bytes(ctx, argv[1], &len);
     if (!d || iw <= 0 || ih <= 0 || len < (size_t)iw * ih * 4)
         return MJS_UNDEFINED;
     // dirty rectangle: normalised and clipped to the image data

@@ -301,14 +301,14 @@ MJS_FN(h_digest)
     mjs_free_cstring(ctx, name);
     if (kind < 0)
         return mjs_throw_type_error(ctx, "Digest method not supported");
+    int64_t off, n;   // the numbers first: converting them may run game code that frees the buffer
+    if (mjs_to_int64(ctx, &off, argv[2]) || mjs_to_int64(ctx, &n, argv[3]))
+        return MJS_EXCEPTION;
     size_t size;
     uint8_t *buf = mjs_get_array_buffer(ctx, &size, argv[1]);
     if (!buf)
         return MJS_EXCEPTION;
-    int64_t off, n;
-    if (mjs_to_int64(ctx, &off, argv[2]) || mjs_to_int64(ctx, &n, argv[3]))
-        return MJS_EXCEPTION;
-    if (off < 0 || n < 0 || (uint64_t)(off + n) > size)
+    if (off < 0 || n < 0 || (uint64_t)off > size || (uint64_t)n > size - (uint64_t)off)
         return mjs_throw_range_error(ctx, "crypto: byte range out of bounds");
     uint8_t out[64];
     size_t len = digest((HashKind)kind, buf + off, (size_t)n, out);

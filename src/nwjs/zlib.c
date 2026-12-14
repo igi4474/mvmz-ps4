@@ -22,17 +22,18 @@ static mjs_val throw_z(mjs_ctx *ctx, const char *code, int errnum, const char *m
     return mjs_throw(ctx, err);
 }
 
-// argv[0..2] = ArrayBuffer, offset, length -> pointer and length, or NULL with an exception set
+// argv[0..2] = ArrayBuffer, offset, length -> pointer and length, or NULL with an exception set.
+// The numbers first: converting them may run game code that frees the buffer.
 static const uint8_t *bytes_arg(mjs_ctx *ctx, mjs_val *argv, size_t *len)
 {
+    int64_t off, n;
+    if (mjs_to_int64(ctx, &off, argv[1]) || mjs_to_int64(ctx, &n, argv[2]))
+        return NULL;
     size_t size;
     uint8_t *p = mjs_get_array_buffer(ctx, &size, argv[0]);
     if (!p)
         return NULL;
-    int64_t off, n;
-    if (mjs_to_int64(ctx, &off, argv[1]) || mjs_to_int64(ctx, &n, argv[2]))
-        return NULL;
-    if (off < 0 || n < 0 || (uint64_t)(off + n) > size || n > 0x7fffffff) {
+    if (off < 0 || n < 0 || (uint64_t)off > size || (uint64_t)n > size - (uint64_t)off || n > 0x7fffffff) {
         mjs_throw_range_error(ctx, "zlib: byte range out of bounds");
         return NULL;
     }

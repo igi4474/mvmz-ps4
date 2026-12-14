@@ -7,15 +7,18 @@
 // (buffer, offset, length) -> bytes, checked against the buffer's size
 static const uint8_t *bytes_arg(mjs_ctx *ctx, int argc, mjs_val *argv, size_t *len)
 {
-    size_t size;
-    uint8_t *buf = argc > 0 ? mjs_get_array_buffer(ctx, &size, argv[0]) : NULL;
-    if (!buf)
-        return NULL;
-    double off = 0, n = (double)size;
+    // the numbers first: converting them may run game code that frees the buffer
+    double off = 0, n = -1;
     if (argc > 1)
         mjs_to_float64(ctx, &off, argv[1]);
     if (argc > 2)
         mjs_to_float64(ctx, &n, argv[2]);
+    size_t size;
+    uint8_t *buf = argc > 0 ? mjs_get_array_buffer(ctx, &size, argv[0]) : NULL;
+    if (!buf)
+        return NULL;
+    if (argc <= 2)
+        n = (double)size;
     if (!(off >= 0) || off > (double)size)
         off = (double)size;
     if (!(n >= 0) || off + n > (double)size)

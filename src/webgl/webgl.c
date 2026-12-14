@@ -89,6 +89,7 @@ typedef struct WglCtx {
     mjs_ref fb, array_buf, elem_buf, rb, program, vao;
     mjs_ref tex2d[MAX_UNITS], cube[MAX_UNITS];
     int unit;
+    GLenum error;   // an error WebGL generates itself (a buffer too small), reported first by getError
 } WglCtx;
 
 static WglCtx *g_cur;      // context whose state is in the GL right now
@@ -608,7 +609,47 @@ FN(drawElements)
 FN(getError)
 {
     CTX;
+    if (c->error) {
+        GLenum e = c->error;
+        c->error = 0;
+        return mjs_new_uint32(ctx, e);
+    }
     return mjs_new_uint32(ctx, glGetError());
+}
+
+static void synth_error(WglCtx *c, GLenum e)
+{
+    if (!c->error)
+        c->error = e;
+}
+
+// Bytes GL reads (unpack) or writes (pack) for a w x h image: rows padded to the alignment, the
+// last one not. 0 for a format/type pair WebGL 1 does not have (nothing is read or written then).
+static uint64_t image_bytes(int32_t w, int32_t h, uint32_t fmt, uint32_t type, GLenum align_name)
+{
+    if (w < 0 || h < 0)
+        return 0;
+    uint64_t comps = fmt == GL_RGBA ? 4 : fmt == GL_RGB ? 3 : fmt == GL_LUMINANCE_ALPHA ? 2
+                   : (fmt == GL_ALPHA || fmt == GL_LUMINANCE) ? 1 : 0;
+    uint64_t bpp;
+    switch (type) {
+    case GL_UNSIGNED_BYTE: bpp = comps; break;
+    case GL_UNSIGNED_SHORT_5_6_5: bpp = fmt == GL_RGB ? 2 : 0; break;
+    case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_5_5_5_1: bpp = fmt == GL_RGBA ? 2 : 0; break;
+    case GL_FLOAT: bpp = comps * 4; break;
+    case 0x8D61: bpp = comps * 2; break;   // HALF_FLOAT_OES
+    default: bpp = 0;
+    }
+    if (!bpp)
+        return 0;
+    if (!w || !h)
+        return 1;   // nothing to transfer, but a valid pair
+    GLint align = 4;
+    glGetIntegerv(align_name, &align);
+    if (align != 1 && align != 2 && align != 4 && align != 8)
+        align = 8;
+    uint64_t row = (uint64_t)w * bpp, padded = (row + (uint64_t)align - 1) / (uint64_t)align * (uint64_t)align;
+    return padded * (uint64_t)(h - 1) + row;
 }
 
 FN(isEnabled)
@@ -1788,9 +1829,13 @@ UNIFORM_I(2, AI(1), AI(2))
 UNIFORM_I(3, AI(1), AI(2), AI(3))
 UNIFORM_I(4, AI(1), AI(2), AI(3), AI(4))
 
-// Float32Array / Int32Array (direct) or a plain array (converted). Returns the element count.
-static int get_floats(mjs_ctx *ctx, mjs_val v, const GLfloat **out)
+// Float32Array / Int32Array (direct) or a plain array (converted into *owned, which the caller
+// frees: element getters may call uniform*v again, so no shared buffer). Returns the element
+// count, -1 for a bad argument, -2 for an array too long for any uniform.
+#define MAX_UNIFORM_ELEMS 65536
+static int get_floats(mjs_ctx *ctx, mjs_val v, const GLfloat **out, void **owned)
 {
+    *owned = NULL;
     if (mjs_typed_array_type(v) == MJS_TA_FLOAT32) {
         uint8_t *p;
         size_t len;
@@ -1804,18 +1849,24 @@ static int get_floats(mjs_ctx *ctx, mjs_val v, const GLfloat **out)
         mjs_clear_exception(ctx);
         return -1;
     }
-    GLfloat *f = scratch((size_t)n * sizeof(GLfloat) + 4);
+    if (n > MAX_UNIFORM_ELEMS)
+        return -2;
+    GLfloat *f = malloc((size_t)n * sizeof(GLfloat) + 4);
+    if (!f)
+        return -2;
     for (int64_t i = 0; i < n; i++) {
         mjs_val e = mjs_get_property_uint32(ctx, v, i);
         f[i] = (GLfloat)F(ctx, e);
         mjs_free(ctx, e);
     }
     *out = f;
+    *owned = f;
     return (int)n;
 }
 
-static int get_ints(mjs_ctx *ctx, mjs_val v, const GLint **out)
+static int get_ints(mjs_ctx *ctx, mjs_val v, const GLint **out, void **owned)
 {
+    *owned = NULL;
     if (mjs_typed_array_type(v) == MJS_TA_INT32) {
         uint8_t *p;
         size_t len;
@@ -1829,13 +1880,18 @@ static int get_ints(mjs_ctx *ctx, mjs_val v, const GLint **out)
         mjs_clear_exception(ctx);
         return -1;
     }
-    GLint *f = scratch((size_t)n * sizeof(GLint) + 4);
+    if (n > MAX_UNIFORM_ELEMS)
+        return -2;
+    GLint *f = malloc((size_t)n * sizeof(GLint) + 4);
+    if (!f)
+        return -2;
     for (int64_t i = 0; i < n; i++) {
         mjs_val e = mjs_get_property_uint32(ctx, v, i);
         f[i] = I(ctx, e);
         mjs_free(ctx, e);
     }
     *out = f;
+    *owned = f;
     return (int)n;
 }
 
@@ -1847,11 +1903,17 @@ static int get_ints(mjs_ctx *ctx, mjs_val v, const GLint **out)
         if (loc_arg(argv[0], &l))                              \
             return MJS_UNDEFINED;                               \
         const GLfloat *d;                                      \
-        int cnt = get_floats(ctx, argv[1], &d);                \
+        void *owned;                                           \
+        int cnt = get_floats(ctx, argv[1], &d, &owned);        \
+        if (cnt == -2)                                         \
+            synth_error(c, GL_INVALID_VALUE);                  \
+        if (cnt == -2)                                         \
+            return MJS_UNDEFINED;                               \
         if (cnt < 0)                                           \
             return TYPE_ERR();                                 \
         if (cnt >= n)                                          \
             glUniform##n##fv(l, cnt / n, d);                   \
+        free(owned);                                           \
         gl_check("uniform" #n "fv");                           \
         return MJS_UNDEFINED;                                   \
     }
@@ -1863,11 +1925,17 @@ static int get_ints(mjs_ctx *ctx, mjs_val v, const GLint **out)
         if (loc_arg(argv[0], &l))                              \
             return MJS_UNDEFINED;                               \
         const GLint *d;                                        \
-        int cnt = get_ints(ctx, argv[1], &d);                  \
+        void *owned;                                           \
+        int cnt = get_ints(ctx, argv[1], &d, &owned);          \
+        if (cnt == -2)                                         \
+            synth_error(c, GL_INVALID_VALUE);                  \
+        if (cnt == -2)                                         \
+            return MJS_UNDEFINED;                               \
         if (cnt < 0)                                           \
             return TYPE_ERR();                                 \
         if (cnt >= n)                                          \
             glUniform##n##iv(l, cnt / n, d);                   \
+        free(owned);                                           \
         gl_check("uniform" #n "iv");                           \
         return MJS_UNDEFINED;                                   \
     }
@@ -1879,11 +1947,17 @@ static int get_ints(mjs_ctx *ctx, mjs_val v, const GLint **out)
         if (loc_arg(argv[0], &l))                              \
             return MJS_UNDEFINED;                               \
         const GLfloat *d;                                      \
-        int cnt = get_floats(ctx, argv[2], &d);                \
+        void *owned;                                           \
+        int cnt = get_floats(ctx, argv[2], &d, &owned);        \
+        if (cnt == -2)                                         \
+            synth_error(c, GL_INVALID_VALUE);                  \
+        if (cnt == -2)                                         \
+            return MJS_UNDEFINED;                               \
         if (cnt < 0)                                           \
             return TYPE_ERR();                                 \
         if (cnt >= n * n)                                      \
             glUniformMatrix##n##fv(l, cnt / (n * n), GL_FALSE, d); \
+        free(owned);                                           \
         gl_check("uniformMatrix" #n "fv");                     \
         return MJS_UNDEFINED;                                   \
     }
@@ -1895,11 +1969,18 @@ UNIFORM_MAT(2) UNIFORM_MAT(3) UNIFORM_MAT(4)
     FN(vertexAttrib##n##fv)                                    \
     {                                                          \
         CTX;                                                   \
+        uint32_t index = U(ctx, argv[0]); /* before the array */ \
         const GLfloat *d;                                      \
-        int cnt = get_floats(ctx, argv[1], &d);                \
-        if (cnt < n)                                           \
-            return TYPE_ERR();                                 \
-        glVertexAttrib##n##fv(U(ctx, argv[0]), d);             \
+        void *owned;                                           \
+        int cnt = get_floats(ctx, argv[1], &d, &owned);        \
+        if (cnt < n) {                                         \
+            free(owned);                                       \
+            if (cnt == -2)                                     \
+                synth_error(c, GL_INVALID_VALUE);              \
+            return cnt == -2 ? MJS_UNDEFINED : TYPE_ERR();     \
+        }                                                      \
+        glVertexAttrib##n##fv(index, d);                       \
+        free(owned);                                           \
         return MJS_UNDEFINED;                                   \
     }
 VATTRIB_FV(1) VATTRIB_FV(2) VATTRIB_FV(3) VATTRIB_FV(4)
@@ -1941,15 +2022,8 @@ static const uint8_t *source_pixels(mjs_ctx *ctx, WglCtx *c, mjs_val src, int *w
         if (!get_bytes(ctx, rgba, &p, &len))
             px = p;
     } else {
+        // the size first: its getters may run game code that frees the data
         mjs_val data = get_prop(ctx, src, "data");
-        if (mjs_typed_array_type(data) >= 0) {
-            uint8_t *p;
-            if (!get_bytes(ctx, data, &p, &len)) {
-                px = p;
-                keep = mjs_dup(ctx, data);
-            }
-        }
-        mjs_free(ctx, data);
         *w = get_int_prop(ctx, src, "naturalWidth");
         *h = get_int_prop(ctx, src, "naturalHeight");
         if (!*w || !*h) {
@@ -1960,6 +2034,15 @@ static const uint8_t *source_pixels(mjs_ctx *ctx, WglCtx *c, mjs_val src, int *w
             *w = get_int_prop(ctx, src, "width");
             *h = get_int_prop(ctx, src, "height");
         }
+        if (mjs_typed_array_type(data) >= 0) {
+            uint8_t *p;
+            if (!get_bytes(ctx, data, &p, &len)) {
+                px = p;
+                keep = mjs_dup(ctx, data);
+            } else
+                mjs_clear_exception(ctx);
+        }
+        mjs_free(ctx, data);
         mjs_free(ctx, rgba);
     }
     if (*w <= 0 || *h <= 0) {
@@ -2024,35 +2107,41 @@ static const uint8_t *view_pixels(mjs_ctx *ctx, WglCtx *c, mjs_val view, int w, 
     uint8_t *p;
     size_t len;
     if (get_bytes(ctx, view, &p, &len)) {
-        *bad = 1;
+        if (mjs_is_object(view)) {   // a detached view
+            mjs_clear_exception(ctx);
+            *bad = 2;
+        } else
+            *bad = 1;
         return NULL;
     }
-    if (!(c->premul || c->flip_y) || fmt != GL_RGBA || type != GL_UNSIGNED_BYTE)
-        return p;
-    size_t n = (size_t)w * (size_t)h * 4;
-    if (len < n) {
-        *bad = 1;
+    // what GL reads: never more than the view holds (WebGL: INVALID_OPERATION, nothing uploaded)
+    uint64_t need = image_bytes(w, h, fmt, type, GL_UNPACK_ALIGNMENT);
+    if (!need || need > len) {
+        *bad = 2;
         return NULL;
     }
-    uint8_t *out = scratch(n);
-    if (!out)
+    if (!(c->premul || c->flip_y) || fmt != GL_RGBA || type != GL_UNSIGNED_BYTE || !w || !h)
         return p;
-    if (c->premul) {
-        for (size_t i = 0; i < n; i += 4) {
-            unsigned a = p[i + 3];
-            out[i] = (uint8_t)((p[i] * a + 127) / 255);
-            out[i + 1] = (uint8_t)((p[i + 1] * a + 127) / 255);
-            out[i + 2] = (uint8_t)((p[i + 2] * a + 127) / 255);
-            out[i + 3] = (uint8_t)a;
-        }
-    } else {
-        memcpy(out, p, n);
+    // the copy keeps the view's layout (rows padded to the unpack alignment), as GL reads it
+    size_t row = (size_t)w * 4, stride = h > 1 ? ((size_t)need - row) / (size_t)(h - 1) : row;
+    uint8_t *out = scratch((size_t)need);
+    if (!out) {
+        *bad = 2;
+        return NULL;
     }
+    memcpy(out, p, (size_t)need);
+    if (c->premul)
+        for (int y = 0; y < h; y++)
+            for (uint8_t *q = out + (size_t)y * stride, *e = q + row; q < e; q += 4) {
+                unsigned a = q[3];
+                q[0] = (uint8_t)((q[0] * a + 127) / 255);
+                q[1] = (uint8_t)((q[1] * a + 127) / 255);
+                q[2] = (uint8_t)((q[2] * a + 127) / 255);
+            }
     if (c->flip_y) {
-        size_t row = (size_t)w * 4;
         uint8_t tmp[4096 * 4];
         for (int y = 0; y < h / 2 && row <= sizeof tmp; y++) {
-            uint8_t *a = out + (size_t)y * row, *b = out + (size_t)(h - 1 - y) * row;
+            uint8_t *a = out + (size_t)y * stride, *b = out + (size_t)(h - 1 - y) * stride;
             memcpy(tmp, a, row);
             memcpy(a, b, row);
             memcpy(b, tmp, row);
@@ -2143,15 +2232,17 @@ FN(texImage2D)
         uint32_t fmt = U(ctx, argv[6]), type = U(ctx, argv[7]);
         int bad;
         const uint8_t *px = view_pixels(ctx, c, argv[8], w, h, fmt, type, &bad);
+        if (bad == 2) {
+            synth_error(c, GL_INVALID_OPERATION);
+            return MJS_UNDEFINED;
+        }
         if (bad)
             return TYPE_ERR();
         if (!px && w > 0 && h > 0) {
-            // WebGL: a null source means zero-filled texels, not undefined ones
-            size_t bpp = fmt == GL_RGBA ? 4 : fmt == GL_RGB ? 3 : fmt == GL_LUMINANCE_ALPHA ? 2 : 1;
-            if (type != GL_UNSIGNED_BYTE)
-                bpp = type == GL_FLOAT ? bpp * 4 : 2;
-            size_t n = (size_t)w * (size_t)h * bpp;
-            uint8_t *z = scratch(n);
+            // WebGL: a null source means zero-filled texels, not undefined ones (as many bytes as GL
+            // reads, rows padded to the unpack alignment)
+            size_t n = (size_t)image_bytes(w, h, fmt, type, GL_UNPACK_ALIGNMENT);
+            uint8_t *z = n ? scratch(n) : NULL;
             if (z) {
                 memset(z, 0, n);
                 px = z;
@@ -2197,6 +2288,10 @@ FN(texSubImage2D)
         uint32_t fmt = U(ctx, argv[6]), type = U(ctx, argv[7]);
         int bad;
         const uint8_t *px = view_pixels(ctx, c, argv[8], w, h, fmt, type, &bad);
+        if (bad == 2) {
+            synth_error(c, GL_INVALID_OPERATION);
+            return MJS_UNDEFINED;
+        }
         if (bad || !px)
             return TYPE_ERR();
         TIMED(glTexSubImage2D(target, level, x, y, w, h, fmt, type, px));
@@ -2224,14 +2319,31 @@ FN(compressedTexImage2D)
 FN(readPixels)
 {
     CTX;
+    // the numbers first: converting them may run game code that frees the destination
+    int32_t x = I(ctx, argv[0]), y = I(ctx, argv[1]), w = I(ctx, argv[2]), h = I(ctx, argv[3]);
+    uint32_t fmt = U(ctx, argv[4]), type = U(ctx, argv[5]);
     uint8_t *p;
     size_t len;
-    if (get_bytes(ctx, argv[6], &p, &len))
+    if (get_bytes(ctx, argv[6], &p, &len)) {
+        if (mjs_is_object(argv[6])) {   // a detached view: nothing to write into
+            mjs_clear_exception(ctx);
+            synth_error(c, GL_INVALID_OPERATION);
+            return MJS_UNDEFINED;
+        }
         return TYPE_ERR();
-    int32_t w = I(ctx, argv[2]), h = I(ctx, argv[3]);
-    if (w <= 0 || h <= 0 || len < (size_t)w * (size_t)h * 4)
+    }
+    if (w < 0 || h < 0) {
+        synth_error(c, GL_INVALID_VALUE);
         return MJS_UNDEFINED;
-    glReadPixels(I(ctx, argv[0]), I(ctx, argv[1]), w, h, U(ctx, argv[4]), U(ctx, argv[5]), p);
+    }
+    // WebGL 1 reads RGBA/UNSIGNED_BYTE (the one other pair GL may offer is not used by games)
+    uint64_t need = fmt == GL_RGBA && type == GL_UNSIGNED_BYTE ? image_bytes(w, h, fmt, type, GL_PACK_ALIGNMENT) : 0;
+    if (!need || need > len) {
+        synth_error(c, GL_INVALID_OPERATION);
+        return MJS_UNDEFINED;
+    }
+    if (w && h)
+        glReadPixels(x, y, w, h, fmt, type, p);
     return MJS_UNDEFINED;
 }
 

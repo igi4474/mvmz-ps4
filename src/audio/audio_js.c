@@ -163,8 +163,9 @@ MJS_FN(a_from_float)
     int rate = (int)num(ctx, argv[2]);
     const float *ch[2];
     mjs_val keep[2] = {MJS_UNDEFINED, MJS_UNDEFINED};
-    for (int c = 0; c < nch; c++) {
+    for (int c = 0; c < nch; c++)   // every channel object first: a getter may free another's bytes
         keep[c] = mjs_get_property_uint32(ctx, argv[0], c);
+    for (int c = 0; c < nch; c++) {
         size_t len;
         uint8_t *p = bytes_of(ctx, keep[c], &len);
         if (!p || len < (size_t)frames * sizeof(float)) {

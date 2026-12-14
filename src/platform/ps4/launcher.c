@@ -539,6 +539,8 @@ static int has_index(const char *folder)
 //                    run a game on both engines ("run-engine" in the rewritten file carries it)
 //   engine <e>       the JS engine for the run (auto, quickjs, jsc): else the settings decide; JSC
 //                    needs the start-up JIT probe to pass, else QuickJS runs (and the log says so)
+//   (launch-next.txt: when the last game of a queue ends, it becomes launch.txt and the app restarts:
+//                    a second queue, e.g. with another test script)
 //   swap-probe       before the game: frames with a fixed CPU load (10, 15, 17, 20 ms), the frame
 //                    rate each gets through the swap (does a frame just over 16.7 ms drop to 30?)
 // Read before the GL starts (pgl-buffers); the game line is checked once the games are known.
@@ -908,8 +910,21 @@ int mvmz_app_main(int argc, char **argv)
                 mvmz_log_open(NULL);
                 return g_rc;
             }
-        } else {   // the last one: back to the game list next time
+        } else {   // the last one: the next queue (launch-next.txt), else back to the game list
             rename(MVMZ_PS4_DATA "/launch.txt", MVMZ_PS4_DATA "/launch.txt.off");
+            if (mvmz_file_exists(MVMZ_PS4_DATA "/launch-next.txt") == 1 &&
+                rename(MVMZ_PS4_DATA "/launch-next.txt", MVMZ_PS4_DATA "/launch.txt") == 0) {
+                mvmz_log("launcher: queue done; launch-next.txt is the next launch.txt");
+                if (dev)
+                    SDL_CloseAudioDevice(dev);
+                mvmz_gl_destroy();
+                mvmz_log_open(NULL);
+                mvmz_ps4_relaunch();   // returns only if it failed
+                mvmz_log_open(MVMZ_PS4_DATA "/log.txt");
+                mvmz_log("launcher: queue: could not restart");
+                mvmz_log_open(NULL);
+                return g_rc;
+            }
             mvmz_log("launcher: queue done, launch.txt renamed to launch.txt.off");
         }
     }
