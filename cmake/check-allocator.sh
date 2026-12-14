@@ -8,6 +8,10 @@ set -eu
 elf=$1
 map=$2
 NM=${NM:-nm}
+if [ ! -s "$map" ]; then
+  echo "check-allocator: no link map at $map" >&2
+  exit 1
+fi
 bad=$(grep -oE "libc\.a\((malloc|lite_malloc|aligned_alloc|posix_memalign|valloc|memalign|malloc_usable_size)\.lo\)" "$map" | sort -u | tr '\n' ' ')
 if [ -n "$bad" ]; then
   echo "check-allocator: $elf links the libc allocator: $bad" >&2
@@ -31,7 +35,8 @@ fi
 # constructors with a priority (.init_array.N, .fini_array.N): the OpenOrbis linker script keeps only
 # .init_array and .fini_array, so these would never run (mimalloc's start-up hook was one)
 READELF=${READELF:-llvm-readelf}
-orphans=$("$READELF" -SW "$elf" | grep -oE "\.(init|fini)_array\.[0-9]+" | sort -u | tr '\n' ' ')
+sections=$("$READELF" -SW "$elf")   # its failure fails the check (set -e), not an empty list
+orphans=$(echo "$sections" | grep -oE "\.(init|fini)_array\.[0-9]+" | sort -u | tr '\n' ' ' || true)
 if [ -n "$orphans" ]; then
   echo "check-allocator: $elf has constructors the PS4 loader never runs: $orphans" >&2
   exit 1
